@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import okhttp3.ResponseBody.Companion.asResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.buffer
 import okio.source
 import okhttp3.Dns
@@ -440,5 +441,102 @@ class AssetDownloaderAndCommonTest {
         // HTML5 Windows-1252 C1 numeric character references (0x80..0x9F)
         assertEquals("’ “ ” – — € … ™", HtmlEntities.decode("&#146; &#147; &#148; &#150; &#151; &#128; &#133; &#153;"))
         assertEquals("’ “ ” – —", HtmlEntities.decode("&#x92; &#x93; &#x94; &#x96; &#x97;"))
+    }
+
+    @Test
+    fun `OkHttpAssetDownloader attaches AuthorizedLocalOriginTag only for same-origin GReader local requests`() = runTest {
+        val capturedRequests = mutableListOf<okhttp3.Request>()
+        val fakeCallFactory = okhttp3.Call.Factory { req ->
+            capturedRequests.add(req)
+            object : okhttp3.Call {
+                override fun request(): okhttp3.Request = req
+                override fun execute(): okhttp3.Response = okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("ok".toResponseBody(null))
+                    .build()
+                override fun enqueue(responseCallback: okhttp3.Callback) = Unit
+                override fun cancel() = Unit
+                override fun isExecuted(): Boolean = true
+                override fun isCanceled(): Boolean = false
+                override fun timeout(): okio.Timeout = okio.Timeout.NONE
+                override fun clone(): okhttp3.Call = this
+            }
+        }
+        val downloader = OkHttpAssetDownloader(
+            callFactory = fakeCallFactory,
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        val greaderLocalAccount = AccountRecord(
+            id = AccountId("gr_lan"),
+            provider = ProviderType.GREADER,
+            displayLabel = "alice",
+            serverHost = "miniflux.lan",
+            credentials = AuthCredentials.GReaderAuth(
+                preset = GReaderPreset.MINIFLUX,
+                serverBaseUrl = "http://miniflux.lan:8080",
+                username = "alice",
+                password = "pw",
+                authToken = "tok",
+            ),
+        )
+        val otherGReaderAccount = AccountRecord(
+            id = AccountId("gr_other"),
+            provider = ProviderType.GREADER,
+            displayLabel = "bob",
+            serverHost = "other.lan",
+            credentials = AuthCredentials.GReaderAuth(
+                preset = GReaderPreset.FRESHRSS,
+                serverBaseUrl = "http://other.lan:8080",
+                username = "bob",
+                password = "pw",
+                authToken = "tok2",
+            ),
+        )
+        val readwiseAccount = AccountRecord(
+            id = AccountId("rw_1"),
+            provider = ProviderType.READWISE,
+            displayLabel = "rw",
+            serverHost = "readwise.io",
+            credentials = AuthCredentials.ReadwiseToken("tok_rw"),
+        )
+
+        // 1. Same-origin GReader local image proxy -> attaches AuthorizedLocalOriginTag without leaking auth header
+        downloader.streamRemoteAsset(
+            url = "http://miniflux.lan:8080/proxy/abc123",
+            account = greaderLocalAccount,
+            includeAccountAuthIfSameOrigin = false,
+        ) { it.readBytes() }
+        val sameOriginReq = capturedRequests.last()
+        assertEquals(
+            AuthorizedLocalOriginTag("http", "miniflux.lan", 8080),
+            sameOriginReq.tag(AuthorizedLocalOriginTag::class.java),
+        )
+        assertNull(sameOriginReq.header("Authorization"))
+
+        // 2. Cross-account GReader targeting another registered LAN origin -> NO tag
+        downloader.streamRemoteAsset(
+            url = "http://miniflux.lan:8080/proxy/abc123",
+            account = otherGReaderAccount,
+            includeAccountAuthIfSameOrigin = false,
+        ) { it.readBytes() }
+        assertNull(capturedRequests.last().tag(AuthorizedLocalOriginTag::class.java))
+
+        // 3. Readwise account or null account targeting registered LAN origin -> NO tag
+        downloader.fetchRawBytes(
+            url = "http://miniflux.lan:8080/admin",
+            account = readwiseAccount,
+            includeAccountAuthIfSameOrigin = false,
+        )
+        assertNull(capturedRequests.last().tag(AuthorizedLocalOriginTag::class.java))
+
+        downloader.fetchRawBytes(
+            url = "http://miniflux.lan:8080/admin",
+            account = null,
+            includeAccountAuthIfSameOrigin = false,
+        )
+        assertNull(capturedRequests.last().tag(AuthorizedLocalOriginTag::class.java))
     }
 }

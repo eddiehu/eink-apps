@@ -50,7 +50,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.EmbedCardMetrics
 import com.epod.reader.engine.ImageAltText
@@ -1089,9 +1091,20 @@ private fun decodeAnimatedImageDrawable(
     val resized = runCatching {
         val source = ImageDecoder.createSource(file)
         ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+            val srcW = info.size.width
+            val srcH = info.size.height
+            if (!MonochromeLuminanceConverter.isWithinSourcePixelLimits(
+                    widthPx = srcW,
+                    heightPx = srcH,
+                    maxDimPx = ContentDownloadManager.MAX_ANIMATED_SOURCE_DIM_PX,
+                    maxPixels = ContentDownloadManager.MAX_ANIMATED_SOURCE_PIXELS,
+                )
+            ) {
+                throw IllegalArgumentException("Animated image dimensions exceed limit: ${srcW}x${srcH}")
+            }
             val scaled = computeAspectPreservingGifTargetSize(
-                srcWidth = info.size.width,
-                srcHeight = info.size.height,
+                srcWidth = srcW,
+                srcHeight = srcH,
                 maxWidth = maxWidthPx,
                 maxHeight = maxHeightPx,
             )

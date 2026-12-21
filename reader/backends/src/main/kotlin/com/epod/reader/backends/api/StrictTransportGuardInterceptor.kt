@@ -16,6 +16,12 @@ internal data class LocalOriginAuthProbeTag(
     val port: Int,
 )
 
+data class AuthorizedLocalOriginTag(
+    val scheme: String,
+    val host: String,
+    val port: Int,
+)
+
 data class SameOriginOnlyTag(
     val scheme: String,
     val host: String,
@@ -73,6 +79,13 @@ class StrictTransportGuardInterceptor(
                 probeTag.host.equals(hopUrl.host, ignoreCase = true) &&
                 probeTag.port == hopUrl.port
 
+        val authorizedLocalTag = initialRequest.tag(AuthorizedLocalOriginTag::class.java)
+        fun matchesAuthorizedLocalTag(scheme: String): Boolean =
+            authorizedLocalTag != null &&
+                authorizedLocalTag.scheme.equals(scheme, ignoreCase = true) &&
+                authorizedLocalTag.host.equals(hopUrl.host, ignoreCase = true) &&
+                authorizedLocalTag.port == hopUrl.port
+
         // 2. Guard cleartext HTTP hops AND any http:// -> https:// redirect pivots.
         if (!initialUrl.isHttps || !hopUrl.isHttps) {
             if (!isAllowedTestLoopback) {
@@ -97,7 +110,9 @@ class StrictTransportGuardInterceptor(
                     )
                 }
                 val isRegisteredOrigin = isLocalCleartextOriginAllowed("http", hopUrl.host, hopUrl.port)
-                if (!isRegisteredOrigin && !matchesProbeTag("http")) {
+                val isAuthorizedLocal = (isRegisteredOrigin && matchesAuthorizedLocalTag("http")) ||
+                    matchesProbeTag("http")
+                if (!isAuthorizedLocal) {
                     throw IOException(
                         "Blocked unauthorized cleartext HTTP origin: http://${hopUrl.host}:${hopUrl.port}",
                     )
@@ -136,7 +151,9 @@ class StrictTransportGuardInterceptor(
                 )
             }
             val isRegisteredOrigin = isLocalCleartextOriginAllowed("https", hopUrl.host, hopUrl.port)
-            if (!isRegisteredOrigin && !matchesProbeTag("https")) {
+            val isAuthorizedLocal = (isRegisteredOrigin && matchesAuthorizedLocalTag("https")) ||
+                matchesProbeTag("https")
+            if (!isAuthorizedLocal) {
                 throw IOException(
                     "Blocked unauthorized local HTTPS origin: https://${hopUrl.host}:${hopUrl.port}",
                 )

@@ -235,6 +235,43 @@ class DefaultAccountStore(
         }
     }
 
+    override suspend fun updateExistingAccountIfPresent(
+        account: AccountRecord,
+        bindToTab: TabSlot?,
+    ): Boolean {
+        if (bindToTab != null) {
+            require(bindToTab in account.provider.supportedTabs) {
+                "${account.provider.displayName} does not support tab $bindToTab"
+            }
+        }
+        return mutex.withLock {
+            val existing = currentSnapshot.accounts.firstOrNull { it.id == account.id }
+                ?: return@withLock false
+            val normalizedCredentials = ensureCredentialHashes(account.credentials)
+            val savedRecord = account.copy(
+                credentials = normalizedCredentials,
+                needsReauth = account.needsReauth,
+                useBareLocalIds = existing.useBareLocalIds,
+                createdAtMs = existing.createdAtMs,
+            )
+            val nextAccounts = currentSnapshot.accounts.map {
+                if (it.id == savedRecord.id) savedRecord else it
+            }
+            val nextBindings = LinkedHashMap(currentSnapshot.tabBindings)
+            if (bindToTab != null) {
+                nextBindings[bindToTab] = savedRecord.id
+            }
+            commitLocked(
+                currentSnapshot.copy(
+                    legacyMigrationDone = true,
+                    accounts = nextAccounts,
+                    tabBindings = nextBindings,
+                ),
+            )
+            true
+        }
+    }
+
     override suspend fun bindTab(tab: TabSlot, accountId: AccountId) {
         mutex.withLock {
             val account = currentSnapshot.accounts.firstOrNull { it.id == accountId }

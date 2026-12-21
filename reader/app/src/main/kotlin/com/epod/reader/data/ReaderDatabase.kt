@@ -240,6 +240,9 @@ interface ReaderDocumentDao {
     fun observeBooks(): Flow<List<ReaderDocumentEntity>>
 
     @Query("SELECT * FROM reader_documents WHERE id = :id LIMIT 1")
+    fun observeById(id: String): Flow<ReaderDocumentEntity?>
+
+    @Query("SELECT * FROM reader_documents WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ReaderDocumentEntity?
 
     @Query("SELECT * FROM reader_documents WHERE id IN (:ids)")

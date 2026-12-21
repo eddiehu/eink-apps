@@ -90,17 +90,45 @@ class StrictTransportGuardInterceptorTest {
             val probeCode = client.newCall(probeReq).execute().use { it.code }
             assertEquals(200, probeCode)
 
-            // 4. Registered origin succeeds without probe tag
+            // 4. Registered origin WITHOUT AuthorizedLocalOriginTag is blocked (SSRF caller-tag defense)
             allowedOrigins.add(Triple("http", "freshrss.lan", server.port))
+            val untaggedRegisteredErr = runCatching {
+                client.newCall(
+                    Request.Builder()
+                        .url("http://freshrss.lan:${server.port}/reader/api/0/subscription/list")
+                        .build(),
+                ).execute().use { it.code }
+            }.exceptionOrNull()
+            assertTrue(untaggedRegisteredErr is IOException)
+
+            // 4b. Registered origin WITH AuthorizedLocalOriginTag succeeds without probe tag
             server.enqueue(MockResponse().setResponseCode(200).setBody("subscribed"))
             val registeredCode = client.newCall(
                 Request.Builder()
                     .url("http://freshrss.lan:${server.port}/reader/api/0/subscription/list")
+                    .tag(
+                        AuthorizedLocalOriginTag::class.java,
+                        AuthorizedLocalOriginTag("http", "freshrss.lan", server.port),
+                    )
                     .build(),
             ).execute().use { it.code }
             assertEquals(200, registeredCode)
 
-            // 5. Cleartext cross-origin redirect to different port/host is blocked
+            // 4c. AuthorizedLocalOriginTag on an UNREGISTERED local origin is still blocked
+            val taggedUnregisteredErr = runCatching {
+                client.newCall(
+                    Request.Builder()
+                        .url("http://127.0.0.1:${server.port}/reader/api/0/subscription/list")
+                        .tag(
+                            AuthorizedLocalOriginTag::class.java,
+                            AuthorizedLocalOriginTag("http", "127.0.0.1", server.port),
+                        )
+                        .build(),
+                ).execute().use { it.code }
+            }.exceptionOrNull()
+            assertTrue(taggedUnregisteredErr is IOException)
+
+            // 5. Cleartext cross-origin redirect to different port/host is blocked even with tag
             server.enqueue(
                 MockResponse()
                     .setResponseCode(302)
@@ -110,6 +138,10 @@ class StrictTransportGuardInterceptorTest {
                 client.newCall(
                     Request.Builder()
                         .url("http://freshrss.lan:${server.port}/start")
+                        .tag(
+                            AuthorizedLocalOriginTag::class.java,
+                            AuthorizedLocalOriginTag("http", "freshrss.lan", server.port),
+                        )
                         .build(),
                 ).execute().use { it.code }
             }.exceptionOrNull()
@@ -386,7 +418,21 @@ class StrictTransportGuardInterceptorTest {
         )
 
         allowedOrigins.add(Triple("https", "freshrss.lan", 8443))
-        val registeredReq = Request.Builder().url("https://freshrss.lan:8443/reader/api/0/subscription/list").build()
+        val untaggedRegisteredReq = Request.Builder()
+            .url("https://freshrss.lan:8443/reader/api/0/subscription/list")
+            .build()
+        assertTrue(
+            runCatching {
+                guard.intercept(FakeInterceptorChain(untaggedRegisteredReq, untaggedRegisteredReq, lanIp))
+            }.exceptionOrNull() is IOException,
+        )
+        val registeredReq = Request.Builder()
+            .url("https://freshrss.lan:8443/reader/api/0/subscription/list")
+            .tag(
+                AuthorizedLocalOriginTag::class.java,
+                AuthorizedLocalOriginTag("https", "freshrss.lan", 8443),
+            )
+            .build()
         assertEquals(
             200,
             guard.intercept(FakeInterceptorChain(registeredReq, registeredReq, lanIp)).code,
@@ -460,6 +506,10 @@ class StrictTransportGuardInterceptorTest {
                 client.newCall(
                     Request.Builder()
                         .url("http://freshrss.lan:${server.port}/accounts/ClientLogin")
+                        .tag(
+                            AuthorizedLocalOriginTag::class.java,
+                            AuthorizedLocalOriginTag("http", "freshrss.lan", server.port),
+                        )
                         .post(okhttp3.FormBody.Builder().add("Email", "a").add("Passwd", "secret").build())
                         .build(),
                 ).execute().use { it.code }

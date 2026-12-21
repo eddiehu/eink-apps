@@ -1,8 +1,10 @@
 package com.epod.reader.data
 
 import com.epod.eink.artwork.ImageHeaderSniffer
+import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.eink.storage.SafeKey
 import com.epod.reader.backends.api.AssetDownloader
+import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
@@ -15,6 +17,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -54,6 +57,7 @@ internal class ArticleInlineImageDownloader(
     private val animatedCachePruneMutex: Mutex,
     private val currentDownloadGeneration: () -> Long,
     private val currentTabGeneration: (TabSlot) -> Long,
+    private val resolveAccountForDoc: (ReaderDocumentEntity) -> AccountRecord? = { null },
 ) {
     private class BudgetExceededException : IOException("Prefetch raw byte budget exceeded")
 
@@ -255,7 +259,9 @@ internal class ArticleInlineImageDownloader(
         maxWidthPx: Int = MonochromeArtworkRepository.MAX_INLINE_WIDTH_PX,
         maxHeightPx: Int = MonochromeArtworkRepository.MAX_INLINE_HEIGHT_PX,
         deletePreviewOnSuccess: Boolean = false,
-        lockDiskMutations: Boolean = false,
+        lockDiskMutations: Boolean = true,
+        docAccount: AccountRecord? = null,
+        concurrency: Int = INLINE_IMAGE_DOWNLOAD_CONCURRENCY,
     ): Int {
         if (imageUrls.isEmpty() || !isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return 0
         val imgDir = articleImagesDir(docId)
@@ -266,7 +272,10 @@ internal class ArticleInlineImageDownloader(
         val colorMode = artworkRepository.isColorMode
         val targetSuffix = artworkRepository.pngSuffixFor(colorMode)
         val previewSuffix = artworkRepository.previewSuffixFor(colorMode)
-        var newlyCached = 0
+        val gReaderAccount = docAccount?.takeIf { it.provider == ProviderType.GREADER }
+        val newlyCached = AtomicInteger(0)
+        val aborted = AtomicBoolean(false)
+        val semaphore = Semaphore(concurrency.coerceAtLeast(1))
 
         suspend fun runDiskMutation(block: suspend () -> Unit) {
             if (lockDiskMutations) {
@@ -276,119 +285,129 @@ internal class ArticleInlineImageDownloader(
             }
         }
 
-        for (rawUrl in imageUrls) {
-            currentCoroutineContext().ensureActive()
-            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return newlyCached
-            if (abortIfMissingContentFile != null && !abortIfMissingContentFile.exists()) break
-            val imgUrl = rawUrl.trim()
-            if (!isSupportedHttpImageUrl(imgUrl)) continue
-            val urlStem = safeImageStem(imgDir, imgDirCanonical, imgUrl) ?: continue
-            val targetImgFile = File(imgDir, "$urlStem$targetSuffix")
-            if (targetImgFile.exists() && targetImgFile.length() > 0L) continue
-
-            val failMarkerFile = File(imgDir, "$urlStem${ContentDownloadManager.INLINE_FAIL_MARKER_SUFFIX}")
-            if (hasFreshFailureMarker(failMarkerFile)) continue
-
-            val extracted = try {
-                assetDownloader.streamRemoteAsset(
-                    url = imgUrl,
-                    account = null,
-                    includeAccountAuthIfSameOrigin = false,
-                    acceptHeader = ContentDownloadManager.INLINE_IMAGE_ACCEPT_HEADER,
-                ) { stream ->
-                    GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(stream)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
+        fun shouldAbort(): Boolean {
+            if (aborted.get()) return true
+            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+                aborted.set(true)
+                return true
             }
-            if (extracted == null) {
-                runDiskMutation {
-                    if (isGenerationValid(expectedGen, expectedTab, expectedTabGen) &&
-                        (abortIfMissingContentFile == null || abortIfMissingContentFile.exists())
-                    ) {
-                        imgDir.mkdirs()
-                        writeFailureMarker(failMarkerFile)
-                    }
-                }
-                continue
+            if (abortIfMissingContentFile != null && !abortIfMissingContentFile.exists()) {
+                aborted.set(true)
+                return true
             }
-
-            currentCoroutineContext().ensureActive()
-            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return newlyCached
-            if (abortIfMissingContentFile != null && !abortIfMissingContentFile.exists()) break
-
-            val transcodedBytes = runCatching {
-                artworkRepository.transcodeBytesToByteArray(
-                    rawBytes = extracted.firstFrameBytes,
-                    maxWidthPx = maxWidthPx,
-                    maxHeightPx = maxHeightPx,
-                    colorMode = colorMode,
-                )
-            }.getOrNull()
-            if (transcodedBytes == null) {
-                runDiskMutation {
-                    if (isGenerationValid(expectedGen, expectedTab, expectedTabGen) &&
-                        (abortIfMissingContentFile == null || abortIfMissingContentFile.exists())
-                    ) {
-                        imgDir.mkdirs()
-                        writeFailureMarker(failMarkerFile)
-                    }
-                }
-                continue
-            }
-
-            currentCoroutineContext().ensureActive()
-            var wroteNew = false
-            var generationInvalidated = false
-            var missingContentAborted = false
-            runDiskMutation {
-                currentCoroutineContext().ensureActive()
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    generationInvalidated = true
-                    return@runDiskMutation
-                }
-                if (abortIfMissingContentFile != null && !abortIfMissingContentFile.exists()) {
-                    missingContentAborted = true
-                    return@runDiskMutation
-                }
-                imgDir.mkdirs()
-                val alreadyWritten = targetImgFile.exists() && targetImgFile.length() > 0L
-                if (!alreadyWritten) {
-                    SafeKey.writeBytesAtomically(targetImgFile, transcodedBytes, syncFd = false)
-                }
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    if (!alreadyWritten) {
-                        runCatching { targetImgFile.delete() }
-                    }
-                    generationInvalidated = true
-                    return@runDiskMutation
-                }
-                if (targetImgFile.exists() && targetImgFile.length() > 0L) {
-                    if (deletePreviewOnSuccess) {
-                        runCatching { File(imgDir, "$urlStem$previewSuffix").delete() }
-                    }
-                    runCatching { failMarkerFile.delete() }
-                    if (!alreadyWritten) {
-                        wroteNew = true
-                    }
-                    if (extracted.isAnimated || GifFirstFrameExtractor.isLikelyAnimatedUrl(imgUrl)) {
-                        val markerFile = File(imgDir, "$urlStem${ContentDownloadManager.ANIMATED_MARKER_SUFFIX}")
-                        runCatching { SafeKey.writeTextAtomically(markerFile, "1", syncFd = false) }
-                    }
-                } else {
-                    writeFailureMarker(failMarkerFile)
-                }
-            }
-            if (generationInvalidated) return newlyCached
-            if (missingContentAborted) break
-            if (wroteNew) newlyCached++
+            return false
         }
-        return newlyCached
+
+        coroutineScope {
+            imageUrls.map { rawUrl ->
+                async(ioDispatcher) {
+                    if (shouldAbort()) return@async
+                    semaphore.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        if (shouldAbort()) return@withPermit
+                        val imgUrl = rawUrl.trim()
+                        if (!isSupportedHttpImageUrl(imgUrl)) return@withPermit
+                        val urlStem = safeImageStem(imgDir, imgDirCanonical, imgUrl) ?: return@withPermit
+                        val targetImgFile = File(imgDir, "$urlStem$targetSuffix")
+                        if (targetImgFile.exists() && targetImgFile.length() > 0L) return@withPermit
+
+                        val failMarkerFile = File(imgDir, "$urlStem${ContentDownloadManager.INLINE_FAIL_MARKER_SUFFIX}")
+                        if (hasFreshFailureMarker(failMarkerFile)) return@withPermit
+
+                        val extracted = try {
+                            assetDownloader.streamRemoteAsset(
+                                url = imgUrl,
+                                account = gReaderAccount,
+                                includeAccountAuthIfSameOrigin = false,
+                                acceptHeader = ContentDownloadManager.INLINE_IMAGE_ACCEPT_HEADER,
+                            ) { stream ->
+                                GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(stream)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (extracted == null) {
+                            runDiskMutation {
+                                if (!shouldAbort()) {
+                                    imgDir.mkdirs()
+                                    writeFailureMarker(failMarkerFile)
+                                }
+                            }
+                            return@withPermit
+                        }
+
+                        currentCoroutineContext().ensureActive()
+                        if (shouldAbort()) return@withPermit
+
+                        val transcodedBytes = runCatching {
+                            artworkRepository.transcodeBytesToByteArray(
+                                rawBytes = extracted.firstFrameBytes,
+                                maxWidthPx = maxWidthPx,
+                                maxHeightPx = maxHeightPx,
+                                colorMode = colorMode,
+                            )
+                        }.getOrNull()
+                        if (transcodedBytes == null) {
+                            runDiskMutation {
+                                if (!shouldAbort()) {
+                                    imgDir.mkdirs()
+                                    writeFailureMarker(failMarkerFile)
+                                }
+                            }
+                            return@withPermit
+                        }
+
+                        currentCoroutineContext().ensureActive()
+                        var wroteNew = false
+                        runDiskMutation {
+                            currentCoroutineContext().ensureActive()
+                            if (shouldAbort()) {
+                                return@runDiskMutation
+                            }
+                            imgDir.mkdirs()
+                            val alreadyWritten = targetImgFile.exists() && targetImgFile.length() > 0L
+                            if (!alreadyWritten) {
+                                SafeKey.writeBytesAtomically(targetImgFile, transcodedBytes, syncFd = false)
+                            }
+                            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+                                if (!alreadyWritten) {
+                                    runCatching { targetImgFile.delete() }
+                                }
+                                aborted.set(true)
+                                return@runDiskMutation
+                            }
+                            if (targetImgFile.exists() && targetImgFile.length() > 0L) {
+                                if (deletePreviewOnSuccess) {
+                                    runCatching { File(imgDir, "$urlStem$previewSuffix").delete() }
+                                }
+                                runCatching { failMarkerFile.delete() }
+                                if (!alreadyWritten) {
+                                    wroteNew = true
+                                }
+                                if (extracted.isAnimated || GifFirstFrameExtractor.isLikelyAnimatedUrl(imgUrl)) {
+                                    val markerFile = File(imgDir, "$urlStem${ContentDownloadManager.ANIMATED_MARKER_SUFFIX}")
+                                    runCatching { SafeKey.writeTextAtomically(markerFile, "1", syncFd = false) }
+                                }
+                            } else {
+                                writeFailureMarker(failMarkerFile)
+                            }
+                        }
+                        if (wroteNew) {
+                            newlyCached.incrementAndGet()
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        return newlyCached.get()
     }
 
-    suspend fun backfillMissingInlineImages(doc: ReaderDocumentEntity): Boolean {
+    suspend fun backfillMissingInlineImages(
+        doc: ReaderDocumentEntity,
+        forceAllowMissingDownload: Boolean = false,
+    ): Boolean {
         val expectedGen = currentDownloadGeneration()
         val expectedTab = doc.resolvedTabSlot
         val expectedTabGen = currentTabGeneration(expectedTab)
@@ -397,7 +416,7 @@ internal class ArticleInlineImageDownloader(
             if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext false
             val metrics = screenMetricsProvider()
             val colorMode = artworkRepository.isColorMode
-            val allowMissingDownload = canAutoBackfill()
+            val allowMissingDownload = forceAllowMissingDownload || canAutoBackfill()
             val allowPreviewUpgrade = isRssFeedArticle(doc) &&
                 canUpgradeFeedImagesOnWifi() &&
                 metrics.shouldUpgradeFeedPreviewOnOpen(colorMode)
@@ -449,6 +468,7 @@ internal class ArticleInlineImageDownloader(
                 maxHeightPx = maxH,
                 deletePreviewOnSuccess = isRssFeedArticle(doc),
                 lockDiskMutations = true,
+                docAccount = resolveAccountForDoc(doc),
             ) > 0
         }
     }
@@ -601,11 +621,12 @@ internal class ArticleInlineImageDownloader(
                             if (remainingRawBytes.get() <= 0L) return@withPermit
 
                             var hitBudget = false
+                            val gReaderAccount = resolveAccountForDoc(doc)?.takeIf { it.provider == ProviderType.GREADER }
                             val extracted: ExtractedInlineMedia? = try {
                                 val maxBounded = boundedMaxRawBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                                 assetDownloader.streamRemoteAsset(
                                     url = imgUrl,
-                                    account = null,
+                                    account = gReaderAccount,
                                     includeAccountAuthIfSameOrigin = false,
                                     acceptHeader = ContentDownloadManager.INLINE_IMAGE_ACCEPT_HEADER,
                                 ) { rawStream ->
@@ -782,6 +803,7 @@ internal class ArticleInlineImageDownloader(
         src: String,
         localPath: String?,
         fallbackAnimatedUrl: String? = null,
+        docAccount: AccountRecord? = null,
     ): File? {
         val expectedGen = currentDownloadGeneration()
         return withContext(ioDispatcher) {
@@ -883,13 +905,14 @@ internal class ArticleInlineImageDownloader(
                         if (currentDownloadGeneration() != expectedGen) return@withLock null
                         val hadExistingPart = candidatePart.exists() && candidatePart.length() > 0L
                         var errorForCandidate: Throwable? = null
+                        val gReaderAccount = docAccount?.takeIf { it.provider == ProviderType.GREADER }
                         val downloaded = try {
                             assetDownloader.downloadToFile(
                                 url = candidateUrl,
                                 destFile = dest,
                                 resumePartFile = candidatePart,
                                 maxBytes = ContentDownloadManager.MAX_ANIMATED_MEDIA_BYTES,
-                                account = null,
+                                account = gReaderAccount,
                                 includeAccountAuthIfSameOrigin = false,
                                 acceptHeader = ContentDownloadManager.ANIMATED_MEDIA_ACCEPT_HEADER,
                             )
@@ -923,7 +946,15 @@ internal class ArticleInlineImageDownloader(
                         }
                         currentCoroutineContext().ensureActive()
 
-                        if (GifFirstFrameExtractor.isAnimatedFile(downloaded)) {
+                        val animatedDims = ImageHeaderSniffer.sniffFile(downloaded)
+                        val animatedWithinBounds = animatedDims != null &&
+                            MonochromeLuminanceConverter.isWithinSourcePixelLimits(
+                                widthPx = animatedDims.first,
+                                heightPx = animatedDims.second,
+                                maxDimPx = ContentDownloadManager.MAX_ANIMATED_SOURCE_DIM_PX,
+                                maxPixels = ContentDownloadManager.MAX_ANIMATED_SOURCE_PIXELS,
+                            )
+                        if (animatedWithinBounds && GifFirstFrameExtractor.isAnimatedFile(downloaded)) {
                             runCatching { failMarker.delete() }
                             runCatching { downloaded.setLastModified(nowMs()) }
                             pruneAnimatedMediaCacheIfNeeded(keepFile = downloaded)
@@ -1089,5 +1120,6 @@ internal class ArticleInlineImageDownloader(
 
     companion object {
         private const val PREFETCH_BUDGET_SLICE_BYTES = 64L * 1024L
+        private const val INLINE_IMAGE_DOWNLOAD_CONCURRENCY = 4
     }
 }

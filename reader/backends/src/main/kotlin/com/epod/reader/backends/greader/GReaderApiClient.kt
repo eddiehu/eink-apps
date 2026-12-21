@@ -1,6 +1,7 @@
 package com.epod.reader.backends.greader
 
 import com.epod.reader.backends.api.AccountCredentialsUpdater
+import com.epod.reader.backends.api.AuthorizedLocalOriginTag
 import com.epod.reader.backends.api.LocalOriginAuthProbeTag
 import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.common.BoundedResponseReader
@@ -738,12 +739,18 @@ internal class GReaderApiClient(
         key = key,
         buildRequest = {
             val req = buildRequest()
-            req.newBuilder()
+            val builder = req.newBuilder()
                 .tag(
                     SameOriginOnlyTag::class.java,
                     SameOriginOnlyTag(expectedOrigin.scheme, expectedOrigin.host, expectedOrigin.port),
                 )
-                .build()
+            if (isLocalOrPrivateHost(expectedOrigin.host)) {
+                builder.tag(
+                    AuthorizedLocalOriginTag::class.java,
+                    AuthorizedLocalOriginTag(expectedOrigin.scheme, expectedOrigin.host, expectedOrigin.port),
+                )
+            }
+            builder.build()
         },
         callFactory = callFactory,
         tooLargeMessage = "Google Reader response too large",

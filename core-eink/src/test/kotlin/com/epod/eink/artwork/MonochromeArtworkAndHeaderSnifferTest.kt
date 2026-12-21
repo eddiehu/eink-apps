@@ -561,4 +561,40 @@ class MonochromeArtworkAndHeaderSnifferTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `MonochromeLuminanceConverter enforces source image dimension and pixel ceilings before decoding`() {
+        assertTrue(MonochromeLuminanceConverter.isWithinSourcePixelLimits(100, 100))
+        assertTrue(MonochromeLuminanceConverter.isWithinSourcePixelLimits(8_192, 4_000))
+        assertFalse(MonochromeLuminanceConverter.isWithinSourcePixelLimits(8_193, 100))
+        assertFalse(MonochromeLuminanceConverter.isWithinSourcePixelLimits(100, 8_193))
+        assertFalse(MonochromeLuminanceConverter.isWithinSourcePixelLimits(7_000, 7_000)) // 49M > 36M
+        assertFalse(MonochromeLuminanceConverter.isWithinSourcePixelLimits(0, 100))
+
+        fun syntheticPngHeader(width: Int, height: Int): ByteArray = ByteArray(24).apply {
+            this[0] = 0x89.toByte()
+            this[1] = 'P'.code.toByte()
+            this[2] = 'N'.code.toByte()
+            this[3] = 'G'.code.toByte()
+            this[16] = (width ushr 24).toByte()
+            this[17] = (width ushr 16).toByte()
+            this[18] = (width ushr 8).toByte()
+            this[19] = width.toByte()
+            this[20] = (height ushr 24).toByte()
+            this[21] = (height ushr 16).toByte()
+            this[22] = (height ushr 8).toByte()
+            this[23] = height.toByte()
+        }
+
+        val okPng = syntheticPngHeader(1200, 1600)
+        assertNotNull(MonochromeLuminanceConverter.transcodeToMonochromePng(okPng, 800, 800))
+
+        val tooWidePng = syntheticPngHeader(9_000, 100)
+        assertNull(MonochromeLuminanceConverter.transcodeToMonochromePng(tooWidePng, 800, 800))
+        assertNull(MonochromeLuminanceConverter.transcodeToColorPng(tooWidePng, 800, 800))
+
+        val pixelBombPng = syntheticPngHeader(7_000, 7_000)
+        assertNull(MonochromeLuminanceConverter.transcodeToMonochromePng(pixelBombPng, 800, 800))
+        assertNull(MonochromeLuminanceConverter.transcodeToCompressedColor(pixelBombPng, 800, 800))
+    }
 }

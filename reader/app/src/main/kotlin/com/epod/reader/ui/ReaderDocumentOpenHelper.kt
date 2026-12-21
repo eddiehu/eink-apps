@@ -235,7 +235,10 @@ internal class ReaderDocumentOpenHelper(
                             )
                         }
                     }
-                    val downloaded = syncCoordinator.downloadDocumentNow(doc.id)
+                    val downloaded = syncCoordinator.downloadDocumentNow(
+                        docId = doc.id,
+                        downloadInlineImages = false,
+                    )
                         ?: throw IllegalStateException("Download failed for ${freshDoc.title}")
                     uiState.update { cur ->
                         if (cur.activeDoc?.id != doc.id) {
@@ -284,7 +287,10 @@ internal class ReaderDocumentOpenHelper(
                         null
                     }
                     val backfilledImages = try {
-                        downloadManager.backfillMissingInlineImages(latestEntity)
+                        downloadManager.backfillMissingInlineImages(
+                            doc = latestEntity,
+                            forceAllowMissingDownload = !hasLocal,
+                        )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {

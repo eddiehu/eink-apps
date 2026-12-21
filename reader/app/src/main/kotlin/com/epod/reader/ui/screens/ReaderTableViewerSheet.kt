@@ -27,8 +27,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,12 +76,17 @@ import com.epod.reader.engine.TableLayoutEngine
 import com.epod.reader.engine.TableRow
 import com.epod.reader.engine.TableViewerGridModel
 import com.epod.reader.engine.TableViewerPageSlice
+import com.epod.reader.engine.TableViewerPagedLayout
 import com.epod.reader.ui.components.PageTapHit
 import com.epod.reader.ui.components.ReaderDrawPaints
 import com.epod.reader.ui.components.drawTableGridRows
 import com.epod.reader.ui.components.findTableGridCellTapHit
 import com.epod.reader.ui.components.rememberReaderDrawPaints
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal val LocalReaderParagraphMeasurer = staticCompositionLocalOf<ParagraphMeasurer?> { null }
 
 @Composable
 internal fun ReaderTableViewerSheet(
@@ -107,6 +114,7 @@ internal fun ReaderTableViewerSheet(
     bottomCutoutInset: Dp = 0.dp,
     measurerOverride: ParagraphMeasurer? = null,
     hostedInModal: Boolean = false,
+    computeLayoutAsync: Boolean = hostedInModal && measurerOverride == null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -132,8 +140,9 @@ internal fun ReaderTableViewerSheet(
         }
     }
 
-    val measurer = remember<ParagraphMeasurer>(measurerOverride, context) {
-        measurerOverride ?: AndroidStaticLayoutMeasurer(
+    val sharedMeasurer = LocalReaderParagraphMeasurer.current
+    val measurer = remember<ParagraphMeasurer>(measurerOverride, sharedMeasurer, context) {
+        measurerOverride ?: sharedMeasurer ?: AndroidStaticLayoutMeasurer(
             context = context,
             userFontsProvider = { latestUserFonts },
         )
@@ -180,6 +189,7 @@ internal fun ReaderTableViewerSheet(
                 measurer = measurer,
                 paints = paints,
                 includeExternalLinks = latestIncludeExternal,
+                computeLayoutAsync = computeLayoutAsync,
                 onColPageChange = latestOnColPageChange,
                 onRowPageChange = latestOnRowPageChange,
                 onTogglePinFirstColumn = latestOnTogglePin,
@@ -199,6 +209,7 @@ internal fun ReaderTableViewerSheet(
                 measurer = measurer,
                 paints = paints,
                 includeExternalLinks = latestIncludeExternal,
+                computeLayoutAsync = computeLayoutAsync,
                 onTogglePinFirstColumn = latestOnTogglePin,
                 onReportPageBounds = latestOnReportBounds,
                 onOpenFootnote = latestOnOpenFootnote,
@@ -378,6 +389,7 @@ private fun EInkTableViewerBody(
     measurer: ParagraphMeasurer,
     paints: ReaderDrawPaints,
     includeExternalLinks: Boolean,
+    computeLayoutAsync: Boolean,
     onColPageChange: (Int) -> Unit,
     onRowPageChange: (Int) -> Unit,
     onTogglePinFirstColumn: () -> Unit,
@@ -416,50 +428,146 @@ private fun EInkTableViewerBody(
             val bodyHeightPx = (constraints.maxHeight - headerReservePx - bannerReservePx - pagerReservePx - outerVPadPx * 2)
                 .coerceAtLeast(120)
 
-            val pagedLayout = remember(
-                table,
-                bodyWidthPx,
-                pinFirstColumn,
-                formatting,
-                density.density,
-                readingFontScale,
-                userFonts,
-            ) {
-                TableLayoutEngine.buildViewerLayout(
-                    table = table,
-                    measurer = measurer,
-                    formatting = formatting,
-                    bodyAreaWidthPx = bodyWidthPx,
-                    density = density.density,
-                    scaledDensity = readingFontScale * density.density,
-                    pinFirstColumn = pinFirstColumn,
-                )
+            val pagedLayout: TableViewerPagedLayout? = if (computeLayoutAsync) {
+                produceState<TableViewerPagedLayout?>(
+                    initialValue = null,
+                    table,
+                    bodyWidthPx,
+                    pinFirstColumn,
+                    formatting,
+                    density.density,
+                    readingFontScale,
+                    userFonts,
+                    measurer,
+                ) {
+                    value = withContext(Dispatchers.Default) {
+                        TableLayoutEngine.buildViewerLayout(
+                            table = table,
+                            measurer = measurer,
+                            formatting = formatting,
+                            bodyAreaWidthPx = bodyWidthPx,
+                            density = density.density,
+                            scaledDensity = readingFontScale * density.density,
+                            pinFirstColumn = pinFirstColumn,
+                        )
+                    }
+                }.value
+            } else {
+                remember(
+                    table,
+                    bodyWidthPx,
+                    pinFirstColumn,
+                    formatting,
+                    density.density,
+                    readingFontScale,
+                    userFonts,
+                    measurer,
+                ) {
+                    TableLayoutEngine.buildViewerLayout(
+                        table = table,
+                        measurer = measurer,
+                        formatting = formatting,
+                        bodyAreaWidthPx = bodyWidthPx,
+                        density = density.density,
+                        scaledDensity = readingFontScale * density.density,
+                        pinFirstColumn = pinFirstColumn,
+                    )
+                }
+            }
+
+            if (pagedLayout == null) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    TableViewerHeaderBar(
+                        title = title,
+                        canPinFirstColumn = false,
+                        pinFirstColumn = pinFirstColumn,
+                        isTonal = false,
+                        onTogglePin = {},
+                        onDismiss = onDismiss,
+                    )
+                    TableViewerOptionalBanners(
+                        table = table,
+                        title = title,
+                        isTonal = false,
+                    )
+                }
+                return@BoxWithConstraints
             }
 
             val totalColPages = pagedLayout.colPages.size.coerceAtLeast(1)
             val safeColPage = colPage.coerceIn(0, totalColPages - 1)
-            val rowPages = remember(
-                table,
-                pagedLayout,
-                safeColPage,
-                bodyWidthPx,
-                bodyHeightPx,
-                formatting,
-                density.density,
-                readingFontScale,
-                userFonts,
-            ) {
-                TableLayoutEngine.buildViewerRowPagesForColPage(
-                    table = table,
-                    layout = pagedLayout,
-                    colPageIndex = safeColPage,
-                    measurer = measurer,
-                    formatting = formatting,
-                    bodyAreaWidthPx = bodyWidthPx,
-                    bodyAreaHeightPx = bodyHeightPx,
-                    density = density.density,
-                    scaledDensity = readingFontScale * density.density,
-                )
+            val rowPages: List<TableViewerPageSlice>? = if (computeLayoutAsync) {
+                produceState<List<TableViewerPageSlice>?>(
+                    initialValue = null,
+                    table,
+                    pagedLayout,
+                    safeColPage,
+                    bodyWidthPx,
+                    bodyHeightPx,
+                    formatting,
+                    density.density,
+                    readingFontScale,
+                    userFonts,
+                    measurer,
+                ) {
+                    value = withContext(Dispatchers.Default) {
+                        TableLayoutEngine.buildViewerRowPagesForColPage(
+                            table = table,
+                            layout = pagedLayout,
+                            colPageIndex = safeColPage,
+                            measurer = measurer,
+                            formatting = formatting,
+                            bodyAreaWidthPx = bodyWidthPx,
+                            bodyAreaHeightPx = bodyHeightPx,
+                            density = density.density,
+                            scaledDensity = readingFontScale * density.density,
+                        )
+                    }
+                }.value
+            } else {
+                remember(
+                    table,
+                    pagedLayout,
+                    safeColPage,
+                    bodyWidthPx,
+                    bodyHeightPx,
+                    formatting,
+                    density.density,
+                    readingFontScale,
+                    userFonts,
+                    measurer,
+                ) {
+                    TableLayoutEngine.buildViewerRowPagesForColPage(
+                        table = table,
+                        layout = pagedLayout,
+                        colPageIndex = safeColPage,
+                        measurer = measurer,
+                        formatting = formatting,
+                        bodyAreaWidthPx = bodyWidthPx,
+                        bodyAreaHeightPx = bodyHeightPx,
+                        density = density.density,
+                        scaledDensity = readingFontScale * density.density,
+                    )
+                }
+            }
+
+            if (rowPages == null) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    TableViewerHeaderBar(
+                        title = title,
+                        canPinFirstColumn = pagedLayout.canPinFirstColumn,
+                        pinFirstColumn = pagedLayout.effectivePinFirstColumn,
+                        isTonal = false,
+                        onTogglePin = onTogglePinFirstColumn,
+                        onDismiss = onDismiss,
+                    )
+                    TableViewerOptionalBanners(
+                        table = table,
+                        title = title,
+                        isTonal = false,
+                    )
+                }
+                return@BoxWithConstraints
             }
 
             val totalRowPages = rowPages.size.coerceAtLeast(1)
@@ -704,6 +812,7 @@ private fun NonEInkTableViewerBody(
     measurer: ParagraphMeasurer,
     paints: ReaderDrawPaints,
     includeExternalLinks: Boolean,
+    computeLayoutAsync: Boolean,
     onTogglePinFirstColumn: () -> Unit,
     onReportPageBounds: (Int, Int) -> Unit,
     onOpenFootnote: (String) -> Unit,
@@ -725,22 +834,66 @@ private fun NonEInkTableViewerBody(
         val outerHPadPx = with(density) { 8.dp.roundToPx() }
         val viewportWidthPx = (constraints.maxWidth - outerHPadPx * 2).coerceAtLeast(120)
 
-        val gridModel: TableViewerGridModel = remember(
-            table,
-            viewportWidthPx,
-            formatting,
-            density.density,
-            readingFontScale,
-            userFonts,
-        ) {
-            TableLayoutEngine.buildViewerGrid(
-                table = table,
-                measurer = measurer,
-                formatting = formatting,
-                viewportWidthPx = viewportWidthPx,
-                density = density.density,
-                scaledDensity = readingFontScale * density.density,
-            )
+        val gridModel: TableViewerGridModel? = if (computeLayoutAsync) {
+            produceState<TableViewerGridModel?>(
+                initialValue = null,
+                table,
+                viewportWidthPx,
+                formatting,
+                density.density,
+                readingFontScale,
+                userFonts,
+                measurer,
+            ) {
+                value = withContext(Dispatchers.Default) {
+                    TableLayoutEngine.buildViewerGrid(
+                        table = table,
+                        measurer = measurer,
+                        formatting = formatting,
+                        viewportWidthPx = viewportWidthPx,
+                        density = density.density,
+                        scaledDensity = readingFontScale * density.density,
+                    )
+                }
+            }.value
+        } else {
+            remember(
+                table,
+                viewportWidthPx,
+                formatting,
+                density.density,
+                readingFontScale,
+                userFonts,
+                measurer,
+            ) {
+                TableLayoutEngine.buildViewerGrid(
+                    table = table,
+                    measurer = measurer,
+                    formatting = formatting,
+                    viewportWidthPx = viewportWidthPx,
+                    density = density.density,
+                    scaledDensity = readingFontScale * density.density,
+                )
+            }
+        }
+
+        if (gridModel == null) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                TableViewerHeaderBar(
+                    title = title,
+                    canPinFirstColumn = false,
+                    pinFirstColumn = pinFirstColumn,
+                    isTonal = true,
+                    onTogglePin = {},
+                    onDismiss = onDismiss,
+                )
+                TableViewerOptionalBanners(
+                    table = table,
+                    title = title,
+                    isTonal = true,
+                )
+            }
+            return@BoxWithConstraints
         }
 
         val effectivePin = pinFirstColumn && gridModel.canPinFirstColumn && gridModel.columnWidthsPx.size >= 2

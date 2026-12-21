@@ -4241,4 +4241,165 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         vm.openDocument(book)
         assertNull(vm.uiState.value.wordLookupSheet)
     }
+
+    @Test
+    fun screenLockOnStop_pausesBookSessionWithGraceWindowInsteadOfClosing() = runTest(testDispatcher) {
+        var now = 100_000L
+        val epub = File(tempDir, "files/books/lock_grace.epub").apply { parentFile?.mkdirs() }
+        val longBody = (1..400).joinToString(" ") { "GraceWord$it" }
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epub,
+            title = "Lock Grace Book",
+            author = "Author",
+            chapters = listOf("Ch 1" to "<html><body><p>$longBody</p></body></html>"),
+        )
+        val book = ReaderDocumentEntity(
+            id = "lock_grace_book",
+            tabSlot = TabSlot.BOOKS.name,
+            providerId = ProviderType.READWISE.id,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            remoteId = "lock_grace_book",
+            remoteBookId = "rw_lock_grace",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Lock Grace Book",
+            localContentPath = epub.absolutePath,
+            isDownloaded = true,
+        )
+        val booksBackend = FakeBooksBackend()
+        val harness = createHarness(
+            initialDocs = listOf(book),
+            booksBackend = booksBackend,
+            nowMs = { now },
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.onForegroundStart()
+        harness.viewModel.onScreenInteractiveChanged(true)
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 48)
+        advanceUntilIdle()
+
+        // Read >= 120s and >= 2 page turns so closing would record a completed session
+        now += 70_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        now += 70_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+
+        // Screen locks: MainActivity ON_STOP synchronously reads PowerManager.isInteractive == false
+        // and calls onScreenInteractiveChanged(false) immediately before onBackgroundStop().
+        harness.viewModel.onScreenInteractiveChanged(false)
+        harness.viewModel.onBackgroundStop()
+        advanceUntilIdle()
+
+        assertTrue(
+            "Screen-lock ON_STOP must pause session in 10m grace window rather than closing it",
+            booksBackend.recordedSessions.isEmpty(),
+        )
+
+        // Unlocking within 2 minutes resumes the same session seamlessly
+        now += 120_000L
+        harness.viewModel.onForegroundStart()
+        harness.viewModel.onScreenInteractiveChanged(true)
+        advanceUntilIdle()
+        assertTrue(booksBackend.recordedSessions.isEmpty())
+
+        // Leaving to Home now closes and records the single continuous session
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertEquals(1, booksBackend.recordedSessions.size)
+    }
+
+    @Test
+    fun documentSessionRoute_pausesFullLibraryRoomObserversWhileKeepingActiveDocLive() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "files/articles/obs_gate.html").apply {
+            parentFile?.mkdirs()
+            writeText((1..40).joinToString("") { "<p>Paragraph $it for observer gating verification.</p>" })
+        }
+        val doc = ReaderDocumentEntity(
+            id = "obs_gate_doc",
+            tabSlot = TabSlot.LATER.name,
+            providerId = ProviderType.READWISE.id,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            remoteId = "obs_gate_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Observer Gate Article",
+            localContentPath = htmlFile.absolutePath,
+            isDownloaded = true,
+            isFavorite = false,
+        )
+        var fullLibraryEmissionsWhileReading = 0
+        var activeDocEmissionsWhileReading = 0
+        var inReader = false
+        val countingDao = object : InMemoryReaderDocumentDao(listOf(doc)) {
+            override fun observeFeedArticles() = super.observeFeedArticles().let { flow ->
+                kotlinx.coroutines.flow.flow {
+                    flow.collect { value ->
+                        if (inReader) fullLibraryEmissionsWhileReading++
+                        emit(value)
+                    }
+                }
+            }
+            override fun observeArticles(location: String) = super.observeArticles(location).let { flow ->
+                kotlinx.coroutines.flow.flow {
+                    flow.collect { value ->
+                        if (inReader) fullLibraryEmissionsWhileReading++
+                        emit(value)
+                    }
+                }
+            }
+            override fun observeBooks() = super.observeBooks().let { flow ->
+                kotlinx.coroutines.flow.flow {
+                    flow.collect { value ->
+                        if (inReader) fullLibraryEmissionsWhileReading++
+                        emit(value)
+                    }
+                }
+            }
+            override fun observeById(id: String) = super.observeById(id).let { flow ->
+                kotlinx.coroutines.flow.flow {
+                    flow.collect { value ->
+                        if (inReader) activeDocEmissionsWhileReading++
+                        emit(value)
+                    }
+                }
+            }
+        }
+        val harness = createHarness(documentDaoOverride = countingDao)
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+
+        inReader = true
+        fullLibraryEmissionsWhileReading = 0
+        activeDocEmissionsWhileReading = 0
+
+        // Simulate 15s progress tick write while on AppRoute.Reader
+        countingDao.updateLocalProgress(doc.id, 0.35f, 123_456L)
+        advanceUntilIdle()
+        assertEquals(
+            "Full-library observe* Room flows must be unsubscribed during active reading",
+            0,
+            fullLibraryEmissionsWhileReading,
+        )
+        assertTrue("Single-row observeById(activeDocId) must stay active", activeDocEmissionsWhileReading >= 1)
+
+        // Non-progress metadata change (e.g., favorite updated in DB) propagates to activeDoc live
+        countingDao.updateFavoriteState(doc.id, isFavorite = true, tagsJson = """["favorite"]""")
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
+        assertEquals(0, fullLibraryEmissionsWhileReading)
+
+        // Closing back to Home re-subscribes full-library observers cleanly
+        inReader = false
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertEquals(0.35f, harness.viewModel.uiState.value.laterArticles.single { it.id == doc.id }.readingProgress, 0.001f)
+    }
 }

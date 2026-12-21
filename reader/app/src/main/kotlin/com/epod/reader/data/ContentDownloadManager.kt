@@ -110,6 +110,7 @@ class ContentDownloadManager(
     private val downloadGeneration = AtomicLong(0L)
     private val tabGenerations = TabSlot.entries.associateWith { AtomicLong(0L) }
     private val mapGuard = Any()
+    private val activeDownloadRefCounts = HashMap<String, Int>()
     private val bookDownloaderDelegate = lazy {
         BookEpubAndSeriesDownloader(
             assetDownloader = assetDownloader,
@@ -153,6 +154,11 @@ class ContentDownloadManager(
             animatedCachePruneMutex = animatedCachePruneMutex,
             currentDownloadGeneration = { downloadGeneration.get() },
             currentTabGeneration = { tab -> tabGenerations[tab]?.get() ?: 0L },
+            resolveAccountForDoc = { doc ->
+                doc.accountId.takeIf { it.isNotBlank() }?.let { id ->
+                    resolveBackend(doc.resolvedTabSlot, AccountId(id))?.account
+                }
+            },
         )
     }
     private val _activeDownloadsFlow = MutableStateFlow<Set<String>>(emptySet())
@@ -166,8 +172,19 @@ class ContentDownloadManager(
 
     private fun markDownloading(docId: String, active: Boolean) {
         synchronized(mapGuard) {
-            val cur = _activeDownloadsFlow.value
-            _activeDownloadsFlow.value = if (active) cur + docId else cur - docId
+            val prev = activeDownloadRefCounts[docId] ?: 0
+            val next = if (active) prev + 1 else (prev - 1).coerceAtLeast(0)
+            if (next > 0) {
+                activeDownloadRefCounts[docId] = next
+                if (docId !in _activeDownloadsFlow.value) {
+                    _activeDownloadsFlow.value = _activeDownloadsFlow.value + docId
+                }
+            } else {
+                activeDownloadRefCounts.remove(docId)
+                if (docId in _activeDownloadsFlow.value) {
+                    _activeDownloadsFlow.value = _activeDownloadsFlow.value - docId
+                }
+            }
         }
     }
 
@@ -248,69 +265,83 @@ class ContentDownloadManager(
         doc: ReaderDocumentEntity,
         preloadedHtml: String? = null,
         preloadedRawSourceUrl: String? = null,
+        downloadInlineImages: Boolean = true,
     ): ReaderDocumentEntity? = when (doc.kind) {
         DocumentKinds.BOOK -> downloadBookEpub(doc, preloadedRawSourceUrl)
-        else -> downloadArticle(doc, preloadedHtml)
+        else -> downloadArticle(
+            doc = doc,
+            preloadedHtml = preloadedHtml,
+            downloadInlineImages = downloadInlineImages,
+        )
     }
 
     suspend fun downloadArticle(
         doc: ReaderDocumentEntity,
         preloadedHtml: String? = null,
+        downloadInlineImages: Boolean = true,
     ): ReaderDocumentEntity? {
         val expectedGen = downloadGeneration.get()
         val expectedTab = doc.resolvedTabSlot
         val expectedTabGen = tabGenerations[expectedTab]?.get() ?: 0L
         return withContext(ioDispatcher) {
             if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
-            mutexFor(doc.id).withLock {
+            val destHtmlFile = articleHtmlFile(doc.id)
+            val initialCheck = mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
                 val current = documentDao.getById(doc.id) ?: doc
-                val destHtmlFile = articleHtmlFile(doc.id)
                 if (current.isDownloaded && destHtmlFile.exists() && destHtmlFile.length() > 0L && preloadedHtml == null) {
-                    return@withLock current
+                    current to true
+                } else {
+                    current to false
                 }
+            } ?: return@withContext null
+            if (initialCheck.second) {
+                return@withContext initialCheck.first
+            }
+            val current = initialCheck.first
 
-                markDownloading(doc.id, true)
-                try {
-                    var resolvedSourceUrl: String? = null
-                    var resolvedIsFullText = current.isFullTextFetched
-                    val rawHtmlContent = preloadedHtml?.takeIf { it.isNotBlank() }
-                        ?: run {
-                            val resolvedBackend = resolveBackend(
-                                current.resolvedTabSlot,
-                                AccountId(current.accountId),
+            markDownloading(doc.id, true)
+            try {
+                var resolvedSourceUrl: String? = null
+                var resolvedIsFullText = current.isFullTextFetched
+                val resolvedBackend = resolveBackend(
+                    current.resolvedTabSlot,
+                    AccountId(current.accountId),
+                )
+                val rawHtmlContent = preloadedHtml?.takeIf { it.isNotBlank() }
+                    ?: run {
+                        val fetched = when (current.resolvedTabSlot) {
+                            TabSlot.FEED -> resolvedBackend?.feedBackend?.fetchArticleHtml(
+                                resolvedBackend.account,
+                                current.remoteId,
                             )
-                            val fetched = when (current.resolvedTabSlot) {
-                                TabSlot.FEED -> resolvedBackend?.feedBackend?.fetchArticleHtml(
-                                    resolvedBackend.account,
-                                    current.remoteId,
-                                )
-                                TabSlot.LATER -> resolvedBackend?.laterBackend?.fetchArticleHtml(
-                                    resolvedBackend.account,
-                                    current.remoteId,
-                                )
-                                TabSlot.BOOKS -> null
-                            }
-                            if (fetched != null) {
-                                if (current.sourceUrl.isNullOrBlank()) {
-                                    resolvedSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(fetched.sourceUrl)
-                                }
-                                resolvedIsFullText = current.isFullTextFetched || fetched.isFullTextContent
-                            }
-                            fetched?.htmlContent?.takeIf { it.isNotBlank() }
-                                ?: fetched?.summary?.takeIf { it.isNotBlank() }?.let { "<p>${escapeBasicHtml(it)}</p>" }
+                            TabSlot.LATER -> resolvedBackend?.laterBackend?.fetchArticleHtml(
+                                resolvedBackend.account,
+                                current.remoteId,
+                            )
+                            TabSlot.BOOKS -> null
                         }
-                        ?: "<p>${escapeBasicHtml(current.title)}</p>"
-                    val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
+                        if (fetched != null) {
+                            if (current.sourceUrl.isNullOrBlank()) {
+                                resolvedSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(fetched.sourceUrl)
+                            }
+                            resolvedIsFullText = current.isFullTextFetched || fetched.isFullTextContent
+                        }
+                        fetched?.htmlContent?.takeIf { it.isNotBlank() }
+                            ?: fetched?.summary?.takeIf { it.isNotBlank() }?.let { "<p>${escapeBasicHtml(it)}</p>" }
+                    }
+                    ?: "<p>${escapeBasicHtml(current.title)}</p>"
+                val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
 
-                    currentCoroutineContext().ensureActive()
-                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+                currentCoroutineContext().ensureActive()
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
 
-                    val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
-                    val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
+                val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+                val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
+
+                if (downloadInlineImages) {
                     val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
-
                     val (targetW, targetH) = targetFullResInlineDims(current)
                     inlineImageDownloader.fetchAndCacheInlineImages(
                         docId = doc.id,
@@ -320,8 +351,12 @@ class ContentDownloadManager(
                         expectedTabGen = expectedTabGen,
                         maxWidthPx = targetW,
                         maxHeightPx = targetH,
+                        lockDiskMutations = true,
+                        docAccount = resolvedBackend?.account,
                     )
+                }
 
+                mutexFor(doc.id).withLock {
                     currentCoroutineContext().ensureActive()
                     if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                         runCatching { articleImagesDir(doc.id).deleteRecursively() }
@@ -337,26 +372,28 @@ class ContentDownloadManager(
                     }
                     currentCoroutineContext().ensureActive()
 
+                    val liveBeforeCommit = documentDao.getById(doc.id) ?: current
+                    val effectiveIsFullText = liveBeforeCommit.isFullTextFetched || resolvedIsFullText
                     documentDao.updateFullTextState(
                         id = doc.id,
-                        isFullTextFetched = resolvedIsFullText,
+                        isFullTextFetched = effectiveIsFullText,
                         isDownloaded = true,
                         localContentPath = destHtmlFile.absolutePath,
                         charCount = parsedCharCount,
                         wordCount = 0,
                         readingMinutes = 0,
-                        sourceUrl = resolvedSourceUrl?.takeIf { current.sourceUrl.isNullOrBlank() },
+                        sourceUrl = resolvedSourceUrl?.takeIf { liveBeforeCommit.sourceUrl.isNullOrBlank() },
                     )
-                    documentDao.getById(doc.id) ?: current.copy(
+                    documentDao.getById(doc.id) ?: liveBeforeCommit.copy(
                         isDownloaded = true,
-                        isFullTextFetched = resolvedIsFullText,
+                        isFullTextFetched = effectiveIsFullText,
                         localContentPath = destHtmlFile.absolutePath,
                         charCount = parsedCharCount,
-                        sourceUrl = resolvedSourceUrl ?: current.sourceUrl,
+                        sourceUrl = resolvedSourceUrl ?: liveBeforeCommit.sourceUrl,
                     )
-                } finally {
-                    markDownloading(doc.id, false)
                 }
+            } finally {
+                markDownloading(doc.id, false)
             }
         }
     }
@@ -460,8 +497,14 @@ class ContentDownloadManager(
      * articles, plus unmetered Wi-Fi full-res upgrades for RSS `.sm.*` previews.
      * Never holds `mutexFor(doc.id)` across network I/O and respects [canAutoBackfill], [canUpgradeFeedImagesOnWifi], and 24h `.fail` markers.
      */
-    suspend fun backfillMissingInlineImages(doc: ReaderDocumentEntity): Boolean =
-        inlineImageDownloader.backfillMissingInlineImages(doc)
+    suspend fun backfillMissingInlineImages(
+        doc: ReaderDocumentEntity,
+        forceAllowMissingDownload: Boolean = false,
+    ): Boolean =
+        inlineImageDownloader.backfillMissingInlineImages(
+            doc = doc,
+            forceAllowMissingDownload = forceAllowMissingDownload,
+        )
 
     /**
      * Bounded parallel background image prefetch for RSS Feed articles using mode-matched Q80 JPEG
@@ -536,7 +579,18 @@ class ContentDownloadManager(
         src: String,
         localPath: String?,
         fallbackAnimatedUrl: String? = null,
-    ): File? = inlineImageDownloader.getOrFetchAnimatedMediaFile(src, localPath, fallbackAnimatedUrl)
+        doc: ReaderDocumentEntity? = null,
+    ): File? {
+        val docAccount = doc?.accountId?.takeIf { it.isNotBlank() }?.let { id ->
+            resolveBackend(doc.resolvedTabSlot, AccountId(id))?.account
+        }
+        return inlineImageDownloader.getOrFetchAnimatedMediaFile(
+            src = src,
+            localPath = localPath,
+            fallbackAnimatedUrl = fallbackAnimatedUrl,
+            docAccount = docAccount,
+        )
+    }
 
     suspend fun pruneDocumentContent(docId: String, clearCover: Boolean = false) = withContext(ioDispatcher) {
         mutexFor(docId).withLock {
@@ -575,20 +629,24 @@ class ContentDownloadManager(
 
     private fun hasAnyLocalFilesUnlocked(docId: String): Boolean {
         val htmlFile = articleHtmlFile(docId)
+        val epubFile = bookEpubFile(docId)
         return htmlFile.exists() ||
             File(articlesDir, "${htmlFile.name}.tmp").exists() ||
             articleImagesDir(docId).exists() ||
-            bookEpubFile(docId).exists() ||
+            epubFile.exists() ||
+            File(booksDir, "${epubFile.name}.staged").exists() ||
             bookEpubPartFile(docId).exists() ||
             SafeKey.resolveChildDir(epubAssetsCacheDir, docId).exists()
     }
 
     private fun deleteDocumentLocalFilesUnlocked(docId: String) {
         bookDownloader.evictParsedBook(docId)
+        val epubFile = bookEpubFile(docId)
         runCatching { articleHtmlFile(docId).delete() }
         runCatching { File(articlesDir, "${articleHtmlFile(docId).name}.tmp").delete() }
         runCatching { articleImagesDir(docId).deleteRecursively() }
-        runCatching { bookEpubFile(docId).delete() }
+        runCatching { epubFile.delete() }
+        runCatching { File(booksDir, "${epubFile.name}.staged").delete() }
         runCatching { bookEpubPartFile(docId).delete() }
         runCatching { SafeKey.resolveChildDir(epubAssetsCacheDir, docId).deleteRecursively() }
     }
@@ -624,7 +682,10 @@ class ContentDownloadManager(
             if (dir.name !in allowedStems) dir.deleteRecursively()
         }
         booksDir.listFiles()?.forEach { file ->
-            val stem = file.name.removeSuffix(".epub.part").removeSuffix(".epub")
+            val stem = file.name
+                .removeSuffix(".epub.staged")
+                .removeSuffix(".epub.part")
+                .removeSuffix(".epub")
             if (stem !in allowedStems) file.delete()
         }
         epubAssetsCacheDir.listFiles()?.forEach { dir ->
@@ -683,30 +744,40 @@ class ContentDownloadManager(
         val expectedTabGen = currentTabGeneration(expectedTab)
         return withContext(ioDispatcher) {
             if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
-            mutexFor(doc.id).withLock {
+            val hadExistingRow = mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
                 val liveRow = documentDao.getById(doc.id)
                 if (!inlineImageDownloader.isLiveRowWritableForInlineHtml(doc, liveRow, isFullText)) {
                     return@withLock null
                 }
-                val destHtmlFile = articleHtmlFile(doc.id)
-                val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
-                val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
-                val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
-                val (targetW, targetH) = targetFullResInlineDims(doc)
-                if (downloadInlineImages) {
-                    val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
-                    inlineImageDownloader.fetchAndCacheInlineImages(
-                        docId = doc.id,
-                        imageUrls = remoteImageUrls,
-                        expectedGen = expectedGen,
-                        expectedTab = expectedTab,
-                        expectedTabGen = expectedTabGen,
-                        maxWidthPx = targetW,
-                        maxHeightPx = targetH,
-                    )
+                liveRow != null
+            } ?: return@withContext null
+
+            val destHtmlFile = articleHtmlFile(doc.id)
+            val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
+            val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+            val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
+            val (targetW, targetH) = targetFullResInlineDims(doc)
+            if (downloadInlineImages) {
+                val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
+                val docAccount = doc.accountId.takeIf { it.isNotBlank() }?.let { id ->
+                    resolveBackend(doc.resolvedTabSlot, AccountId(id))?.account
                 }
+                inlineImageDownloader.fetchAndCacheInlineImages(
+                    docId = doc.id,
+                    imageUrls = remoteImageUrls,
+                    expectedGen = expectedGen,
+                    expectedTab = expectedTab,
+                    expectedTabGen = expectedTabGen,
+                    maxWidthPx = targetW,
+                    maxHeightPx = targetH,
+                    lockDiskMutations = true,
+                    docAccount = docAccount,
+                )
+            }
+
+            mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                     return@withLock null
@@ -716,7 +787,7 @@ class ContentDownloadManager(
                         doc = doc,
                         liveRow = postFetchLive,
                         isFullText = isFullText,
-                        requireExistingRow = liveRow != null,
+                        requireExistingRow = hadExistingRow,
                     )
                 ) {
                     return@withLock null
@@ -792,30 +863,47 @@ class ContentDownloadManager(
         val expectedTabGen = tabGenerations[expectedTab]?.get() ?: 0L
         return withContext(ioDispatcher) {
             if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
-            mutexFor(doc.id).withLock {
+            var skipWithLiveRow: ReaderDocumentEntity? = null
+            val allowed = mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock false
                 val liveRow = documentDao.getById(doc.id)
                 if (liveRow?.isFullTextFetched == true && !isFullText) {
-                    return@withLock liveRow
+                    skipWithLiveRow = liveRow
+                    return@withLock false
                 }
-                val destHtmlFile = articleHtmlFile(doc.id)
-                val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
-                val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
-                val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
-                if (downloadInlineImages) {
-                    val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
-                    inlineImageDownloader.fetchAndCacheInlineImages(
-                        docId = doc.id,
-                        imageUrls = remoteImageUrls,
-                        expectedGen = expectedGen,
-                        expectedTab = expectedTab,
-                        expectedTabGen = expectedTabGen,
-                    )
+                true
+            }
+            if (!allowed) return@withContext skipWithLiveRow
+
+            val destHtmlFile = articleHtmlFile(doc.id)
+            val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
+            val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+            val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
+            if (downloadInlineImages) {
+                val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
+                val docAccount = doc.accountId.takeIf { it.isNotBlank() }?.let { id ->
+                    resolveBackend(doc.resolvedTabSlot, AccountId(id))?.account
                 }
+                inlineImageDownloader.fetchAndCacheInlineImages(
+                    docId = doc.id,
+                    imageUrls = remoteImageUrls,
+                    expectedGen = expectedGen,
+                    expectedTab = expectedTab,
+                    expectedTabGen = expectedTabGen,
+                    lockDiskMutations = true,
+                    docAccount = docAccount,
+                )
+            }
+
+            mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                     return@withLock null
+                }
+                val postFetchLive = documentDao.getById(doc.id)
+                if (postFetchLive?.isFullTextFetched == true && !isFullText) {
+                    return@withLock postFetchLive
                 }
                 SafeKey.writeTextAtomically(destHtmlFile, htmlContent, syncFd = false)
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
@@ -851,15 +939,15 @@ class ContentDownloadManager(
         val expectedTabGen = tabGenerations[expectedTab]?.get() ?: 0L
         return withContext(ioDispatcher) {
             if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
-            mutexFor(doc.id).withLock {
+            val htmlContent = capHtmlUtf8Bytes(extracted.htmlContent, MAX_HTML_BYTES)
+            val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+            val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
+            val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
+
+            val ready = mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
-                if (documentDao.getById(doc.id) == null) return@withLock null
-                val destHtmlFile = articleHtmlFile(doc.id)
-                val htmlContent = capHtmlUtf8Bytes(extracted.htmlContent, MAX_HTML_BYTES)
-                val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
-                val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
-                val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock false
+                if (documentDao.getById(doc.id) == null) return@withLock false
                 val imgDir = articleImagesDir(doc.id)
                 val imgDirCanonical = imgDir.canonicalFile
                 for (rawImgUrl in remoteImageUrls) {
@@ -873,17 +961,28 @@ class ContentDownloadManager(
                         }
                     }
                 }
-                val (targetW, targetH) = targetFullResInlineDims(doc)
-                inlineImageDownloader.fetchAndCacheInlineImages(
-                    docId = doc.id,
-                    imageUrls = remoteImageUrls,
-                    expectedGen = expectedGen,
-                    expectedTab = expectedTab,
-                    expectedTabGen = expectedTabGen,
-                    maxWidthPx = targetW,
-                    maxHeightPx = targetH,
-                    deletePreviewOnSuccess = isRssFeedArticle(doc),
-                )
+                true
+            }
+            if (!ready) return@withContext null
+
+            val (targetW, targetH) = targetFullResInlineDims(doc)
+            val docAccount = doc.accountId.takeIf { it.isNotBlank() }?.let { id ->
+                resolveBackend(doc.resolvedTabSlot, AccountId(id))?.account
+            }
+            inlineImageDownloader.fetchAndCacheInlineImages(
+                docId = doc.id,
+                imageUrls = remoteImageUrls,
+                expectedGen = expectedGen,
+                expectedTab = expectedTab,
+                expectedTabGen = expectedTabGen,
+                maxWidthPx = targetW,
+                maxHeightPx = targetH,
+                deletePreviewOnSuccess = isRssFeedArticle(doc),
+                lockDiskMutations = true,
+                docAccount = docAccount,
+            )
+
+            mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
                     documentDao.getById(doc.id) == null
@@ -892,6 +991,7 @@ class ContentDownloadManager(
                     return@withLock null
                 }
 
+                val destHtmlFile = articleHtmlFile(doc.id)
                 SafeKey.writeTextAtomically(destHtmlFile, htmlContent, syncFd = false)
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                     runCatching { destHtmlFile.delete() }
@@ -1025,6 +1125,8 @@ class ContentDownloadManager(
         const val MAX_IMAGE_URL_CHARS = 2048
         const val MAX_INLINE_IMAGES_PER_ARTICLE = 60
         const val MAX_ANIMATED_MEDIA_BYTES = 48L * 1024L * 1024L
+        const val MAX_ANIMATED_SOURCE_DIM_PX = 2_048
+        const val MAX_ANIMATED_SOURCE_PIXELS = 4_000_000L
         const val MAX_ANIMATED_CACHE_TOTAL_BYTES = 128L * 1024L * 1024L
         const val FAILURE_MARKER_TTL_MS = CacheFailureMarkers.FAILURE_MARKER_TTL_MS
         const val STALE_ANIMATED_PART_TTL_MS = 60L * 60L * 1000L

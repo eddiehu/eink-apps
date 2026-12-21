@@ -547,4 +547,60 @@ class AccountStoreTest {
         assertFalse(store.isLocalOriginAllowed("https", "freshrss.lan", 443))
         assertFalse(store.isLocalOriginAllowed("https", "127.0.0.1", 443))
     }
+
+    @Test
+    fun `updateExistingAccountIfPresent updates existing account atomically and never resurrects removed account`() = runTest {
+        val kv = InMemoryCredentialKeyValueStore()
+        val store = DefaultAccountStore(kv)
+        store.initializeAndMigrate(null)
+
+        val accId = AccountId("rw_reauth_guard")
+        val initial = AccountRecord(
+            id = accId,
+            provider = ProviderType.READWISE,
+            displayLabel = "Token ••••1111",
+            serverHost = "readwise.io",
+            credentials = AuthCredentials.ReadwiseToken("tok_1111", sha256Hex("tok_1111")),
+            needsReauth = true,
+            useBareLocalIds = true,
+            createdAtMs = 1_234L,
+        )
+        store.upsertAndBindAccount(initial, bindToTab = TabSlot.LATER)
+
+        // Updating an existing account succeeds, preserves useBareLocalIds/createdAtMs, and optionally binds a tab
+        val updatedOk = store.updateExistingAccountIfPresent(
+            account = initial.copy(
+                displayLabel = "Token ••••2222",
+                credentials = AuthCredentials.ReadwiseToken("tok_2222", ""),
+                needsReauth = false,
+                useBareLocalIds = false,
+                createdAtMs = 9_999L,
+            ),
+            bindToTab = TabSlot.BOOKS,
+        )
+        assertTrue(updatedOk)
+        val afterUpdate = store.accountFor(accId)!!
+        assertEquals("Token ••••2222", afterUpdate.displayLabel)
+        assertFalse(afterUpdate.needsReauth)
+        assertTrue(afterUpdate.useBareLocalIds)
+        assertEquals(1_234L, afterUpdate.createdAtMs)
+        assertEquals(accId, store.bindingFor(TabSlot.BOOKS))
+
+        // Removing the account then calling updateExistingAccountIfPresent returns false and does NOT resurrect it
+        val removedTabs = store.removeAccount(accId)
+        assertEquals(setOf(TabSlot.LATER, TabSlot.BOOKS), removedTabs)
+        assertNull(store.accountFor(accId))
+
+        val resurrectAttempt = store.updateExistingAccountIfPresent(
+            account = initial.copy(
+                displayLabel = "Token ••••3333",
+                credentials = AuthCredentials.ReadwiseToken("tok_3333", ""),
+                needsReauth = false,
+            ),
+            bindToTab = TabSlot.LATER,
+        )
+        assertFalse(resurrectAttempt)
+        assertNull(store.accountFor(accId))
+        assertNull(store.bindingFor(TabSlot.LATER))
+    }
 }

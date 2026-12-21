@@ -7,6 +7,7 @@ import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.engine.XRayEntityCategory
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -70,6 +71,15 @@ class GeminiXRayLlmClient internal constructor(
             .followSslRedirects(false)
             .build()
     }
+
+    private data class ThinkingFallbackKey(
+        val modelId: String,
+        val thinkingLevel: XRayThinkingLevel,
+        val isInteractive: Boolean,
+        val isPing: Boolean,
+    )
+
+    private val thinkingFallbackIndexCache = ConcurrentHashMap<ThinkingFallbackKey, Int>()
 
     private val baseHttpUrl: HttpUrl by lazy { baseUrl.toHttpUrl() }
 
@@ -317,17 +327,35 @@ class GeminiXRayLlmClient internal constructor(
             isInteractive = isInteractive,
             isPing = isPing,
         )
+        val fallbackKey = ThinkingFallbackKey(
+            modelId = validModel,
+            thinkingLevel = thinkingLevel,
+            isInteractive = isInteractive,
+            isPing = isPing,
+        )
+        val startIdx = (thinkingFallbackIndexCache[fallbackKey] ?: 0)
+            .coerceIn(0, (thinkingChain.size - 1).coerceAtLeast(0))
         var lastError: XRayError.PermanentProtocol? = null
-        for ((idx, thinkingConfig) in thinkingChain.withIndex()) {
+        for (idx in startIdx until thinkingChain.size) {
+            val thinkingConfig = thinkingChain[idx]
             val requestJson = buildRequestJson(thinkingConfig)
             try {
-                return executeGeminiRequest(
+                val result = executeGeminiRequest(
                     apiKey = cleanKey,
                     deadlineEpochMs = deadlineEpochMs,
                     maxInProcessRetryDelayMs = maxInProcessRetryDelayMs,
                     buildRequest = { buildGeminiRequest(url = url, apiKey = cleanKey, jsonBody = requestJson) },
                     parseSuccess = parseSuccess,
                 )
+                if (idx > 0) {
+                    if (thinkingFallbackIndexCache.size >= MAX_THINKING_FALLBACK_CACHE_ENTRIES &&
+                        !thinkingFallbackIndexCache.containsKey(fallbackKey)
+                    ) {
+                        thinkingFallbackIndexCache.clear()
+                    }
+                    thinkingFallbackIndexCache[fallbackKey] = idx
+                }
+                return result
             } catch (err: XRayError.PermanentProtocol) {
                 val hasNextFallback = idx + 1 < thinkingChain.size
                 if (thinkingConfig != null &&
@@ -1156,6 +1184,7 @@ class GeminiXRayLlmClient internal constructor(
 
         const val READ_TIMEOUT_SECONDS = 90L
         const val CALL_TIMEOUT_SECONDS = 120L
+        private const val MAX_THINKING_FALLBACK_CACHE_ENTRIES = 32
 
         const val MAX_SUCCESS_BODY_BYTES = 4 * 1024 * 1024
         const val MAX_LIST_MODELS_BODY_BYTES = 2 * 1024 * 1024

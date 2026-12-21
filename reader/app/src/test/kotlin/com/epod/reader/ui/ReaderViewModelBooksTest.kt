@@ -2074,4 +2074,49 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals("duology", harness.viewModel.uiState.value.openedSeriesKey)
         assertEquals(listOf("duo_1", "duo_2"), harness.viewModel.uiState.value.openedSeriesBooks.map { it.id })
     }
+
+    @Test
+    fun toggleBookFavorite_serializesRapidTogglesThroughFavoriteMutationQueueAndSurvivesStaleRoomSnapshots() = runTest(testDispatcher) {
+        val book = ReaderDocumentEntity(
+            id = "book_fav_queue",
+            tabSlot = TabSlot.BOOKS.name,
+            providerId = ProviderType.READWISE.id,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            remoteId = "book_fav_queue",
+            remoteBookId = "rw_book_fav_queue",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Favorite Queue Book",
+            isFavorite = false,
+            addedAtMs = 1_000L,
+            sortTimestampMs = 1_000L,
+        )
+        val harness = createHarness(initialDocs = listOf(book))
+        advanceUntilIdle()
+        harness.viewModel.selectHomeTab(HomeTab.BOOKS)
+        harness.viewModel.openBookDetails(book.id)
+        advanceUntilIdle()
+
+        // Rapid 3x toggle (false -> true -> false -> true) before coroutines drain
+        harness.viewModel.toggleBookFavorite(book.id)
+        harness.viewModel.toggleBookFavorite(book.id)
+        harness.viewModel.toggleBookFavorite(book.id)
+
+        assertTrue(harness.viewModel.uiState.value.selectedBookForDetails!!.isFavorite)
+        assertTrue(harness.viewModel.uiState.value.books.single { it.id == book.id }.isFavorite)
+
+        // Inject an intermediate stale Room snapshot with isFavorite = false while queue is still pending
+        harness.documentDao.upsert(book.copy(title = "Favorite Queue Book Updated", isFavorite = false))
+        testScheduler.runCurrent()
+        assertTrue(
+            "Optimistic favorite override must survive intermediate Room snapshot until queue drains",
+            harness.viewModel.uiState.value.books.single { it.id == book.id }.isFavorite,
+        )
+
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.selectedBookForDetails!!.isFavorite)
+        assertTrue(harness.viewModel.uiState.value.books.single { it.id == book.id }.isFavorite)
+        assertTrue(harness.documentDao.getById(book.id)!!.isFavorite)
+    }
 }

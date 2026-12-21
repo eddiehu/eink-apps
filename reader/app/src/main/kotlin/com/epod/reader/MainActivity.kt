@@ -2,6 +2,7 @@ package com.epod.reader
 
 import android.content.res.Configuration
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.autofill.AutofillManager
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -92,6 +94,7 @@ import com.epod.reader.ui.resolveReaderPushParent
 import com.epod.reader.ui.screens.AccountsScreen
 import com.epod.reader.ui.screens.ConnectSourceScreen
 import com.epod.reader.ui.screens.HomeScreen
+import com.epod.reader.ui.screens.LocalReaderParagraphMeasurer
 import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.SettingsScreen
 import com.epod.reader.ui.screens.TocScreen
@@ -166,16 +169,18 @@ class MainActivity : ComponentActivity() {
             } else {
                 val viewModel: ReaderViewModel = viewModel(factory = viewModelFactory)
                 activeViewModel = viewModel
-                ReaderAppShell(
-                    viewModel = viewModel,
-                    backendRegistry = container.backendRegistry,
-                    muditaDisplayModeController = displayModeController,
-                    onFirstFrameDrawn = {
-                        ReaderApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
-                        runCatching { reportFullyDrawn() }
-                    },
-                    onApplySystemBars = applySystemBars,
-                )
+                CompositionLocalProvider(LocalReaderParagraphMeasurer provides container.layoutMeasurer) {
+                    ReaderAppShell(
+                        viewModel = viewModel,
+                        backendRegistry = container.backendRegistry,
+                        muditaDisplayModeController = displayModeController,
+                        onFirstFrameDrawn = {
+                            ReaderApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
+                            runCatching { reportFullyDrawn() }
+                        },
+                        onApplySystemBars = applySystemBars,
+                    )
+                }
             }
         }
     }
@@ -333,7 +338,15 @@ private fun ReaderAppShell(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> viewModel.onForegroundStart()
-                Lifecycle.Event.ON_STOP -> viewModel.onBackgroundStop()
+                Lifecycle.Event.ON_STOP -> {
+                    val interactive = runCatching {
+                        view.context.getSystemService(PowerManager::class.java)?.isInteractive != false
+                    }.getOrDefault(true)
+                    if (!interactive) {
+                        viewModel.onScreenInteractiveChanged(false)
+                    }
+                    viewModel.onBackgroundStop()
+                }
                 else -> Unit
             }
         }

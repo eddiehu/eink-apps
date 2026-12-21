@@ -2,6 +2,7 @@ package com.epod.reader.backends.api
 
 import com.epod.common.BoundedResponseReader
 import com.epod.common.ResponseTooLargeException
+import com.epod.common.isLocalOrPrivateHost
 import com.epod.common.redactUrlForError as sharedRedactUrlForError
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
@@ -9,6 +10,7 @@ import com.epod.reader.backends.common.isSameOriginAs
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.readwise.formatReadwiseAuthHeader
 import java.io.File
 import java.io.FileOutputStream
@@ -66,6 +68,7 @@ class OkHttpAssetDownloader internal constructor(
             key = rateLimitKey,
             buildRequest = {
                 val builder = Request.Builder().url(parsedUrl).get()
+                maybeAttachAuthorizedLocalOriginTag(builder, parsedUrl, account)
                 if (includeAccountAuthIfSameOrigin && account != null) {
                     maybeAttachSameOriginAuth(builder, parsedUrl, account)
                 }
@@ -99,6 +102,7 @@ class OkHttpAssetDownloader internal constructor(
                     .url(parsedUrl)
                     .get()
                     .header("Range", rangeHeader)
+                maybeAttachAuthorizedLocalOriginTag(builder, parsedUrl, account)
                 if (includeAccountAuthIfSameOrigin && account != null) {
                     maybeAttachSameOriginAuth(builder, parsedUrl, account)
                 }
@@ -164,6 +168,7 @@ class OkHttpAssetDownloader internal constructor(
             key = rateLimitKey,
             buildRequest = {
                 val builder = Request.Builder().url(parsedUrl).get()
+                maybeAttachAuthorizedLocalOriginTag(builder, parsedUrl, account)
                 if (includeAccountAuthIfSameOrigin && account != null) {
                     maybeAttachSameOriginAuth(builder, parsedUrl, account)
                 }
@@ -233,6 +238,7 @@ class OkHttpAssetDownloader internal constructor(
             key = rateLimitKey,
             buildRequest = {
                 val builder = Request.Builder().url(parsedUrl).get()
+                maybeAttachAuthorizedLocalOriginTag(builder, parsedUrl, account)
                 if (includeAccountAuthIfSameOrigin && account != null) {
                     maybeAttachSameOriginAuth(builder, parsedUrl, account)
                 }
@@ -361,6 +367,21 @@ class OkHttpAssetDownloader internal constructor(
         val origin = baseOriginForAccount(account) ?: return null
         if (!isSameOrigin(targetUrl, origin)) return null
         return RateLimitKey.of(account.provider, origin.host, account.id)
+    }
+
+    private fun maybeAttachAuthorizedLocalOriginTag(
+        builder: Request.Builder,
+        targetUrl: HttpUrl,
+        account: AccountRecord?,
+    ) {
+        if (account == null || account.provider != ProviderType.GREADER) return
+        if (!isLocalOrPrivateHost(targetUrl.host)) return
+        val baseOrigin = baseOriginForAccount(account) ?: return
+        if (!isSameOrigin(targetUrl, baseOrigin)) return
+        builder.tag(
+            AuthorizedLocalOriginTag::class.java,
+            AuthorizedLocalOriginTag(targetUrl.scheme, targetUrl.host, targetUrl.port),
+        )
     }
 
     private fun maybeAttachSameOriginAuth(

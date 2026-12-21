@@ -20,6 +20,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -38,6 +40,7 @@ internal class AccountConnectionController(
 ) {
     private var connectSourceJob: Job? = null
     private var connectSourceSessionId: Long = 0L
+    private val accountLifecycleMutex = Mutex()
 
     private fun cancelActiveConnectSourceSession(): Long {
         connectSourceJob?.cancel()
@@ -317,45 +320,51 @@ internal class AccountConnectionController(
 
         val targetTab = connectState.targetTab
         withContext(NonCancellable) {
-            val prevBinding = targetTab?.let(accountStore::bindingFor)
-            val matchingExisting = findMatchingExistingAccount(
-                provider = connectState.provider,
-                credentials = result.credentials,
-                providerImpl = providerImpl,
-            )
-            if (matchingExisting != null) {
-                if (targetTab != null && prevBinding != null && prevBinding != matchingExisting.id) {
-                    syncCoordinator.disconnectTab(targetTab)
-                    onTabUiReset(targetTab)
-                }
-                accountStore.upsertAndBindAccount(
-                    account = matchingExisting.copy(
-                        displayLabel = result.displayLabel,
-                        serverHost = result.serverHost,
-                        credentials = result.credentials,
-                        needsReauth = false,
-                    ),
-                    bindToTab = targetTab,
+            accountLifecycleMutex.withLock {
+                val prevBinding = targetTab?.let(accountStore::bindingFor)
+                val matchingExisting = findMatchingExistingAccount(
+                    provider = connectState.provider,
+                    credentials = result.credentials,
+                    providerImpl = providerImpl,
                 )
-            } else {
-                if (targetTab != null && prevBinding != null) {
-                    syncCoordinator.disconnectTab(targetTab)
-                    onTabUiReset(targetTab)
+                val updatedExisting = if (matchingExisting != null) {
+                    if (targetTab != null && prevBinding != null && prevBinding != matchingExisting.id) {
+                        syncCoordinator.disconnectTab(targetTab)
+                        onTabUiReset(targetTab)
+                    }
+                    accountStore.updateExistingAccountIfPresent(
+                        account = matchingExisting.copy(
+                            displayLabel = result.displayLabel,
+                            serverHost = result.serverHost,
+                            credentials = result.credentials,
+                            needsReauth = false,
+                        ),
+                        bindToTab = targetTab,
+                    )
+                } else {
+                    false
                 }
-                val newId = AccountId("${connectState.provider.id}_${UUID.randomUUID()}")
-                accountStore.upsertAndBindAccount(
-                    account = AccountRecord(
-                        id = newId,
-                        provider = connectState.provider,
-                        displayLabel = result.displayLabel,
-                        serverHost = result.serverHost,
-                        credentials = result.credentials,
-                        needsReauth = false,
-                        useBareLocalIds = false,
-                        createdAtMs = nowMs(),
-                    ),
-                    bindToTab = targetTab,
-                )
+                if (!updatedExisting) {
+                    val currentBinding = targetTab?.let(accountStore::bindingFor)
+                    if (targetTab != null && currentBinding != null) {
+                        syncCoordinator.disconnectTab(targetTab)
+                        onTabUiReset(targetTab)
+                    }
+                    val newId = AccountId("${connectState.provider.id}_${UUID.randomUUID()}")
+                    accountStore.upsertAndBindAccount(
+                        account = AccountRecord(
+                            id = newId,
+                            provider = connectState.provider,
+                            displayLabel = result.displayLabel,
+                            serverHost = result.serverHost,
+                            credentials = result.credentials,
+                            needsReauth = false,
+                            useBareLocalIds = false,
+                            createdAtMs = nowMs(),
+                        ),
+                        bindToTab = targetTab,
+                    )
+                }
             }
         }
 
@@ -407,24 +416,26 @@ internal class AccountConnectionController(
             if (!isConnectSourceSessionActive(sessionId)) return@launch
             val targetTab = connectState.targetTab
             withContext(NonCancellable) {
-                if (targetTab != null && accountStore.bindingFor(targetTab) != null) {
-                    syncCoordinator.disconnectTab(targetTab)
-                    onTabUiReset(targetTab)
+                accountLifecycleMutex.withLock {
+                    if (targetTab != null && accountStore.bindingFor(targetTab) != null) {
+                        syncCoordinator.disconnectTab(targetTab)
+                        onTabUiReset(targetTab)
+                    }
+                    val newId = AccountId("${ProviderType.READWISE.id}_${UUID.randomUUID()}")
+                    accountStore.upsertAndBindAccount(
+                        account = AccountRecord(
+                            id = newId,
+                            provider = ProviderType.READWISE,
+                            displayLabel = prompt.verifiedAccount.displayLabel,
+                            serverHost = prompt.verifiedAccount.serverHost,
+                            credentials = prompt.verifiedAccount.credentials,
+                            needsReauth = false,
+                            useBareLocalIds = false,
+                            createdAtMs = nowMs(),
+                        ),
+                        bindToTab = targetTab,
+                    )
                 }
-                val newId = AccountId("${ProviderType.READWISE.id}_${UUID.randomUUID()}")
-                accountStore.upsertAndBindAccount(
-                    account = AccountRecord(
-                        id = newId,
-                        provider = ProviderType.READWISE,
-                        displayLabel = prompt.verifiedAccount.displayLabel,
-                        serverHost = prompt.verifiedAccount.serverHost,
-                        credentials = prompt.verifiedAccount.credentials,
-                        needsReauth = false,
-                        useBareLocalIds = false,
-                        createdAtMs = nowMs(),
-                    ),
-                    bindToTab = targetTab,
-                )
             }
             finishConnectSourceNavigation(connectState, sessionId)
             if (targetTab != null) {
@@ -451,20 +462,34 @@ internal class AccountConnectionController(
     ) {
         if (!isConnectSourceSessionActive(sessionId)) return
         val updated = withContext(NonCancellable) {
-            val saved = accountStore.upsertAndBindAccount(
-                account = existing.copy(
-                    displayLabel = displayLabel,
-                    serverHost = serverHost,
-                    credentials = credentials,
-                    needsReauth = false,
-                ),
-                bindToTab = null,
-            )
-            val targetTab = connectState.targetTab
-            if (targetTab != null && accountStore.bindingFor(targetTab) == null) {
-                accountStore.bindTab(targetTab, saved.id)
+            accountLifecycleMutex.withLock {
+                val currentExisting = accountStore.accountFor(existing.id) ?: return@withLock null
+                val targetTab = connectState.targetTab
+                val bindTarget = if (targetTab != null && accountStore.bindingFor(targetTab) == null) {
+                    targetTab
+                } else {
+                    null
+                }
+                val didUpdate = accountStore.updateExistingAccountIfPresent(
+                    account = currentExisting.copy(
+                        displayLabel = displayLabel,
+                        serverHost = serverHost,
+                        credentials = credentials,
+                        needsReauth = false,
+                    ),
+                    bindToTab = bindTarget,
+                )
+                if (!didUpdate) return@withLock null
+                accountStore.accountFor(existing.id)
             }
-            saved
+        }
+        if (updated == null) {
+            if (isConnectSourceSessionActive(sessionId)) {
+                updateConnectSourceState {
+                    it.copy(isSubmitting = false, errorMessage = "Account is no longer available.")
+                }
+            }
+            return
         }
         finishConnectSourceNavigation(connectState, sessionId)
         val boundTabs = TabSlot.entries.filter { accountStore.bindingFor(it) == updated.id }
@@ -506,12 +531,22 @@ internal class AccountConnectionController(
     fun useAccountForTab(tab: TabSlot, accountId: AccountId) {
         cancelActiveConnectSourceSession()
         scope.launch {
-            val currentBound = accountStore.bindingFor(tab)
-            if (currentBound != null && currentBound != accountId) {
-                syncCoordinator.disconnectTab(tab)
+            val bound = accountLifecycleMutex.withLock {
+                if (accountStore.accountFor(accountId) == null) {
+                    return@withLock false
+                }
+                val currentBound = accountStore.bindingFor(tab)
+                if (currentBound != null && currentBound != accountId) {
+                    syncCoordinator.disconnectTab(tab)
+                }
+                if (accountStore.accountFor(accountId) == null) {
+                    return@withLock false
+                }
+                accountStore.bindTab(tab, accountId)
+                onTabUiReset(tab)
+                true
             }
-            accountStore.bindTab(tab, accountId)
-            onTabUiReset(tab)
+            if (!bound) return@launch
             if (currentState().route is AppRoute.ConnectSource) {
                 updateState { it.copy(route = AppRoute.Home, connectSourceState = null) }
             }
@@ -521,8 +556,10 @@ internal class AccountConnectionController(
 
     fun disconnectTab(tab: TabSlot) {
         scope.launch {
-            syncCoordinator.disconnectTab(tab)
-            onTabUiReset(tab)
+            accountLifecycleMutex.withLock {
+                syncCoordinator.disconnectTab(tab)
+                onTabUiReset(tab)
+            }
         }
     }
 
@@ -531,10 +568,11 @@ internal class AccountConnectionController(
             cancelActiveConnectSourceSession()
         }
         scope.launch {
-            val affectedTabs = TabSlot.entries.filter { accountStore.bindingFor(it) == accountId }
-            syncCoordinator.signOutAccount(accountId)
-            for (tab in affectedTabs) {
-                onTabUiReset(tab)
+            accountLifecycleMutex.withLock {
+                val affectedTabs = syncCoordinator.signOutAccount(accountId)
+                for (tab in affectedTabs) {
+                    onTabUiReset(tab)
+                }
             }
         }
     }

@@ -19,8 +19,22 @@ object MonochromeLuminanceConverter {
     const val COLOR_PNG_SUFFIX = ".color.png"
     const val MONOCHROME_PREVIEW_SUFFIX = ".sm.v2.png"
     const val COLOR_PREVIEW_SUFFIX = ".sm.color.png"
+    const val MAX_SOURCE_IMAGE_DIM_PX = 8_192
+    const val MAX_SOURCE_IMAGE_PIXELS = 36_000_000L
     internal const val COLOR_ARTWORK_JPEG_QUALITY = 88
     const val PREVIEW_IMAGE_JPEG_QUALITY = 80
+
+    fun isWithinSourcePixelLimits(
+        widthPx: Int,
+        heightPx: Int,
+        maxDimPx: Int = MAX_SOURCE_IMAGE_DIM_PX,
+        maxPixels: Long = MAX_SOURCE_IMAGE_PIXELS,
+    ): Boolean {
+        if (widthPx <= 0 || heightPx <= 0) return false
+        if (widthPx > maxDimPx || heightPx > maxDimPx) return false
+        val pixels = widthPx.toLong() * heightPx.toLong()
+        return pixels in 1L..maxPixels
+    }
 
     private val sCurveLut: IntArray = IntArray(256) { v ->
         val x = v / 255.0
@@ -165,17 +179,21 @@ object MonochromeLuminanceConverter {
         compressQuality: Int,
     ): ByteArray? {
         if (encodedImage.isEmpty()) return null
+        val sniffedDims = ImageHeaderSniffer.sniffBytes(encodedImage)
+        if (sniffedDims != null && !isWithinSourcePixelLimits(sniffedDims.first, sniffedDims.second)) {
+            return null
+        }
         if (!isAndroidBitmapRuntimeAvailable) {
             // Pure JVM unit-test fallback (`isReturnDefaultValues = true` returns null for BitmapFactory):
-            // accept valid raster image headers (PNG/JPEG/GIF/WebP) and reject invalid bytes.
-            return if (ImageHeaderSniffer.sniffBytes(encodedImage) != null) encodedImage else null
+            // accept valid raster image headers (PNG/JPEG/GIF/WebP) within pixel bounds and reject invalid bytes.
+            return if (sniffedDims != null) encodedImage else null
         }
 
         val decoded = decodeSoftwareBitmapWithImageDecoder(encodedImage, maxWidthPx, maxHeightPx)
             ?: run {
                 val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(encodedImage, 0, encodedImage.size, boundsOpts)
-                if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+                if (!isWithinSourcePixelLimits(boundsOpts.outWidth, boundsOpts.outHeight)) return null
 
                 val sampleSize = computePowerOfTwoSampleSize(
                     outWidth = boundsOpts.outWidth,
@@ -243,8 +261,17 @@ object MonochromeLuminanceConverter {
         maxHeightPx: Int,
     ): Bitmap? {
         if (bytes.isEmpty() || !isAndroidBitmapRuntimeAvailable) return null
+        val sniffedDims = ImageHeaderSniffer.sniffBytes(bytes)
+        if (sniffedDims != null && !isWithinSourcePixelLimits(sniffedDims.first, sniffedDims.second)) {
+            return null
+        }
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+        if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0 &&
+            !isWithinSourcePixelLimits(boundsOpts.outWidth, boundsOpts.outHeight)
+        ) {
+            return null
+        }
         val sampleSize = computePowerOfTwoSampleSize(
             outWidth = boundsOpts.outWidth,
             outHeight = boundsOpts.outHeight,
@@ -273,10 +300,13 @@ object MonochromeLuminanceConverter {
     ): Bitmap? = runCatching {
         val source = ImageDecoder.createSource(ByteBuffer.wrap(encodedImage))
         ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            decoder.isMutableRequired = true
             val srcW = info.size.width
             val srcH = info.size.height
+            if (!isWithinSourcePixelLimits(srcW, srcH)) {
+                throw IllegalArgumentException("Source image dimensions exceed limit: ${srcW}x${srcH}")
+            }
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.isMutableRequired = true
             if (srcW > maxWidthPx || srcH > maxHeightPx) {
                 val scale = minOf(
                     maxWidthPx.toFloat() / srcW.toFloat(),

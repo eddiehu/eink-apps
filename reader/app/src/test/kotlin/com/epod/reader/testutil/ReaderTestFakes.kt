@@ -647,6 +647,9 @@ open class InMemoryReaderDocumentDao(
                 )
         }
 
+    override fun observeById(id: String): Flow<ReaderDocumentEntity?> =
+        state.map { it[id] }
+
     override suspend fun getById(id: String): ReaderDocumentEntity? = state.value[id]
 
     override suspend fun getByIdsBatch(ids: List<String>): List<ReaderDocumentEntity> {

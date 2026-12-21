@@ -2900,6 +2900,7 @@ class XRayUiInteractionTest {
                     advanceUntilIdle()
                     // Re-seed clean 0..7 window so we can test resume + TOC jump to block 6
                     xrayController.clearBookXRay(book.id)
+                    docDao.updateLocalProgress(book.id, 0f, now)
                     advanceUntilIdle()
                     repo.enqueueBookIndex(book.id, allowCellular = false, rollingFromCharOffset = 0)
                     repo.processPendingBooks()

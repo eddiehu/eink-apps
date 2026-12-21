@@ -76,6 +76,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -84,6 +85,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -299,8 +302,10 @@ class ReaderViewModel(
             scope = viewModelScope,
             preferences = preferences,
             syncCoordinator = syncCoordinator,
+            favoriteMutationQueue = favoriteMutationQueue,
             nowMs = nowMs,
             uiState = _uiState,
+            mergeLoadedActiveDoc = { active, latest -> documentOpenHelper.mergeLoadedActiveDoc(active, latest) },
             resetHomeScrollPosition = ::resetHomeScrollPosition,
             resetSeriesScrollIfOpen = ::resetSeriesScrollIfOpen,
             zeroScrollOffsetKeepingIndex = ::zeroScrollOffsetKeepingIndex,
@@ -520,126 +525,258 @@ class ReaderViewModel(
         )
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun observeDocumentsAndSync() {
         viewModelScope.launch {
-            val rawFeedFlow = documentDao.observeFeedArticles().distinctUntilChanged()
-            val laterFlow = documentDao.observeArticles(DocumentLocations.LATER).distinctUntilChanged()
-            val archiveFlow = documentDao.observeArticles(DocumentLocations.ARCHIVE).distinctUntilChanged()
-            val booksFlow = documentDao.observeBooks().distinctUntilChanged()
-
-            val feedPartitionFlow = combine(
-                rawFeedFlow,
-                feedSeenController.sessionSeenIdsFlow,
-                feedSeenController.pendingUnseenIdsFlow,
-            ) { feedDocs, sessionSeen, pendingUnseen ->
-                val effectiveFeedDocs = if (pendingUnseen.isEmpty()) {
-                    feedDocs
-                } else {
-                    feedDocs.map { doc ->
-                        if (doc.id in pendingUnseen && doc.isSeen) doc.copy(isSeen = false) else doc
-                    }
-                }
-                val (feedUnseen, feedSeen) = HomePaginationHelper.partitionFeedArticles(
-                    feedDocs = effectiveFeedDocs,
-                    sessionSeenIds = sessionSeen,
-                )
-                FeedPartitionSnapshot(
-                    feedDocs = feedDocs,
-                    feedUnseen = feedUnseen,
-                    feedSeen = feedSeen,
-                    sessionSeenIds = sessionSeen,
-                )
-            }
-                .flowOn(defaultDispatcher)
-                .distinctUntilChanged()
-
-            val statusFlow = combine(
+            combine(
                 downloadManager.activeDownloadsFlow,
                 syncCoordinator.isSyncingFlow,
                 syncCoordinator.syncProgressFlow.map { it.active }.distinctUntilChanged(),
             ) { downloads, syncing, progressActive ->
                 downloads to (syncing || progressActive)
             }
-            combine(
-                feedPartitionFlow,
-                laterFlow,
-                archiveFlow,
-                booksFlow,
-                statusFlow,
-            ) { feedPartition, later, archive, books, (downloads, syncing) ->
-                LibrarySnapshot(
-                    feedPartition = feedPartition,
-                    later = later,
-                    archive = archive,
-                    books = books,
-                    downloads = downloads,
-                    syncing = syncing,
-                )
-            }
-                .flowOn(defaultDispatcher)
-                .collect { snap ->
-                _uiState.update { cur ->
-                    val resolvedFeed = feedSeenController.resolveFeedSlices(
-                        feedDocs = snap.feedPartition.feedDocs,
-                        rawUnseen = snap.feedPartition.feedUnseen,
-                        rawSeen = snap.feedPartition.feedSeen,
-                        sessionSeen = snap.feedPartition.sessionSeenIds,
-                    )
-
-                    val rawCandidateActiveDoc = cur.activeDoc?.let { active ->
-                        snap.later.firstOrNull { it.id == active.id }
-                            ?: snap.feedPartition.feedDocs.firstOrNull { it.id == active.id }
-                            ?: snap.archive.firstOrNull { it.id == active.id }
-                            ?: snap.books.firstOrNull { it.id == active.id }
-                            ?: active
+                .distinctUntilChanged()
+                .collect { (downloads, syncing) ->
+                    _uiState.update { cur ->
+                        if (cur.activeDownloads == downloads && cur.isSyncing == syncing) {
+                            cur
+                        } else {
+                            cur.copy(
+                                activeDownloads = downloads,
+                                isSyncing = syncing,
+                            )
+                        }
                     }
-                    val candidateActiveDoc = rawCandidateActiveDoc?.let {
-                        documentOpenHelper.mergeLoadedActiveDoc(cur.activeDoc, it)
-                    }
-                    val updatedActiveDoc = if (
-                        cur.route.isDocumentSessionRoute() &&
-                        cur.activeDoc != null &&
-                        candidateActiveDoc != null &&
-                        isOnlyProgressTimestampChange(cur.activeDoc, candidateActiveDoc)
-                    ) {
-                        cur.activeDoc
+                }
+        }
+        viewModelScope.launch {
+            _uiState
+                .map { !it.route.isDocumentSessionRoute() }
+                .distinctUntilChanged()
+                .flatMapLatest { observeFullLibrary ->
+                    if (!observeFullLibrary) {
+                        emptyFlow()
                     } else {
-                        candidateActiveDoc
-                    }
+                        val rawFeedFlow = documentDao.observeFeedArticles().distinctUntilChanged()
+                        val laterFlow = documentDao.observeArticles(DocumentLocations.LATER).distinctUntilChanged()
+                        val archiveFlow = documentDao.observeArticles(DocumentLocations.ARCHIVE).distinctUntilChanged()
+                        val booksFlow = documentDao.observeBooks().distinctUntilChanged()
 
-                    if (cur.route.isDocumentSessionRoute() &&
-                        isOnlyShelfProgressTimestampUpdate(
-                            cur = cur,
-                            resolvedFeed = resolvedFeed,
-                            snap = snap,
+                        val feedPartitionFlow = combine(
+                            rawFeedFlow,
+                            feedSeenController.sessionSeenIdsFlow,
+                            feedSeenController.pendingUnseenIdsFlow,
+                        ) { feedDocs, sessionSeen, pendingUnseen ->
+                            val effectiveFeedDocs = if (pendingUnseen.isEmpty()) {
+                                feedDocs
+                            } else {
+                                feedDocs.map { doc ->
+                                    if (doc.id in pendingUnseen && doc.isSeen) doc.copy(isSeen = false) else doc
+                                }
+                            }
+                            val (feedUnseen, feedSeen) = HomePaginationHelper.partitionFeedArticles(
+                                feedDocs = effectiveFeedDocs,
+                                sessionSeenIds = sessionSeen,
+                            )
+                            FeedPartitionSnapshot(
+                                feedDocs = feedDocs,
+                                feedUnseen = feedUnseen,
+                                feedSeen = feedSeen,
+                                sessionSeenIds = sessionSeen,
+                            )
+                        }
+                            .flowOn(defaultDispatcher)
+                            .distinctUntilChanged()
+
+                        combine(
+                            feedPartitionFlow,
+                            laterFlow,
+                            archiveFlow,
+                            booksFlow,
+                        ) { feedPartition, later, archive, books ->
+                            LibrarySnapshot(
+                                feedPartition = feedPartition,
+                                later = later,
+                                archive = archive,
+                                books = books,
+                                downloads = _uiState.value.activeDownloads,
+                                syncing = _uiState.value.isSyncing,
+                            )
+                        }.flowOn(defaultDispatcher)
+                    }
+                }
+                .collect { snap ->
+                    _uiState.update { cur ->
+                        if (cur.route.isDocumentSessionRoute()) {
+                            return@update cur
+                        }
+                        val resolvedFeed = feedSeenController.resolveFeedSlices(
+                            feedDocs = snap.feedPartition.feedDocs,
+                            rawUnseen = snap.feedPartition.feedUnseen,
+                            rawSeen = snap.feedPartition.feedSeen,
+                            sessionSeen = snap.feedPartition.sessionSeenIds,
                         )
-                    ) {
-                        deferredLibrarySnapshot = snap
-                        if (updatedActiveDoc == cur.activeDoc &&
-                            snap.downloads == cur.activeDownloads &&
-                            snap.syncing == cur.isSyncing &&
-                            resolvedFeed.effectiveSessionSeen == cur.sessionSeenIds
+                        val rawCandidateActiveDoc = cur.activeDoc?.let { active ->
+                            snap.later.firstOrNull { it.id == active.id }
+                                ?: snap.feedPartition.feedDocs.firstOrNull { it.id == active.id }
+                                ?: snap.archive.firstOrNull { it.id == active.id }
+                                ?: snap.books.firstOrNull { it.id == active.id }
+                                ?: active
+                        }
+                        val candidateActiveDoc = rawCandidateActiveDoc?.let {
+                            documentOpenHelper.mergeLoadedActiveDoc(cur.activeDoc, it)
+                        }
+                        deferredLibrarySnapshot = null
+                        applyLibrarySnapshot(
+                            cur = cur,
+                            snap = snap.copy(
+                                downloads = cur.activeDownloads,
+                                syncing = cur.isSyncing,
+                            ),
+                            resolvedFeed = resolvedFeed,
+                            updatedActiveDoc = candidateActiveDoc,
+                        )
+                    }
+                }
+        }
+        viewModelScope.launch {
+            _uiState
+                .map { state ->
+                    if (state.route.isDocumentSessionRoute()) {
+                        state.activeDoc?.id ?: when (val r = state.route) {
+                            is AppRoute.Reader -> r.docId
+                            is AppRoute.Toc -> r.docId
+                            is AppRoute.XRay -> r.docId
+                            else -> null
+                        }
+                    } else {
+                        null
+                    }
+                }
+                .distinctUntilChanged()
+                .flatMapLatest { activeDocId ->
+                    if (activeDocId == null) {
+                        emptyFlow()
+                    } else {
+                        documentDao.observeById(activeDocId).distinctUntilChanged()
+                    }
+                }
+                .collect { latestDoc ->
+                    if (latestDoc == null) return@collect
+                    _uiState.update { cur ->
+                        val currentActive = cur.activeDoc
+                        if (!cur.route.isDocumentSessionRoute() ||
+                            currentActive == null ||
+                            currentActive.id != latestDoc.id
                         ) {
                             return@update cur
                         }
-                        return@update cur.copy(
-                            sessionSeenIds = resolvedFeed.effectiveSessionSeen,
-                            activeDownloads = snap.downloads,
-                            isSyncing = snap.syncing,
-                            activeDoc = updatedActiveDoc,
-                        ).withResolvedReaderModes()
+                        val withFavOverride = favoriteMutationQueue.applyOverrideIfActive(latestDoc)
+                        val candidateActiveDoc = documentOpenHelper.mergeLoadedActiveDoc(
+                            currentActive,
+                            withFavOverride,
+                        )
+                        val existingListEntry = findDocInStateLists(cur, withFavOverride.id)
+                        val activeIsProgressOnly = isOnlyProgressTimestampChange(currentActive, candidateActiveDoc)
+                        val listIsProgressOnly = existingListEntry != null &&
+                            existingListEntry.tabSlot == withFavOverride.tabSlot &&
+                            existingListEntry.location == withFavOverride.location &&
+                            isOnlyProgressTimestampChange(existingListEntry, withFavOverride)
+                        if (activeIsProgressOnly && listIsProgressOnly) {
+                            return@update cur
+                        }
+                        applySingleDocumentSessionUpdate(
+                            cur = cur,
+                            latestDoc = withFavOverride,
+                            updatedActiveDoc = if (activeIsProgressOnly) currentActive else candidateActiveDoc,
+                        )
                     }
-
-                    deferredLibrarySnapshot = null
-                    applyLibrarySnapshot(cur, snap, resolvedFeed, updatedActiveDoc)
                 }
-            }
         }
         viewModelScope.launch {
             syncCoordinator.lastSyncErrorFlow.collect { err ->
                 _uiState.update { it.copy(syncError = err) }
             }
         }
+    }
+
+    private fun findDocInStateLists(cur: ReaderUiState, docId: String): ReaderDocumentEntity? =
+        cur.books.firstOrNull { it.id == docId }
+            ?: cur.laterArticles.firstOrNull { it.id == docId }
+            ?: cur.archiveArticles.firstOrNull { it.id == docId }
+            ?: cur.feedUnseenArticles.firstOrNull { it.id == docId }
+            ?: cur.feedSeenArticles.firstOrNull { it.id == docId }
+
+    private fun applySingleDocumentSessionUpdate(
+        cur: ReaderUiState,
+        latestDoc: ReaderDocumentEntity,
+        updatedActiveDoc: ReaderDocumentEntity,
+    ): ReaderUiState {
+        if (latestDoc.isBook) {
+            val baseBooks = cur.books.filterNot { it.id == latestDoc.id }
+            val nextBooks = if (latestDoc.tabSlot == TabSlot.BOOKS.name) {
+                (baseBooks + latestDoc).sortedWith(
+                    compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
+                        .thenBy { it.id },
+                )
+            } else {
+                baseBooks
+            }
+            return cur.copy(activeDoc = updatedActiveDoc)
+                .withOrganizedBooks(nextBooks)
+                .withResolvedReaderModes()
+        }
+
+        val nextFeedUnseen = cur.feedUnseenArticles.filterNot { it.id == latestDoc.id }.toMutableList()
+        val nextFeedSeen = cur.feedSeenArticles.filterNot { it.id == latestDoc.id }.toMutableList()
+        val nextLater = cur.laterArticles.filterNot { it.id == latestDoc.id }.toMutableList()
+        val nextArchive = cur.archiveArticles.filterNot { it.id == latestDoc.id }.toMutableList()
+
+        when {
+            latestDoc.tabSlot == TabSlot.LATER.name && latestDoc.location == DocumentLocations.LATER -> {
+                nextLater.add(latestDoc)
+                nextLater.sortWith(
+                    compareByDescending<ReaderDocumentEntity> { it.addedAtMs }
+                        .thenBy { it.id },
+                )
+            }
+            latestDoc.tabSlot == TabSlot.LATER.name && latestDoc.location == DocumentLocations.ARCHIVE -> {
+                nextArchive.add(latestDoc)
+                nextArchive.sortWith(
+                    compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
+                        .thenBy { it.id },
+                )
+            }
+            latestDoc.tabSlot == TabSlot.FEED.name && latestDoc.location == DocumentLocations.FEED -> {
+                if (!latestDoc.isSeen || latestDoc.id in cur.sessionSeenIds) {
+                    nextFeedUnseen.add(latestDoc)
+                    nextFeedUnseen.sortWith(
+                        compareBy<ReaderDocumentEntity> { it.feedPublishedAtMs }
+                            .thenBy { it.id },
+                    )
+                } else {
+                    nextFeedSeen.add(latestDoc)
+                    nextFeedSeen.sortWith(
+                        compareByDescending<ReaderDocumentEntity> { it.feedPublishedAtMs }
+                            .thenBy { it.id },
+                    )
+                }
+            }
+        }
+
+        val nextContinueLater = HomePaginationHelper.resolveContinueReadingLaterArticle(
+            laterArticles = nextLater,
+            lastReadLaterArticleId = cur.lastReadLaterArticleId,
+        )
+        val orderedLater = HomePaginationHelper.orderLaterArticles(nextLater, nextContinueLater)
+        return cur.copy(
+            activeDoc = updatedActiveDoc,
+            feedUnseenArticles = nextFeedUnseen,
+            feedSeenArticles = nextFeedSeen,
+            laterArticles = orderedLater,
+            archiveArticles = nextArchive,
+            continueReadingLaterArticle = nextContinueLater,
+        ).withResolvedReaderModes()
     }
 
     private fun applyLibrarySnapshot(
@@ -1427,22 +1564,58 @@ class ReaderViewModel(
         setHomeSlicePage(slice, currentPage + delta)
     }
 
+    private fun resetFeedSeenForSync() {
+        feedSeenController.resetForSyncNow {
+            val nextGen = resetHomeScrollPosition(HomeSlice.FEED_UNSEEN)
+            _uiState.update {
+                it.copy(
+                    feedUnseenPage = 0,
+                    sessionSeenIds = emptySet(),
+                    feedUnseenScrollResetGeneration = nextGen,
+                )
+            }
+        }
+    }
+
+    private fun recordSyncCompletionOutcome(
+        syncedOk: Boolean,
+        targetTabs: Collection<TabSlot>,
+        clearDeferredWhenNoError: Boolean,
+    ) {
+        if (syncedOk) {
+            hasPendingDeferredSync = false
+            lastForegroundSyncAttemptMs = nowMs()
+            return
+        }
+        val online = networkMonitor?.isOnline ?: syncCoordinator.isOnline
+        val tabStatuses = syncCoordinator.tabStatusFlow.value
+        var hasNonAuthFailure = false
+        var hasAuthBlocked = false
+        for (tab in targetTabs) {
+            val st = tabStatuses[tab]
+            val acc = accountStore.bindingFor(tab)?.let(accountStore::accountFor)
+            val authBlocked = acc?.needsReauth == true || st?.needsReauth == true
+            if (authBlocked) {
+                hasAuthBlocked = true
+            } else if (!online || st?.errorMessage != null) {
+                hasNonAuthFailure = true
+            }
+        }
+        if (hasNonAuthFailure) {
+            hasPendingDeferredSync = true
+        } else if (clearDeferredWhenNoError || hasAuthBlocked) {
+            hasPendingDeferredSync = false
+            lastForegroundSyncAttemptMs = nowMs()
+        }
+    }
+
     fun syncNow(
         forceFull: Boolean = false,
         reconcileBooksCatalog: Boolean = true,
     ) {
         if (!accountStore.hasAnyConfiguredTab()) return
         if (accountStore.bindingFor(TabSlot.FEED) != null) {
-            feedSeenController.resetForSyncNow {
-                val nextGen = resetHomeScrollPosition(HomeSlice.FEED_UNSEEN)
-                _uiState.update {
-                    it.copy(
-                        feedUnseenPage = 0,
-                        sessionSeenIds = emptySet(),
-                        feedUnseenScrollResetGeneration = nextGen,
-                    )
-                }
-            }
+            resetFeedSeenForSync()
         }
         hasPendingWifiReconnectBackfill = false
         wifiReconnectJob?.cancel()
@@ -1452,30 +1625,13 @@ class ReaderViewModel(
                 forceFullSync = forceFull,
                 reconcileBooksCatalog = reconcileBooksCatalog,
             )
-            if (syncedOk) {
-                hasPendingDeferredSync = false
-                lastForegroundSyncAttemptMs = nowMs()
-            } else {
-                val online = networkMonitor?.isOnline ?: syncCoordinator.isOnline
-                val tabStatuses = syncCoordinator.tabStatusFlow.value
-                val boundTabs = TabSlot.entries.filter { accountStore.bindingFor(it) != null }
-                val hasNonAuthFailure = boundTabs.any { tab ->
-                    val st = tabStatuses[tab]
-                    val acc = accountStore.bindingFor(tab)?.let(accountStore::accountFor)
-                    val authBlocked = acc?.needsReauth == true || st?.needsReauth == true
-                    !authBlocked && (!online || st?.errorMessage != null)
-                }
-                if (hasNonAuthFailure) {
-                    hasPendingDeferredSync = true
-                } else {
-                    hasPendingDeferredSync = false
-                    lastForegroundSyncAttemptMs = nowMs()
-                }
-            }
-            val currentRoute = _uiState.value.route
-            if (currentRoute == AppRoute.Settings || currentRoute == AppRoute.DevSettings) {
-                refreshStorageStats()
-            }
+            val boundTabs = TabSlot.entries.filter { accountStore.bindingFor(it) != null }
+            recordSyncCompletionOutcome(
+                syncedOk = syncedOk,
+                targetTabs = boundTabs,
+                clearDeferredWhenNoError = true,
+            )
+            refreshStorageStatsIfSettingsOpen()
         }
     }
 
@@ -1485,37 +1641,18 @@ class ReaderViewModel(
     ) {
         if (accountStore.bindingFor(tab) == null) return
         if (tab == TabSlot.FEED) {
-            feedSeenController.resetForSyncNow {
-                val nextGen = resetHomeScrollPosition(HomeSlice.FEED_UNSEEN)
-                _uiState.update {
-                    it.copy(
-                        feedUnseenPage = 0,
-                        sessionSeenIds = emptySet(),
-                        feedUnseenScrollResetGeneration = nextGen,
-                    )
-                }
-            }
+            resetFeedSeenForSync()
         }
         viewModelScope.launch {
             val syncedOk = syncCoordinator.syncTab(
                 tab = tab,
                 forceFullSync = forceFull,
             )
-            if (syncedOk) {
-                hasPendingDeferredSync = false
-                lastForegroundSyncAttemptMs = nowMs()
-            } else {
-                val online = networkMonitor?.isOnline ?: syncCoordinator.isOnline
-                val st = syncCoordinator.tabStatusFlow.value[tab]
-                val acc = accountStore.bindingFor(tab)?.let(accountStore::accountFor)
-                val authBlocked = acc?.needsReauth == true || st?.needsReauth == true
-                if (!authBlocked && (!online || st?.errorMessage != null)) {
-                    hasPendingDeferredSync = true
-                } else if (authBlocked) {
-                    hasPendingDeferredSync = false
-                    lastForegroundSyncAttemptMs = nowMs()
-                }
-            }
+            recordSyncCompletionOutcome(
+                syncedOk = syncedOk,
+                targetTabs = listOf(tab),
+                clearDeferredWhenNoError = false,
+            )
             refreshStorageStatsIfSettingsOpen()
         }
     }
@@ -2503,6 +2640,7 @@ class ReaderViewModel(
         src = src,
         localPath = localPath,
         fallbackAnimatedUrl = fallbackAnimatedUrl,
+        doc = _uiState.value.activeDoc,
     )
 
     override fun onCleared() {

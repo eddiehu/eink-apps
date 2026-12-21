@@ -23,8 +23,10 @@ internal class HomeBooksStateHelper(
     private val scope: CoroutineScope,
     private val preferences: AppPreferences,
     private val syncCoordinator: SyncCoordinator,
+    private val favoriteMutationQueue: FavoriteMutationQueue,
     private val nowMs: () -> Long,
     private val uiState: MutableStateFlow<ReaderUiState>,
+    private val mergeLoadedActiveDoc: (ReaderDocumentEntity, ReaderDocumentEntity) -> ReaderDocumentEntity,
     private val resetHomeScrollPosition: (HomeSlice) -> Int,
     private val resetSeriesScrollIfOpen: (String?, Int) -> Int,
     private val zeroScrollOffsetKeepingIndex: (HomeSlice) -> Int?,
@@ -359,7 +361,21 @@ internal class HomeBooksStateHelper(
         val book = uiState.value.selectedBookForDetails?.takeIf { it.id == docId }
             ?: uiState.value.books.firstOrNull { it.id == docId }
             ?: return
-        val nextFavorite = !book.isFavorite
+        val nextFavorite = favoriteMutationQueue.enqueueToggle(book) { targetDocId, latestDoc ->
+            uiState.update { cur ->
+                val updatedActive = cur.activeDoc?.let { active ->
+                    if (active.id == targetDocId) mergeLoadedActiveDoc(active, latestDoc) else active
+                }
+                val updatedBooks = cur.books.map { existing ->
+                    if (existing.id == targetDocId) {
+                        existing.copy(isFavorite = latestDoc.isFavorite, tagsJson = latestDoc.tagsJson)
+                    } else {
+                        existing
+                    }
+                }
+                cur.copy(activeDoc = updatedActive).withOrganizedBooks(updatedBooks)
+            }
+        }
         uiState.update { cur ->
             val updatedBooks = cur.books.map {
                 if (it.id == docId) it.copy(isFavorite = nextFavorite) else it
@@ -369,9 +385,6 @@ internal class HomeBooksStateHelper(
                     if (it.id == docId) it.copy(isFavorite = nextFavorite) else it
                 },
             ).withOrganizedBooks(updatedBooks)
-        }
-        scope.launch {
-            syncCoordinator.setDocumentFavorite(docId, nextFavorite)
         }
     }
 

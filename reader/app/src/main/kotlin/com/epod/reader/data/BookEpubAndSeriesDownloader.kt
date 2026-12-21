@@ -74,6 +74,30 @@ internal class BookEpubAndSeriesDownloader(
         val preferredImageSuffix: String,
     )
 
+    private class RefCountedMutex {
+        val mutex = Mutex()
+        var refs = 0
+    }
+
+    private val bookTransferLockGuard = Any()
+    private val bookTransferLocks = HashMap<String, RefCountedMutex>()
+
+    private suspend inline fun <T> withPerBookTransferLock(docId: String, block: () -> T): T {
+        val entry = synchronized(bookTransferLockGuard) {
+            bookTransferLocks.getOrPut(docId) { RefCountedMutex() }.also { it.refs++ }
+        }
+        return try {
+            entry.mutex.withLock { block() }
+        } finally {
+            synchronized(bookTransferLockGuard) {
+                entry.refs--
+                if (entry.refs <= 0 && bookTransferLocks[docId] === entry) {
+                    bookTransferLocks.remove(docId)
+                }
+            }
+        }
+    }
+
     private val parsedBookCache = LinkedHashMap<EpubParseCacheKey, EpubParseResult>(4, 0.75f, true)
     private var parsedBookCacheEpoch: Long = 0L
     private val remoteOpfSniffer = EpubRemoteOpfSniffer(assetDownloader)
@@ -135,16 +159,27 @@ internal class BookEpubAndSeriesDownloader(
         val expectedTabGen = currentTabGeneration(expectedTab)
         return withContext(ioDispatcher) {
             if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
-            mutexFor(doc.id).withLock {
+            withPerBookTransferLock(doc.id) {
                 currentCoroutineContext().ensureActive()
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
-                val current = documentDao.getById(doc.id) ?: doc
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withPerBookTransferLock null
                 val destEpub = bookEpubFile(doc.id)
                 val partFile = bookEpubPartFile(doc.id)
+                val stagedEpub = File(destEpub.parentFile, "${destEpub.name}.staged")
 
-                if (current.isDownloaded && isReadableZip(destEpub)) {
-                    return@withLock current
+                val initialState = mutexFor(doc.id).withLock {
+                    currentCoroutineContext().ensureActive()
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+                    val current = documentDao.getById(doc.id) ?: doc
+                    if (current.isDownloaded && isReadableZip(destEpub)) {
+                        current to true
+                    } else {
+                        current to false
+                    }
+                } ?: return@withPerBookTransferLock null
+                if (initialState.second) {
+                    return@withPerBookTransferLock initialState.first
                 }
+                val current = initialState.first
 
                 val resolvedBackend = resolveBackend(TabSlot.BOOKS, AccountId(current.accountId))
                 val booksBackend = resolvedBackend?.booksBackend
@@ -162,12 +197,14 @@ internal class BookEpubAndSeriesDownloader(
                     }
 
                     currentCoroutineContext().ensureActive()
-                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+                        return@withPerBookTransferLock null
+                    }
 
                     try {
                         assetDownloader.downloadToFile(
                             url = candidateUrl,
-                            destFile = destEpub,
+                            destFile = stagedEpub,
                             resumePartFile = partFile,
                             account = resolvedBackend?.account,
                             includeAccountAuthIfSameOrigin = false,
@@ -179,15 +216,18 @@ internal class BookEpubAndSeriesDownloader(
                             (err.statusCode == 403 || err.statusCode == 400)
                         ) {
                             partFile.delete()
+                            stagedEpub.delete()
                             val freshUrl = booksBackend.refreshBookDownloadUrl(
                                 resolvedBackend.account,
                                 current.remoteId,
                             ) ?: throw err
                             currentCoroutineContext().ensureActive()
-                            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+                            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+                                return@withPerBookTransferLock null
+                            }
                             assetDownloader.downloadToFile(
                                 url = freshUrl,
-                                destFile = destEpub,
+                                destFile = stagedEpub,
                                 resumePartFile = partFile,
                                 account = resolvedBackend.account,
                                 includeAccountAuthIfSameOrigin = false,
@@ -197,28 +237,26 @@ internal class BookEpubAndSeriesDownloader(
                         }
                     }
 
-                    evictParsedBook(doc.id)
-
                     if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                        destEpub.delete()
+                        stagedEpub.delete()
                         partFile.delete()
-                        return@withLock null
+                        return@withPerBookTransferLock null
                     }
                     currentCoroutineContext().ensureActive()
 
-                    if (!isReadableZip(destEpub)) {
-                        destEpub.delete()
+                    if (!isReadableZip(stagedEpub)) {
+                        stagedEpub.delete()
                         partFile.delete()
                         throw IllegalStateException("Downloaded file is not a valid EPUB archive: ${doc.id}")
                     }
 
-                    // Resolve monochrome cover (prefer remote coverUrl, fallback to embedded EPUB cover)
+                    // Resolve monochrome cover outside mutexFor(doc.id) (prefer remote coverUrl, fallback to embedded EPUB cover)
                     var coverPath = current.localCoverPath?.takeIf { File(it).exists() }
                     if (coverPath == null && isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                         val extractedCover = if (current.coverUrl.isNullOrBlank()) {
                             EpubParser.extractCoverOnly(
                                 docId = doc.id,
-                                epubFile = destEpub,
+                                epubFile = stagedEpub,
                                 assetCacheRootDir = epubAssetsCacheDir,
                             )
                         } else {
@@ -231,7 +269,7 @@ internal class BookEpubAndSeriesDownloader(
                         ) ?: run {
                             val fallbackEmbedded = extractedCover ?: EpubParser.extractCoverOnly(
                                 docId = doc.id,
-                                epubFile = destEpub,
+                                epubFile = stagedEpub,
                                 assetCacheRootDir = epubAssetsCacheDir,
                             )
                             if (fallbackEmbedded != null) {
@@ -247,37 +285,61 @@ internal class BookEpubAndSeriesDownloader(
                         coverPath = cachedCover?.absolutePath
                     }
 
-                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                        destEpub.delete()
-                        partFile.delete()
-                        runCatching { SafeKey.resolveChildDir(epubAssetsCacheDir, doc.id).deleteRecursively() }
-                        return@withLock null
-                    }
-                    currentCoroutineContext().ensureActive()
+                    mutexFor(doc.id).withLock {
+                        if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+                            stagedEpub.delete()
+                            partFile.delete()
+                            runCatching { SafeKey.resolveChildDir(epubAssetsCacheDir, doc.id).deleteRecursively() }
+                            return@withLock null
+                        }
+                        currentCoroutineContext().ensureActive()
 
-                    documentDao.updateDownloadState(
-                        id = doc.id,
-                        isDownloaded = true,
-                        localContentPath = destEpub.absolutePath,
-                        localCoverPath = coverPath,
-                    )
-                    if (!current.seriesMetadataScanned && isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                        scanLocalFileSeriesMetadataLocked(
-                            docId = doc.id,
-                            epubFile = destEpub,
-                            fallbackExisting = current,
-                            expectedGen = expectedGen,
-                            expectedTab = expectedTab,
-                            expectedTabGen = expectedTabGen,
-                            persistToDb = true,
+                        evictParsedBook(doc.id)
+                        destEpub.parentFile?.mkdirs()
+                        if (destEpub.exists()) {
+                            destEpub.delete()
+                        }
+                        if (!stagedEpub.renameTo(destEpub)) {
+                            stagedEpub.copyTo(destEpub, overwrite = true)
+                            stagedEpub.delete()
+                        }
+
+                        if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+                            destEpub.delete()
+                            partFile.delete()
+                            runCatching { SafeKey.resolveChildDir(epubAssetsCacheDir, doc.id).deleteRecursively() }
+                            return@withLock null
+                        }
+                        currentCoroutineContext().ensureActive()
+
+                        documentDao.updateDownloadState(
+                            id = doc.id,
+                            isDownloaded = true,
+                            localContentPath = destEpub.absolutePath,
+                            localCoverPath = coverPath,
+                        )
+                        val liveAfterWrite = documentDao.getById(doc.id) ?: current
+                        if (!liveAfterWrite.seriesMetadataScanned &&
+                            isGenerationValid(expectedGen, expectedTab, expectedTabGen)
+                        ) {
+                            scanLocalFileSeriesMetadataLocked(
+                                docId = doc.id,
+                                epubFile = destEpub,
+                                fallbackExisting = liveAfterWrite,
+                                expectedGen = expectedGen,
+                                expectedTab = expectedTab,
+                                expectedTabGen = expectedTabGen,
+                                persistToDb = true,
+                            )
+                        }
+                        documentDao.getById(doc.id) ?: current.copy(
+                            isDownloaded = true,
+                            localContentPath = destEpub.absolutePath,
+                            localCoverPath = coverPath,
                         )
                     }
-                    documentDao.getById(doc.id) ?: current.copy(
-                        isDownloaded = true,
-                        localContentPath = destEpub.absolutePath,
-                        localCoverPath = coverPath,
-                    )
                 } finally {
+                    runCatching { stagedEpub.delete() }
                     markDownloading(doc.id, false)
                 }
             }
@@ -358,102 +420,119 @@ internal class BookEpubAndSeriesDownloader(
             if (!doc.isBook || !isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                 return@withContext SeriesScanOutcome()
             }
-            mutexFor(doc.id).withLock {
+            var earlyOutcome: SeriesScanOutcome? = null
+            val current = mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    return@withLock SeriesScanOutcome()
+                    earlyOutcome = SeriesScanOutcome()
+                    return@withLock null
                 }
-                val current = documentDao.getById(doc.id) ?: doc
-                if (current.seriesMetadataScanned) {
-                    return@withLock SeriesScanOutcome(
-                        metadata = EpubSeriesMetadata(current.seriesName, current.seriesIndex),
+                val live = documentDao.getById(doc.id) ?: doc
+                if (live.seriesMetadataScanned) {
+                    earlyOutcome = SeriesScanOutcome(
+                        metadata = EpubSeriesMetadata(live.seriesName, live.seriesIndex),
                     )
+                    return@withLock null
                 }
-                if (hasValidLocalContent(current)) {
-                    val localFile = current.localContentPath?.takeIf { it.isNotBlank() }?.let(::File)
+                if (hasValidLocalContent(live)) {
+                    val localFile = live.localContentPath?.takeIf { it.isNotBlank() }?.let(::File)
                     if (localFile != null) {
-                        return@withLock scanLocalFileSeriesMetadataLocked(
+                        earlyOutcome = scanLocalFileSeriesMetadataLocked(
                             docId = doc.id,
                             epubFile = localFile,
-                            fallbackExisting = current,
+                            fallbackExisting = live,
                             expectedGen = expectedGen,
                             expectedTab = expectedTab,
                             expectedTabGen = expectedTabGen,
                             persistToDb = persistToDb,
                         )
+                        return@withLock null
                     }
                 }
+                live
+            }
+            if (current == null) {
+                return@withContext earlyOutcome ?: SeriesScanOutcome()
+            }
 
-                val resolvedBackend = resolveBackend(TabSlot.BOOKS, AccountId(current.accountId))
-                val booksBackend = resolvedBackend?.booksBackend
-                var candidateUrl = preloadedRawSourceUrl?.trim()?.takeIf { it.isNotEmpty() }
-                val usedPreloaded = candidateUrl != null
-                if (candidateUrl == null) {
-                    if (resolvedBackend == null || booksBackend == null) return@withLock SeriesScanOutcome()
-                    when (
-                        val refreshed = fetchBookDownloadUrlForSniff(
-                            booksBackend = booksBackend,
-                            account = resolvedBackend.account,
-                            remoteId = current.remoteId,
-                        )
-                    ) {
-                        is UrlFetchOutcome.Ok -> candidateUrl = refreshed.url
-                        UrlFetchOutcome.PermanentNoUrl -> {
-                            return@withLock buildPreservedSeriesScannedOutcome(
-                                docId = doc.id,
-                                existing = current,
-                                expectedGen = expectedGen,
-                                expectedTab = expectedTab,
-                                expectedTabGen = expectedTabGen,
-                                persistToDb = persistToDb,
-                            )
-                        }
-                        UrlFetchOutcome.TransientFailure -> return@withLock SeriesScanOutcome()
-                    }
-                }
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    return@withLock SeriesScanOutcome()
-                }
-                val initialUrl = candidateUrl ?: return@withLock SeriesScanOutcome()
-
-                var outcome = remoteOpfSniffer.sniffSeriesMetadataOutcome(initialUrl)
-                if (outcome is EpubRemoteOpfSniffer.SeriesSniffOutcome.PermanentNoMetadata &&
-                    (outcome.statusCode == 400 || outcome.statusCode == 403) &&
-                    usedPreloaded &&
-                    booksBackend != null
+            // Perform remote URL refresh and Range OPF sniff outside mutexFor(doc.id)
+            val resolvedBackend = resolveBackend(TabSlot.BOOKS, AccountId(current.accountId))
+            val booksBackend = resolvedBackend?.booksBackend
+            var candidateUrl = preloadedRawSourceUrl?.trim()?.takeIf { it.isNotEmpty() }
+            val usedPreloaded = candidateUrl != null
+            var permanentNoUrl = false
+            if (candidateUrl == null) {
+                if (resolvedBackend == null || booksBackend == null) return@withContext SeriesScanOutcome()
+                when (
+                    val refreshed = fetchBookDownloadUrlForSniff(
+                        booksBackend = booksBackend,
+                        account = resolvedBackend.account,
+                        remoteId = current.remoteId,
+                    )
                 ) {
-                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                        return@withLock SeriesScanOutcome()
-                    }
-                    when (
-                        val refreshed = fetchBookDownloadUrlForSniff(
-                            booksBackend = booksBackend,
-                            account = resolvedBackend.account,
-                            remoteId = current.remoteId,
-                        )
-                    ) {
-                        is UrlFetchOutcome.Ok -> {
-                            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                                return@withLock SeriesScanOutcome()
-                            }
-                            outcome = remoteOpfSniffer.sniffSeriesMetadataOutcome(refreshed.url)
+                    is UrlFetchOutcome.Ok -> candidateUrl = refreshed.url
+                    UrlFetchOutcome.PermanentNoUrl -> permanentNoUrl = true
+                    UrlFetchOutcome.TransientFailure -> return@withContext SeriesScanOutcome()
+                }
+            }
+            if (permanentNoUrl) {
+                return@withContext mutexFor(doc.id).withLock {
+                    buildPreservedSeriesScannedOutcome(
+                        docId = doc.id,
+                        existing = documentDao.getById(doc.id) ?: current,
+                        expectedGen = expectedGen,
+                        expectedTab = expectedTab,
+                        expectedTabGen = expectedTabGen,
+                        persistToDb = persistToDb,
+                    )
+                }
+            }
+            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+                return@withContext SeriesScanOutcome()
+            }
+            val initialUrl = candidateUrl ?: return@withContext SeriesScanOutcome()
+
+            var outcome = remoteOpfSniffer.sniffSeriesMetadataOutcome(initialUrl)
+            if (outcome is EpubRemoteOpfSniffer.SeriesSniffOutcome.PermanentNoMetadata &&
+                (outcome.statusCode == 400 || outcome.statusCode == 403) &&
+                usedPreloaded &&
+                booksBackend != null
+            ) {
+                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+                    return@withContext SeriesScanOutcome()
+                }
+                when (
+                    val refreshed = fetchBookDownloadUrlForSniff(
+                        booksBackend = booksBackend,
+                        account = resolvedBackend.account,
+                        remoteId = current.remoteId,
+                    )
+                ) {
+                    is UrlFetchOutcome.Ok -> {
+                        if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+                            return@withContext SeriesScanOutcome()
                         }
-                        UrlFetchOutcome.PermanentNoUrl -> {
-                            return@withLock buildPreservedSeriesScannedOutcome(
+                        outcome = remoteOpfSniffer.sniffSeriesMetadataOutcome(refreshed.url)
+                    }
+                    UrlFetchOutcome.PermanentNoUrl -> {
+                        return@withContext mutexFor(doc.id).withLock {
+                            buildPreservedSeriesScannedOutcome(
                                 docId = doc.id,
-                                existing = current,
+                                existing = documentDao.getById(doc.id) ?: current,
                                 expectedGen = expectedGen,
                                 expectedTab = expectedTab,
                                 expectedTabGen = expectedTabGen,
                                 persistToDb = persistToDb,
                             )
                         }
-                        UrlFetchOutcome.TransientFailure -> return@withLock SeriesScanOutcome()
                     }
+                    UrlFetchOutcome.TransientFailure -> return@withContext SeriesScanOutcome()
                 }
+            }
 
-                when (val finalOutcome = outcome) {
-                    is EpubRemoteOpfSniffer.SeriesSniffOutcome.Found -> {
+            when (val finalOutcome = outcome) {
+                is EpubRemoteOpfSniffer.SeriesSniffOutcome.Found -> {
+                    mutexFor(doc.id).withLock {
                         if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                             return@withLock SeriesScanOutcome()
                         }
@@ -474,17 +553,25 @@ internal class BookEpubAndSeriesDownloader(
                         }
                         SeriesScanOutcome(metadata = finalOutcome.metadata, pendingUpdate = update)
                     }
-                    is EpubRemoteOpfSniffer.SeriesSniffOutcome.PermanentNoMetadata -> {
+                }
+                is EpubRemoteOpfSniffer.SeriesSniffOutcome.PermanentNoMetadata -> {
+                    mutexFor(doc.id).withLock {
                         buildPreservedSeriesScannedOutcome(
                             docId = doc.id,
-                            existing = current,
+                            existing = documentDao.getById(doc.id) ?: current,
                             expectedGen = expectedGen,
                             expectedTab = expectedTab,
                             expectedTabGen = expectedTabGen,
                             persistToDb = persistToDb,
                         )
                     }
-                    is EpubRemoteOpfSniffer.SeriesSniffOutcome.TransientFailure -> SeriesScanOutcome()
+                }
+                is EpubRemoteOpfSniffer.SeriesSniffOutcome.TransientFailure -> {
+                    val err = finalOutcome.error
+                    if (err is BackendException.RateLimited) {
+                        throw err
+                    }
+                    SeriesScanOutcome()
                 }
             }
         }
@@ -646,6 +733,10 @@ internal class BookEpubAndSeriesDownloader(
             UrlFetchOutcome.PermanentNoUrl
         }
     } catch (e: CancellationException) {
+        throw e
+    } catch (e: BackendException.Unauthorized) {
+        throw e
+    } catch (e: BackendException.RateLimited) {
         throw e
     } catch (e: BackendException.Deleted) {
         throw e

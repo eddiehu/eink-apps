@@ -2936,4 +2936,84 @@ class SyncCoordinatorMultiTabTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun signOutAccount_drainsAdditionalTabsReturnedByRemoveAccount_andDisconnectTabDoesNotUnbindReboundAccount() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("sync_signout_drain_test").toFile()
+        try {
+            val accA = AccountRecord(
+                id = AccountId("rw_signout_a"),
+                provider = ProviderType.READWISE,
+                displayLabel = "Token A",
+                serverHost = "readwise.io",
+                credentials = AuthCredentials.ReadwiseToken("tok_a"),
+            )
+            val accB = AccountRecord(
+                id = AccountId("rw_signout_b"),
+                provider = ProviderType.READWISE,
+                displayLabel = "Token B",
+                serverHost = "readwise.io",
+                credentials = AuthCredentials.ReadwiseToken("tok_b"),
+            )
+            // Simulate a concurrent bind of LATER -> accA arriving right before removeAccount executes
+            val racingStore = object : InMemoryAccountStore(
+                AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(accA, accB),
+                    tabBindings = mapOf(
+                        TabSlot.FEED to accA.id,
+                        TabSlot.LATER to null,
+                        TabSlot.BOOKS to null,
+                    ),
+                ),
+            ) {
+                override suspend fun removeAccount(accountId: AccountId): Set<TabSlot> {
+                    if (accountId == accA.id) {
+                        bindTab(TabSlot.LATER, accA.id)
+                    }
+                    return super.removeAccount(accountId)
+                }
+            }
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = racingStore,
+            )
+            harness.documentDao.upsert(
+                ReaderDocumentEntity(
+                    id = "feed_doc_a",
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.READWISE.id,
+                    accountId = accA.id.value,
+                    remoteId = "feed_doc_a",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Feed A",
+                ),
+            )
+            harness.documentDao.upsert(
+                ReaderDocumentEntity(
+                    id = "later_doc_a",
+                    tabSlot = TabSlot.LATER.name,
+                    providerId = ProviderType.READWISE.id,
+                    accountId = accA.id.value,
+                    remoteId = "later_doc_a",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = "Later A",
+                ),
+            )
+
+            val disconnectedTabs = harness.syncCoordinator.signOutAccount(accA.id)
+            assertEquals(setOf(TabSlot.FEED, TabSlot.LATER), disconnectedTabs)
+            assertTrue("FEED docs must be cleared", harness.documentDao.getByTab(TabSlot.FEED.name).isEmpty())
+            assertTrue("Additional LATER tab returned by removeAccount must also be drained", harness.documentDao.getByTab(TabSlot.LATER.name).isEmpty())
+            assertNull(racingStore.accountFor(accA.id))
+            assertNull(racingStore.bindingFor(TabSlot.FEED))
+            assertNull(racingStore.bindingFor(TabSlot.LATER))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

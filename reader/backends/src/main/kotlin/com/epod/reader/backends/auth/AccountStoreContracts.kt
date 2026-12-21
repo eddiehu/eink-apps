@@ -77,6 +77,10 @@ interface AccountStore : AccountExtrasReader {
         account: AccountRecord,
         bindToTab: TabSlot?,
     ): AccountRecord
+    suspend fun updateExistingAccountIfPresent(
+        account: AccountRecord,
+        bindToTab: TabSlot? = null,
+    ): Boolean
     suspend fun bindTab(tab: TabSlot, accountId: AccountId)
     suspend fun unbindTab(tab: TabSlot)
     suspend fun removeAccount(accountId: AccountId): Set<TabSlot>

@@ -105,7 +105,7 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 
-class InMemoryAccountStore(
+open class InMemoryAccountStore(
     initialSnapshot: AccountStoreSnapshot = readwiseLegacySnapshot(),
 ) : AccountStore {
     private val mutex = Mutex()
@@ -195,6 +195,37 @@ class InMemoryAccountStore(
             ),
         )
         saved
+    }
+
+    override suspend fun updateExistingAccountIfPresent(
+        account: AccountRecord,
+        bindToTab: TabSlot?,
+    ): Boolean = mutex.withLock {
+        val current = _stateFlow.value
+        val existing = current.accounts.firstOrNull { it.id == account.id }
+            ?: return@withLock false
+        if (bindToTab != null) {
+            require(bindToTab in account.provider.supportedTabs)
+        }
+        val normalizedCreds = normalizeCredentials(account.credentials)
+        val saved = account.copy(
+            credentials = normalizedCreds,
+            useBareLocalIds = existing.useBareLocalIds,
+            createdAtMs = existing.createdAtMs,
+        )
+        val nextAccounts = current.accounts.map { if (it.id == saved.id) saved else it }
+        val nextBindings = LinkedHashMap(current.tabBindings)
+        if (bindToTab != null) {
+            nextBindings[bindToTab] = saved.id
+        }
+        publish(
+            current.copy(
+                legacyMigrationDone = true,
+                accounts = nextAccounts,
+                tabBindings = nextBindings,
+            ),
+        )
+        true
     }
 
     override suspend fun bindTab(tab: TabSlot, accountId: AccountId) {

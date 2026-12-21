@@ -1329,4 +1329,66 @@ class GeminiXRayLlmClientTest {
         val explainSys = explainReq["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
         assertTrue(explainSys.contains("smooth, plain-English present-tense sentences"))
     }
+
+    @Test
+    fun thinkingConfigFallback_cachesWorkingChainIndexAcrossConsecutiveRequests() = runTest {
+        val client = buildClient(maxRetries = 0)
+        val key = "AIzaSyThinkingCacheKey1234567890"
+        val validBlockJson = """{"blockSummary":"Done.","storySoFar":"Done.","entityDeltas":[]}"""
+
+        // Request 1: index 0 (MEDIUM) returns HTTP 400 thinking error -> falls back to index 1 (LOW) -> HTTP 200
+        server.enqueue(
+            MockResponse().setResponseCode(400)
+                .setBody("""{"error":{"message":"Invalid value at 'generation_config.thinking_config.thinking_level': MEDIUM"}}"""),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiCandidateEnvelope(validBlockJson)))
+        // Request 2: must start directly at cached index 1 (LOW) -> single HTTP 200 (3 total HTTP requests, not 4)
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiCandidateEnvelope(validBlockJson)))
+
+        client.indexBlock(
+            apiKey = key,
+            modelId = "gemini-4-helium",
+            bookTitle = "Chronicles",
+            bookAuthor = "Author",
+            blockIndex = 0,
+            totalBlocks = 10,
+            blockTitle = "Chapter 1",
+            blockText = "First block.",
+            priorBlockSummaries = emptyList(),
+            priorStorySoFar = null,
+            activeEntities = emptyList(),
+            includeStorySoFar = true,
+        )
+        client.indexBlock(
+            apiKey = key,
+            modelId = "gemini-4-helium",
+            bookTitle = "Chronicles",
+            bookAuthor = "Author",
+            blockIndex = 1,
+            totalBlocks = 10,
+            blockTitle = "Chapter 2",
+            blockText = "Second block.",
+            priorBlockSummaries = listOf("Done."),
+            priorStorySoFar = "Done.",
+            activeEntities = emptyList(),
+            includeStorySoFar = true,
+        )
+
+        assertEquals(3, server.requestCount)
+        val req1 = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val req2 = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val req3 = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals(
+            "MEDIUM",
+            req1["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingLevel"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            "LOW",
+            req2["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingLevel"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            "LOW",
+            req3["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingLevel"]!!.jsonPrimitive.content,
+        )
+    }
 }

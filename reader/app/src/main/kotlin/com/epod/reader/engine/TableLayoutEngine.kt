@@ -17,6 +17,11 @@ internal data class TableViewerPageSlice(
     val lastDataRowIndex: Int,
 )
 
+internal data class TableCellScanMetrics(
+    val intrinsicWidthPx: Int,
+    val maxTokenWidthPx: Int,
+)
+
 internal data class TableViewerPagedLayout(
     val columnWidthsPx: List<Int>,
     val colPages: List<List<Int>>,
@@ -27,6 +32,7 @@ internal data class TableViewerPagedLayout(
     val ruleWidthPx: Int,
     val headerDividerHeightPx: Int,
     val minNoBreakColumnWidthsPx: List<Int> = emptyList(),
+    val cellScanMetrics: Map<Long, TableCellScanMetrics> = emptyMap(),
 )
 
 internal data class TableViewerGridModel(

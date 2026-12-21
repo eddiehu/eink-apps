@@ -1893,4 +1893,97 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
             ),
         )
     }
+
+    @Test
+    fun concurrentSignOutAndUseAccountForTab_serializesCleanlyWithoutUncaughtErrorOrBindingRemovedAccount() = runTest(testDispatcher) {
+        val feedbinAcc = AccountRecord(
+            id = AccountId("fb_race"),
+            provider = ProviderType.FEEDBIN,
+            displayLabel = "race@example.com",
+            serverHost = "api.feedbin.com",
+            credentials = AuthCredentials.FeedbinBasic("race@example.com", "pw"),
+        )
+        val rwAcc = InMemoryAccountStore.readwiseLegacySnapshot().accounts.single()
+        val store = InMemoryAccountStore(
+            com.epod.reader.backends.auth.AccountStoreSnapshot(
+                legacyMigrationDone = true,
+                accounts = listOf(rwAcc, feedbinAcc),
+                tabBindings = mapOf(
+                    TabSlot.FEED to rwAcc.id,
+                    TabSlot.LATER to rwAcc.id,
+                    TabSlot.BOOKS to rwAcc.id,
+                ),
+            ),
+        )
+        val harness = createHarness(accountStore = store)
+        advanceUntilIdle()
+
+        // Launch signOutAccount(feedbinAcc) and useAccountForTab(FEED, feedbinAcc) back-to-back without yielding
+        harness.viewModel.signOutAccount(feedbinAcc.id)
+        harness.viewModel.useAccountForTab(TabSlot.FEED, feedbinAcc.id)
+        advanceUntilIdle()
+
+        assertNull("Signed-out account must stay removed", store.accountFor(feedbinAcc.id))
+        assertEquals(
+            "FEED must remain bound to existing healthy Readwise account, not removed Feedbin account",
+            rwAcc.id,
+            store.bindingFor(TabSlot.FEED),
+        )
+    }
+
+    @Test
+    fun concurrentSignOutDuringReauth_doesNotResurrectRemovedAccount() = runTest(testDispatcher) {
+        val rwAcc = InMemoryAccountStore.readwiseLegacySnapshot().accounts.single().copy(needsReauth = true)
+        val authStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseAuth = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val store = InMemoryAccountStore(
+            com.epod.reader.backends.auth.AccountStoreSnapshot(
+                legacyMigrationDone = true,
+                accounts = listOf(rwAcc),
+                tabBindings = mapOf(
+                    TabSlot.FEED to rwAcc.id,
+                    TabSlot.LATER to rwAcc.id,
+                    TabSlot.BOOKS to rwAcc.id,
+                ),
+            ),
+        )
+        val registry = FakeBackendRegistry.readwiseOnly(
+            feedBackend = FakeFeedBackend(),
+            laterBackend = FakeLaterBackend(),
+            booksBackend = FakeBooksBackend(),
+            authHandler = {
+                authStarted.complete(Unit)
+                releaseAuth.await()
+                AuthVerificationResult.Success(
+                    displayLabel = "Token ••••fresh",
+                    serverHost = "readwise.io",
+                    credentials = rwAcc.credentials,
+                )
+            },
+        )
+        val harness = createHarness(
+            accountStore = store,
+            backendRegistry = registry,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.READWISE,
+            targetTab = TabSlot.LATER,
+            reauthAccountId = rwAcc.id,
+            returnToAccounts = true,
+        )
+        harness.viewModel.updateConnectSourceToken("fresh_tok_12345")
+        harness.viewModel.submitConnectSource()
+        testScheduler.runCurrent()
+        assertTrue(authStarted.isCompleted)
+
+        // Sign out account while reauth network verification is in flight
+        harness.viewModel.signOutAccount(rwAcc.id)
+        releaseAuth.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull("Re-auth commit must NEVER resurrect an account removed by signOutAccount", store.accountFor(rwAcc.id))
+        assertNull(store.bindingFor(TabSlot.LATER))
+    }
 }

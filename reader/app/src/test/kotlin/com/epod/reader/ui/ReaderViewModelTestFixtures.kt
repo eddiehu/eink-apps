@@ -179,6 +179,7 @@ abstract class ReaderViewModelTestBase {
         networkOnline: Boolean = true,
         customFontStore: CustomFontStore? = null,
         faviconCacheRepository: FaviconCacheRepository? = null,
+        documentDaoOverride: InMemoryReaderDocumentDao? = null,
     ): Harness {
         val normalizedInitialDocs = initialDocs.map { doc ->
             val inferredTab = when {
@@ -196,7 +197,7 @@ abstract class ReaderViewModelTestBase {
             tempDir = tempDir,
             ioDispatcher = testDispatcher,
             accountStore = accountStore,
-            documentDao = InMemoryReaderDocumentDao(normalizedInitialDocs),
+            documentDao = documentDaoOverride ?: InMemoryReaderDocumentDao(normalizedInitialDocs),
             outboxDao = InMemoryOutboxDao(),
             preferences = preferences,
             networkMonitor = FakeNetworkMonitor(

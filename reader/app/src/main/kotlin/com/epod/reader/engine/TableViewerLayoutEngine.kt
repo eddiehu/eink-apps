@@ -4,6 +4,9 @@ import com.epod.reader.engine.TableSizingHelpers.toBlockAlignment
 import kotlin.math.roundToInt
 
 internal object TableViewerLayoutEngine {
+    private fun cellScanKey(rowIndex: Int, cellIndex: Int): Long =
+        (rowIndex.toLong() shl 32) or (cellIndex.toLong() and 0xFFFFFFFFL)
+
     fun buildViewerLayout(
         table: DocBlock.TableBlock,
         measurer: ParagraphMeasurer,
@@ -13,6 +16,7 @@ internal object TableViewerLayoutEngine {
         scaledDensity: Float,
         pinFirstColumn: Boolean,
     ): TableViewerPagedLayout {
+        val passMeasurer = measurer.forLayoutPass()
         val safeW = bodyAreaWidthPx.coerceAtLeast(96)
         val colCount = table.columnCount.coerceAtLeast(1)
         val tableTextSizePx = maxOf(formatting.fontSizeSp * scaledDensity * 0.85f, 10.5f * scaledDensity)
@@ -32,20 +36,27 @@ internal object TableViewerLayoutEngine {
 
         val measureSafetyPx = maxOf(2, (1.5f * density).roundToInt())
         val tokenCache = HashMap<TokenCacheKey, Int>(64)
+        val cellScanMetrics = HashMap<Long, TableCellScanMetrics>(table.rows.size * colCount)
         val preferred = IntArray(colCount) { minColWidthPx }
         val minNoBreak = IntArray(colCount) { minColWidthPx }
-        for (row in table.rows) {
+        for ((rIdx, row) in table.rows.withIndex()) {
             var col = 0
-            for (cell in row.cells) {
+            for ((cIdx, cell) in row.cells.withIndex()) {
                 val span = cell.colSpan.coerceIn(1, (colCount - col).coerceAtLeast(1))
-                if (!cell.isRowSpanPlaceholder && span == 1 && cell.text.plainText.isNotEmpty()) {
+                if (!cell.isRowSpanPlaceholder && cell.text.plainText.isNotEmpty()) {
                     val style = if (cell.isHeader) baseHeaderStyle else baseCellStyle
-                    val intrinsic = measurer.measureIntrinsicWidthPx(cell.text, style)
-                    val maxTok = TableSizingHelpers.measureCellMaxTokenWidthPx(cell.text, style, intrinsic, measurer, tokenCache)
-                    val w = (intrinsic + 2 * cellPadHPx + measureSafetyPx).coerceIn(minColWidthPx, maxColW)
-                    val minTokW = minOf(w, (maxTok + 2 * cellPadHPx + measureSafetyPx).coerceIn(minColWidthPx, maxColW))
-                    if (w > preferred[col]) preferred[col] = w
-                    if (minTokW > minNoBreak[col]) minNoBreak[col] = minTokW
+                    val intrinsic = passMeasurer.measureIntrinsicWidthPx(cell.text, style)
+                    val maxTok = TableSizingHelpers.measureCellMaxTokenWidthPx(cell.text, style, intrinsic, passMeasurer, tokenCache)
+                    cellScanMetrics[cellScanKey(rIdx, cIdx)] = TableCellScanMetrics(
+                        intrinsicWidthPx = intrinsic,
+                        maxTokenWidthPx = maxTok,
+                    )
+                    if (span == 1) {
+                        val w = (intrinsic + 2 * cellPadHPx + measureSafetyPx).coerceIn(minColWidthPx, maxColW)
+                        val minTokW = minOf(w, (maxTok + 2 * cellPadHPx + measureSafetyPx).coerceIn(minColWidthPx, maxColW))
+                        if (w > preferred[col]) preferred[col] = w
+                        if (minTokW > minNoBreak[col]) minNoBreak[col] = minTokW
+                    }
                 }
                 col += span
             }
@@ -112,6 +123,7 @@ internal object TableViewerLayoutEngine {
             ruleWidthPx = ruleWidthPx,
             headerDividerHeightPx = headerDividerHeightPx,
             minNoBreakColumnWidthsPx = minNoBreak.toList(),
+            cellScanMetrics = cellScanMetrics,
         )
     }
 
@@ -126,6 +138,7 @@ internal object TableViewerLayoutEngine {
         density: Float,
         scaledDensity: Float,
     ): List<TableViewerPageSlice> {
+        val passMeasurer = measurer.forLayoutPass()
         val safeW = bodyAreaWidthPx.coerceAtLeast(96)
         val safeH = bodyAreaHeightPx.coerceAtLeast(64)
         val safeColPage = colPageIndex.coerceIn(0, (layout.colPages.size - 1).coerceAtLeast(0))
@@ -145,7 +158,7 @@ internal object TableViewerLayoutEngine {
             tabularFigures = true,
         )
         val baseHeaderStyle = baseCellStyle.copy(bold = true)
-        val probeSingle = measurer.measure(MeasureRequest(RichText.plain("Ag"), baseCellStyle, 256))
+        val probeSingle = passMeasurer.measure(MeasureRequest(RichText.plain("Ag"), baseCellStyle, 256))
         val minSingleLinePx = (probeSingle.getLineBottom(0) - probeSingle.getLineTop(0)).coerceAtLeast(10)
 
         // Clamp combined visible column widths so virtualW <= safeW even when Col 0 is pinned
@@ -228,10 +241,13 @@ internal object TableViewerLayoutEngine {
                         null
                     } else {
                         val textW = (boxW - 2 * cellPadHPx).coerceAtLeast(16)
-                        val intrinsic = measurer.measureIntrinsicWidthPx(cell.text, style)
-                        val maxTok = TableSizingHelpers.measureCellMaxTokenWidthPx(cell.text, style, intrinsic, measurer, tokenCache)
+                        val cachedMetrics = layout.cellScanMetrics[cellScanKey(rIdx, cIdx)]
+                        val maxTok = cachedMetrics?.maxTokenWidthPx ?: run {
+                            val intrinsic = passMeasurer.measureIntrinsicWidthPx(cell.text, style)
+                            TableSizingHelpers.measureCellMaxTokenWidthPx(cell.text, style, intrinsic, passMeasurer, tokenCache)
+                        }
                         val effectiveStyle = if (maxTok > textW) style.copy(enableHyphenation = true) else style
-                        val m = measurer.measure(MeasureRequest(cell.text, effectiveStyle, textW))
+                        val m = passMeasurer.measure(MeasureRequest(cell.text, effectiveStyle, textW))
                         val h = (m.getLineBottom(m.lineCount - 1) - m.getLineTop(0) + m.lastLineTrailingExtraPx)
                             .coerceAtLeast(minSingleLinePx)
                         if (h > maxContentH) maxContentH = h
@@ -507,6 +523,7 @@ internal object TableViewerLayoutEngine {
         density: Float,
         scaledDensity: Float,
     ): TableViewerGridModel {
+        val passMeasurer = measurer.forLayoutPass()
         val colCount = table.columnCount.coerceAtLeast(1)
         val tableTextSizePx = maxOf(formatting.fontSizeSp * scaledDensity * 0.85f, 10.5f * scaledDensity)
         val cellPadHPx = (6f * density).roundToInt().coerceAtLeast(3)
@@ -525,16 +542,26 @@ internal object TableViewerLayoutEngine {
         val baseHeaderStyle = baseCellStyle.copy(bold = true)
 
         val measureSafetyPx = maxOf(2, (1.5f * density).roundToInt())
+        val tokenCache = HashMap<TokenCacheKey, Int>(64)
+        val cellScanMetrics = HashMap<Long, TableCellScanMetrics>(table.rows.size * colCount)
         val colWidths = IntArray(colCount) { minColWidthPx }
-        for (row in table.rows) {
+        for ((rIdx, row) in table.rows.withIndex()) {
             var col = 0
-            for (cell in row.cells) {
+            for ((cIdx, cell) in row.cells.withIndex()) {
                 val span = cell.colSpan.coerceIn(1, (colCount - col).coerceAtLeast(1))
-                if (!cell.isRowSpanPlaceholder && span == 1 && cell.text.plainText.isNotEmpty()) {
+                if (!cell.isRowSpanPlaceholder && cell.text.plainText.isNotEmpty()) {
                     val style = if (cell.isHeader) baseHeaderStyle else baseCellStyle
-                    val w = (measurer.measureIntrinsicWidthPx(cell.text, style) + 2 * cellPadHPx + measureSafetyPx)
-                        .coerceIn(minColWidthPx, maxWideColWidthPx)
-                    if (w > colWidths[col]) colWidths[col] = w
+                    val intrinsic = passMeasurer.measureIntrinsicWidthPx(cell.text, style)
+                    val maxTok = TableSizingHelpers.measureCellMaxTokenWidthPx(cell.text, style, intrinsic, passMeasurer, tokenCache)
+                    cellScanMetrics[cellScanKey(rIdx, cIdx)] = TableCellScanMetrics(
+                        intrinsicWidthPx = intrinsic,
+                        maxTokenWidthPx = maxTok,
+                    )
+                    if (span == 1) {
+                        val w = (intrinsic + 2 * cellPadHPx + measureSafetyPx)
+                            .coerceIn(minColWidthPx, maxWideColWidthPx)
+                        if (w > colWidths[col]) colWidths[col] = w
+                    }
                 }
                 col += span
             }
@@ -555,13 +582,12 @@ internal object TableViewerLayoutEngine {
         }
         val virtualW = xCur
 
-        val probeSingle = measurer.measure(MeasureRequest(RichText.plain("Ag"), baseCellStyle, 256))
+        val probeSingle = passMeasurer.measure(MeasureRequest(RichText.plain("Ag"), baseCellStyle, 256))
         val minSingleLinePx = (probeSingle.getLineBottom(0) - probeSingle.getLineTop(0)).coerceAtLeast(10)
 
         val leadingHeaders = table.rows.takeWhile { it.isHeaderRow }.size.coerceAtMost(2)
         val lastHeaderRowIdx = if (leadingHeaders in 1 until table.rows.size) leadingHeaders - 1 else -1
 
-        val tokenCache = HashMap<TokenCacheKey, Int>(64)
         val headerRows = ArrayList<RenderedTableRow>(leadingHeaders)
         val bodyRows = ArrayList<RenderedTableRow>(table.rows.size)
         var hdrY = ruleWidthPx
@@ -577,7 +603,7 @@ internal object TableViewerLayoutEngine {
             val boxWs = ArrayList<Int>(row.cells.size)
             val starts = ArrayList<Int>(row.cells.size)
 
-            for (cell in row.cells) {
+            for ((cIdx, cell) in row.cells.withIndex()) {
                 val span = cell.colSpan.coerceIn(1, (colCount - col).coerceAtLeast(1))
                 val boxW = ((col until (col + span)).sumOf { colWidths[it] } + (span - 1) * ruleWidthPx)
                     .coerceAtLeast(minColWidthPx)
@@ -591,10 +617,13 @@ internal object TableViewerLayoutEngine {
                     null
                 } else {
                     val textW = (boxW - 2 * cellPadHPx).coerceAtLeast(16)
-                    val intrinsic = measurer.measureIntrinsicWidthPx(cell.text, style)
-                    val maxTok = TableSizingHelpers.measureCellMaxTokenWidthPx(cell.text, style, intrinsic, measurer, tokenCache)
+                    val cachedMetrics = cellScanMetrics[cellScanKey(rIdx, cIdx)]
+                    val maxTok = cachedMetrics?.maxTokenWidthPx ?: run {
+                        val intrinsic = passMeasurer.measureIntrinsicWidthPx(cell.text, style)
+                        TableSizingHelpers.measureCellMaxTokenWidthPx(cell.text, style, intrinsic, passMeasurer, tokenCache)
+                    }
                     val effectiveStyle = if (maxTok > textW) style.copy(enableHyphenation = true) else style
-                    val m = measurer.measure(MeasureRequest(cell.text, effectiveStyle, textW))
+                    val m = passMeasurer.measure(MeasureRequest(cell.text, effectiveStyle, textW))
                     val h = (m.getLineBottom(m.lineCount - 1) - m.getLineTop(0) + m.lastLineTrailingExtraPx)
                         .coerceAtLeast(minSingleLinePx)
                     if (h > maxH) maxH = h

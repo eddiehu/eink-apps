@@ -1194,4 +1194,142 @@ class TableParserAndLayoutTest {
             assertTrue("Page $idx emitted ${tableSlices.size} table slices for one table", tableSlices.size <= 1)
         }
     }
+
+    @Test
+    fun splitTallRow_rowPartGlobalOffsetStrictlyIncreasesAcrossContinuationPartsWhenShorterColExhausted() {
+        val thirtyLinesText = (1..180).joinToString(" ") { "longword$it" }
+        val table = DocBlock.TableBlock(
+            columnCount = 2,
+            columnAlignments = listOf(TableColumnAlign.START, TableColumnAlign.START),
+            hasExplicitHeader = true,
+            rows = listOf(
+                TableRow(
+                    isHeaderRow = true,
+                    cells = listOf(
+                        TableCell(RichText.plain("Key"), isHeader = true),
+                        TableCell(RichText.plain("Details"), isHeader = true),
+                    ),
+                ),
+                TableRow(
+                    cells = listOf(
+                        TableCell(RichText.plain("K1")),
+                        TableCell(RichText.plain(thirtyLinesText)),
+                    ),
+                ),
+            ),
+        )
+        val doc = ParsedDocument(
+            docId = "split_tall_monotonic_offsets",
+            title = "Split Tall Monotonic Offsets",
+            author = null,
+            blocks = listOf(table),
+            toc = emptyList(),
+            totalChars = table.charLength(),
+        )
+        val engine = PageLayoutEngine(measurer = DeterministicTestMeasurer())
+        val paginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 420,
+            formatting = ReaderFormatting(fontSizeSp = 16),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            enableWideTableHorizontalScroll = false,
+        )
+        val tablePages = paginated.pages.filter { p -> p.items.any { it is PageSlice.TableSlice } }
+        assertTrue("Expected at least 3 split parts, got ${tablePages.size}", tablePages.size >= 3)
+        for (i in 1 until tablePages.size) {
+            assertTrue(
+                "Expected strictly increasing startCharOffset: part ${i - 1} (${tablePages[i - 1].startCharOffset}) < part $i (${tablePages[i].startCharOffset})",
+                tablePages[i].startCharOffset > tablePages[i - 1].startCharOffset,
+            )
+            assertTrue(
+                "Expected strictly increasing endCharOffset: part ${i - 1} (${tablePages[i - 1].endCharOffset}) < part $i (${tablePages[i].endCharOffset})",
+                tablePages[i].endCharOffset > tablePages[i - 1].endCharOffset,
+            )
+        }
+    }
+
+    @Test
+    fun tableViewerLayoutEngine_usesForLayoutPassAndCachesPass1IntrinsicScans() {
+        val base = DeterministicTestMeasurer()
+        var forLayoutPassCalls = 0
+        var intrinsicCalls = 0
+        val countingMeasurer = object : ParagraphMeasurer {
+            override fun forLayoutPass(): ParagraphMeasurer {
+                forLayoutPassCalls++
+                return this
+            }
+            override fun measure(request: MeasureRequest): MeasuredParagraph = base.measure(request)
+            override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int {
+                intrinsicCalls++
+                return base.measureIntrinsicWidthPx(text, style)
+            }
+        }
+        val table = DocBlock.TableBlock(
+            columnCount = 4,
+            columnAlignments = List(4) { TableColumnAlign.START },
+            hasExplicitHeader = true,
+            rows = listOf(
+                TableRow(
+                    isHeaderRow = true,
+                    cells = listOf("ColA", "ColB", "ColC", "ColD").map { TableCell(RichText.plain(it), isHeader = true) },
+                ),
+                TableRow(
+                    cells = listOf("Alpha value", "Beta value", "Gamma value", "Delta value").map { TableCell(RichText.plain(it)) },
+                ),
+                TableRow(
+                    cells = listOf("One", "Two", "Three", "Four").map { TableCell(RichText.plain(it)) },
+                ),
+            ),
+        )
+
+        val pagedLayout = TableLayoutEngine.buildViewerLayout(
+            table = table,
+            measurer = countingMeasurer,
+            formatting = ReaderFormatting(fontSizeSp = 16),
+            bodyAreaWidthPx = 440,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            pinFirstColumn = false,
+        )
+        assertEquals(1, forLayoutPassCalls)
+        val afterPass1IntrinsicCalls = intrinsicCalls
+        assertTrue(pagedLayout.cellScanMetrics.size == 12)
+
+        TableLayoutEngine.buildViewerRowPagesForColPage(
+            table = table,
+            layout = pagedLayout,
+            colPageIndex = 0,
+            measurer = countingMeasurer,
+            formatting = ReaderFormatting(fontSizeSp = 16),
+            bodyAreaWidthPx = 440,
+            bodyAreaHeightPx = 600,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+        )
+        assertEquals(2, forLayoutPassCalls)
+        assertEquals(
+            "Pass 2 row-page build must reuse cached cellScanMetrics without re-calling measureIntrinsicWidthPx",
+            afterPass1IntrinsicCalls,
+            intrinsicCalls,
+        )
+
+        // buildViewerGrid also wraps in forLayoutPass() and caches pass-1 scans (same intrinsic call count as pass 1)
+        intrinsicCalls = 0
+        TableLayoutEngine.buildViewerGrid(
+            table = table,
+            measurer = countingMeasurer,
+            formatting = ReaderFormatting(fontSizeSp = 16),
+            viewportWidthPx = 440,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+        )
+        assertEquals(3, forLayoutPassCalls)
+        assertEquals(
+            "buildViewerGrid pass 2 must reuse pass 1 intrinsic measurements without rescanning cells",
+            afterPass1IntrinsicCalls,
+            intrinsicCalls,
+        )
+    }
 }

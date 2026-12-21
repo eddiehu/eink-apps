@@ -554,7 +554,8 @@ internal object TableSizingHelpers {
         var minCellStart = Int.MAX_VALUE
         for (cIdx in row.cells.indices) {
             val mp = data.cellMeasured[cIdx] ?: continue
-            val line = cellLineStarts[cIdx].coerceIn(0, (mp.lineCount - 1).coerceAtLeast(0))
+            if (mp.lineCount <= 0 || cellLineStarts[cIdx] >= mp.lineCount) continue
+            val line = cellLineStarts[cIdx].coerceAtLeast(0)
             val localInCell = mp.getLineCharStart(line).coerceIn(0, row.cells[cIdx].text.plainText.length)
             val off = table.charOffsetForCell(rowIndex, cIdx, localInCell)
             if (off < minCellStart) minCellStart = off

@@ -1615,4 +1615,60 @@ class XRayIndexRepositoryAndSchedulerTest {
         assertNull("Cancelled enqueue must NOT fall back to targetBlocks=8 and write DB state", xrayDao.getBookState("book_cancel"))
         assertTrue("Cancelled enqueue must NOT schedule background work", scheduler.scheduleCalls.isEmpty())
     }
+
+    @Test
+    fun rollingWindow_fromBookDetailsWithZeroOffsetUsesSavedReadingProgress() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val bookAt25Pct = sampleBookEntity("book_prog_25").copy(readingProgress = 0.25f)
+        val docDao = InMemoryReaderDocumentDao(listOf(bookAt25Pct))
+        val xrayDao = InMemoryXRayDao()
+        val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+        val keyStore = InMemoryXRayApiKeyStore("AIzaSyProgressRollingKey12345678")
+        val prefs = InMemoryAppPreferences()
+        val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val scheduler = RecordingXRaySchedulerPort()
+        // 15 chapters (< DEFAULT_MIN_SECTIONS_BEFORE_MERGING=16) so XRayChunker keeps 15 distinct blocks
+        val parsed = sampleParsedBook("book_prog_25", chapterCount = 15)
+        val llm = FakeXRayLlmClient()
+        val repo = XRayIndexRepository(
+            documentDao = docDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = sessionHistoryDao,
+            credentialStore = keyStore,
+            preferences = prefs,
+            llmClient = llm,
+            networkMonitor = net,
+            scheduler = scheduler,
+            parseBookTextOnly = { parsed },
+            ioDispatcher = dispatcher,
+        )
+
+        // 1. Cold parse path: rollingFromCharOffset = 0 on a 15-block book at 25% progress -> curBlock ~3, targetBlocks = curBlock + 8 (11), NOT 8!
+        val enq = repo.enqueueBookIndex(
+            docId = "book_prog_25",
+            allowCellular = false,
+            rollingFromCharOffset = 0,
+        )
+        assertTrue(enq is XRayEnqueueResult.Queued)
+        val queuedState = (enq as XRayEnqueueResult.Queued).state
+        assertNotNull(queuedState.targetBlocks)
+        assertTrue(
+            "Expected targetBlocks > 8 based on 25% readingProgress, got ${queuedState.targetBlocks}",
+            queuedState.targetBlocks!! in 10..13,
+        )
+
+        // 2. Existing-blocks fast path: after advancing progress to 60%, rollingFromCharOffset = 0 extends past previous target (curBlock ~9, 9 + 8 >= 15 -> null)
+        repo.processPendingBooks()
+        docDao.updateLocalProgress("book_prog_25", 0.60f, 2000L)
+        val enq2 = repo.enqueueBookIndex(
+            docId = "book_prog_25",
+            allowCellular = false,
+            rollingFromCharOffset = 0,
+        )
+        assertTrue(enq2 is XRayEnqueueResult.Queued)
+        assertNull(
+            "At 60% of a 15-block book, curBlock + 8 >= 15 so targetBlocks must expand to null (full book)",
+            (enq2 as XRayEnqueueResult.Queued).state.targetBlocks,
+        )
+    }
 }

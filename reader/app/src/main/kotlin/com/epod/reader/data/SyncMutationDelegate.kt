@@ -884,7 +884,10 @@ internal class SyncMutationDelegate(
         }
     }
 
-    suspend fun downloadDocumentNow(docId: String): ReaderDocumentEntity? {
+    suspend fun downloadDocumentNow(
+        docId: String,
+        downloadInlineImages: Boolean = true,
+    ): ReaderDocumentEntity? {
         return withContext(ioDispatcher) {
             val doc = documentDao.getById(docId) ?: return@withContext null
             val tab = doc.resolvedTabSlot
@@ -896,7 +899,10 @@ internal class SyncMutationDelegate(
                 throw IOException("No network connection")
             }
             try {
-                downloadManager.downloadDocument(doc)
+                downloadManager.downloadDocument(
+                    doc = doc,
+                    downloadInlineImages = downloadInlineImages,
+                )
             } catch (err: BackendException.Deleted) {
                 purgeRemoteDeletedDocument(docId, tab, callerEpoch, accountId)
                 throw err
@@ -922,27 +928,45 @@ internal class SyncMutationDelegate(
         disconnectTabInternal(tab = tab, notifyAllTabsDisconnected = true)
     }
 
-    suspend fun signOutAccount(accountId: AccountId) {
+    suspend fun signOutAccount(accountId: AccountId): Set<TabSlot> {
+        val disconnectedTabs = LinkedHashSet<TabSlot>()
         val boundTabs = TabSlot.entries.filter { accountStore.bindingFor(it) == accountId }
         for (tab in boundTabs) {
-            disconnectTabInternal(tab = tab, notifyAllTabsDisconnected = false)
+            disconnectTabInternal(
+                tab = tab,
+                notifyAllTabsDisconnected = false,
+                expectedAccountId = accountId,
+            )
+            disconnectedTabs.add(tab)
         }
         val removedProvider = accountStore.accountFor(accountId)?.provider
         if (removedProvider != null) {
             runCatching { backendRegistry.providerFor(removedProvider).booksBackend()?.clearSessionCache(accountId) }
         }
-        accountStore.removeAccount(accountId)
+        val additionalBoundTabs = accountStore.removeAccount(accountId)
+        for (tab in additionalBoundTabs) {
+            if (tab !in disconnectedTabs) {
+                disconnectTabInternal(
+                    tab = tab,
+                    notifyAllTabsDisconnected = false,
+                    expectedAccountId = accountId,
+                )
+                disconnectedTabs.add(tab)
+            }
+        }
         if (!accountStore.hasAnyConfiguredTab()) {
             downloadManager.clearAnimatedMediaCache()
             onAllTabsDisconnected?.invoke()
         }
+        return disconnectedTabs
     }
 
     private suspend fun disconnectTabInternal(
         tab: TabSlot,
         notifyAllTabsDisconnected: Boolean,
+        expectedAccountId: AccountId? = null,
     ) {
-        val prevAccountId = accountStore.bindingFor(tab)
+        val prevAccountId = expectedAccountId ?: accountStore.bindingFor(tab)
         tabEpochs.getValue(tab).incrementAndGet()
         if (tab == TabSlot.FEED) {
             onFeedBackfillInvalidateAndJoin?.invoke()
@@ -954,7 +978,13 @@ internal class SyncMutationDelegate(
         withContext(ioDispatcher) {
             tabSyncMutexes.getValue(tab).withLock {
                 tabFlushMutexes.getValue(tab).withLock {
+                    var skippedDueToRebind = false
                     val idsToDelete = outboxDbMutex.withLock {
+                        val liveBinding = accountStore.bindingFor(tab)
+                        if (liveBinding != null && liveBinding != prevAccountId) {
+                            skippedDueToRebind = true
+                            return@withLock emptyList<String>()
+                        }
                         val ids = documentDao.getIdsByTab(tab.name)
                         documentDao.deleteByTab(tab.name)
                         outboxDao.deleteByTab(tab.name)
@@ -975,8 +1005,13 @@ internal class SyncMutationDelegate(
                                 }
                             }
                         }
-                        accountStore.unbindTab(tab)
+                        if (prevAccountId != null && liveBinding == prevAccountId) {
+                            accountStore.unbindTab(tab)
+                        }
                         ids
+                    }
+                    if (skippedDueToRebind) {
+                        return@withLock
                     }
 
                     if (tab == TabSlot.FEED) {

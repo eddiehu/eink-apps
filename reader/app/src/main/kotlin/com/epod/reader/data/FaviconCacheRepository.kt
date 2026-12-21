@@ -511,7 +511,7 @@ class FaviconCacheRepository(
         }
         return Tier1AccountCheck(
             allowed = true,
-            account = if (source.includeAccountAuthIfSameOrigin) account else null,
+            account = if (source.includeAccountAuthIfSameOrigin || source.isLocalOrPrivateOrigin) account else null,
         )
     }
 
@@ -736,7 +736,8 @@ class FaviconCacheRepository(
         resolvedAccount: AccountRecord?,
     ): FetchOutcome {
         val includeAuth = source is FaviconSource.RemoteUrl && source.includeAccountAuthIfSameOrigin
-        val accountForCall = if (includeAuth) resolvedAccount else null
+        val allowLocalOriginAccount = source is FaviconSource.RemoteUrl && source.isLocalOrPrivateOrigin
+        val accountForCall = if (includeAuth || allowLocalOriginAccount) resolvedAccount else null
         return try {
             val bytes = assetDownloader.fetchRawBytes(
                 url = targetUrl,

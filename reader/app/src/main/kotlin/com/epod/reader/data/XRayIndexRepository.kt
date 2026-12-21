@@ -16,6 +16,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -285,7 +286,21 @@ class XRayIndexRepository internal constructor(
         forceReindex: Boolean,
         currentContentHash: String?,
     ): Int? {
-        val safeOffset = rollingFromCharOffset.coerceAtLeast(0)
+        val explicitOffset = rollingFromCharOffset.coerceAtLeast(0)
+        var cachedDoc: ReaderDocumentEntity? = null
+        var docLoaded = false
+        suspend fun loadDoc(): ReaderDocumentEntity? {
+            if (!docLoaded) {
+                cachedDoc = documentDao.getById(docId)
+                docLoaded = true
+            }
+            return cachedDoc
+        }
+        val savedProgress = if (explicitOffset <= 0) {
+            loadDoc()?.readingProgress?.coerceIn(0f, 1f) ?: 0f
+        } else {
+            0f
+        }
         if (!forceReindex) {
             val existing = xrayDao.getBookState(docId)
             val hashMatches = existing != null &&
@@ -294,16 +309,24 @@ class XRayIndexRepository internal constructor(
             if (hashMatches) {
                 val existingBlocks = xrayDao.getBlocks(docId)
                 if (existingBlocks.isNotEmpty()) {
+                    val safeOffset = if (explicitOffset > 0) {
+                        explicitOffset
+                    } else if (savedProgress > 0f) {
+                        val totalEnd = existingBlocks.last().endCharOffset.coerceAtLeast(0)
+                        (totalEnd * savedProgress).roundToInt()
+                    } else {
+                        0
+                    }
                     val curBlockIdx = resolveCurrentBlockIndex(existingBlocks, safeOffset)
                     val rawTarget = curBlockIdx + ROLLING_WINDOW_AHEAD_BLOCKS
                     return if (rawTarget >= existingBlocks.size) null else rawTarget
                 }
             }
         }
-        if (safeOffset <= 0) {
+        if (explicitOffset <= 0 && savedProgress <= 0f) {
             return ROLLING_WINDOW_AHEAD_BLOCKS
         }
-        val doc = documentDao.getById(docId)
+        val doc = loadDoc()
         if (doc == null || !doc.isBook) {
             return ROLLING_WINDOW_AHEAD_BLOCKS
         }
@@ -316,6 +339,11 @@ class XRayIndexRepository internal constructor(
         } ?: return ROLLING_WINDOW_AHEAD_BLOCKS
         val chunked = XRayChunker.chunk(parsed)
         if (chunked.chunks.isEmpty()) return ROLLING_WINDOW_AHEAD_BLOCKS
+        val safeOffset = if (explicitOffset > 0) {
+            explicitOffset
+        } else {
+            (parsed.totalChars.coerceAtLeast(0) * savedProgress).roundToInt()
+        }
         val curBlockIdx = resolveCurrentChunkIndex(chunked.chunks, safeOffset)
         val rawTarget = curBlockIdx + ROLLING_WINDOW_AHEAD_BLOCKS
         return if (rawTarget >= chunked.chunks.size) null else rawTarget

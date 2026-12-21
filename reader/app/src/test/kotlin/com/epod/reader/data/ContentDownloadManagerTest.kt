@@ -10,6 +10,7 @@ import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.BackendDescriptor
+import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
@@ -19,6 +20,7 @@ import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.FakeAssetDownloader
 import com.epod.reader.testutil.FakeBackendProvider
 import com.epod.reader.testutil.FakeBackendRegistry
+import com.epod.reader.testutil.FakeBooksBackend
 import com.epod.reader.testutil.FakeFeedBackend
 import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.reader.testutil.InMemoryAccountStore
@@ -31,8 +33,10 @@ import com.epod.reader.testutil.TestSyncHarness
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -1773,6 +1777,272 @@ class ContentDownloadManagerTest {
             val parsedAfterRedownload = dm.loadParsedDocument(redownloaded!!)
             assertNotSame("downloadBookEpub must evict stale parsedBookCache entry", cachedBeforeRedownload, parsedAfterRedownload)
             assertEquals("Fresh Edition", parsedAfterRedownload.title)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sniffRemoteBookSeriesMetadata_rethrowsAuthAndRateLimitFromUrlRefreshAndRateLimitFromRangeNotS3401() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_series_sniff_errors").toFile()
+        try {
+            val docDao = InMemoryReaderDocumentDao()
+            val assetDownloader = FakeAssetDownloader()
+            val booksBackend = FakeBooksBackend()
+            val account = InMemoryAccountStore.readwiseLegacySnapshot().accounts.single()
+            val dm = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                assetDownloader = assetDownloader,
+                resolveBackend = { tab, _ ->
+                    if (tab == TabSlot.BOOKS) ResolvedTabBackend(account = account, booksBackend = booksBackend) else null
+                },
+                documentDao = docDao,
+                artworkRepository = MonochromeArtworkRepository(File(tempDir, "covers"), assetDownloader, ioDispatcher),
+                ioDispatcher = ioDispatcher,
+            )
+
+            val book = ReaderDocumentEntity(
+                id = "rw_book_sniff",
+                tabSlot = TabSlot.BOOKS.name,
+                providerId = ProviderType.READWISE.id,
+                accountId = account.id.value,
+                remoteId = "book_sniff",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                title = "Sniff Book",
+                seriesMetadataScanned = false,
+            )
+            docDao.upsert(book)
+
+            // 1. Unauthorized from booksBackend.refreshBookDownloadUrl must propagate (not be swallowed)
+            booksBackend.refreshUrlHandler = { throw BackendException.Unauthorized(401, "Token expired") }
+            val unauthErr = runCatching { dm.sniffRemoteBookSeriesMetadata(book) }.exceptionOrNull()
+            assertTrue("Expected Unauthorized to propagate, got $unauthErr", unauthErr is BackendException.Unauthorized)
+
+            // 2. RateLimited from booksBackend.refreshBookDownloadUrl must propagate
+            booksBackend.refreshUrlHandler = { throw BackendException.RateLimited(30_000L, "Slow down") }
+            val rateErr = runCatching { dm.sniffRemoteBookSeriesMetadata(book) }.exceptionOrNull()
+            assertTrue("Expected RateLimited to propagate, got $rateErr", rateErr is BackendException.RateLimited)
+
+            // 3. RateLimited from Range request on preloaded URL must propagate
+            booksBackend.refreshUrlHandler = null
+            val rateUrl = "https://s3.example.com/rate_limited.epub"
+            assetDownloader.fetchRangeHandler = { url, _, _, _, _ ->
+                when (url) {
+                    rateUrl -> throw BackendException.RateLimited(10_000L, "Rate limited")
+                    else -> throw BackendException.Unauthorized(401, "S3 401")
+                }
+            }
+            val rangeRateErr = runCatching {
+                dm.sniffRemoteBookSeriesMetadata(book, preloadedRawSourceUrl = rateUrl)
+            }.exceptionOrNull()
+            assertTrue("Expected Range 429 to propagate as RateLimited, got $rangeRateErr", rangeRateErr is BackendException.RateLimited)
+
+            // 4. Unauthorized (401) from unauthenticated S3 presigned Range request must NOT propagate as Unauthorized
+            val s3UnauthUrl = "https://s3.example.com/s3_401.epub"
+            val s3Result = runCatching {
+                dm.sniffRemoteBookSeriesMetadata(book, preloadedRawSourceUrl = s3UnauthUrl)
+            }
+            assertTrue("S3 401 on Range request must NOT throw Unauthorized: ${s3Result.exceptionOrNull()}", s3Result.isSuccess)
+            assertNull(s3Result.getOrNull())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun getOrFetchAnimatedMediaFile_rejectsOversizedAnimatedGifDimensionsBeforeCaching() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_anim_dim_cap").toFile()
+        try {
+            val docDao = InMemoryReaderDocumentDao()
+            val assetDownloader = FakeAssetDownloader()
+            val dm = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = docDao,
+                artworkRepository = MonochromeArtworkRepository(File(tempDir, "covers"), assetDownloader, ioDispatcher),
+                ioDispatcher = ioDispatcher,
+            )
+
+            // Build a minimal animated GIF89a with 2 graphic control extension frames and 3000x3000 dimensions (> 2048 dim & > 4M px)
+            val hugeGif = byteArrayOf(
+                'G'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), '8'.code.toByte(), '9'.code.toByte(), 'a'.code.toByte(),
+                (3000 and 0xFF).toByte(), ((3000 ushr 8) and 0xFF).toByte(),
+                (3000 and 0xFF).toByte(), ((3000 ushr 8) and 0xFF).toByte(),
+                0x00, 0x00, 0x00,
+                // Frame 1 GCE + Image Descriptor
+                0x21, 0xF9.toByte(), 0x04, 0x00, 0x05, 0x00, 0x00, 0x00,
+                0x2C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00,
+                // Frame 2 GCE + Image Descriptor
+                0x21, 0xF9.toByte(), 0x04, 0x00, 0x05, 0x00, 0x00, 0x00,
+                0x2C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00,
+                0x3B,
+            )
+            val url = "https://cdn.example.com/pixelbomb.gif"
+            assetDownloader.binaryAssets[url] = hugeGif
+
+            val fetched = dm.getOrFetchAnimatedMediaFile(src = url, localPath = null)
+            assertNull("Animated GIF exceeding 2048px / 4M px ceiling must be rejected", fetched)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun networkIoRunsOutsideMutexForStripe_andConcurrentSameBookDownloadCoalescesSafely() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_lock_free_network").toFile()
+        try {
+            val docDao = InMemoryReaderDocumentDao()
+            val baseDownloader = FakeAssetDownloader()
+            val account = InMemoryAccountStore.readwiseLegacySnapshot().accounts.single()
+
+            // Find two distinct doc IDs that collide on the exact same mutexFor(docId) 64-stripe
+            val idA = "stripe_doc_0"
+            val stripeA = (idA.hashCode() and 0x7FFFFFFF) % 64
+            val idB = (1..500).map { "stripe_doc_$it" }.first { (it.hashCode() and 0x7FFFFFFF) % 64 == stripeA }
+
+            val slowHtmlStarted = CompletableDeferred<Unit>()
+            val releaseSlowHtml = CompletableDeferred<Unit>()
+            val slowFeedBackend = object : FakeFeedBackend() {
+                override suspend fun fetchArticleHtml(
+                    account: AccountRecord,
+                    remoteId: String,
+                ): com.epod.reader.backends.model.NormalizedDocument {
+                    if (remoteId == idA) {
+                        slowHtmlStarted.complete(Unit)
+                        releaseSlowHtml.await()
+                    }
+                    return com.epod.reader.testutil.testNormalizedDocument(
+                        remoteId = remoteId,
+                        tabSlot = TabSlot.FEED,
+                        location = com.epod.reader.backends.model.NormalizedArticleLocation.FEED,
+                        title = "Title $remoteId",
+                        htmlContent = "<p>Body $remoteId <img src=\"https://cdn.example.com/img_$remoteId.png\"/></p>",
+                    )
+                }
+            }
+
+            // Prepare EPUB bytes and a gated downloader for same-book concurrency test
+            val epubBytesFile = File(tempDir, "sample_coalesce.epub")
+            ReaderTestFixtures.writeMinimalEpub(
+                dest = epubBytesFile,
+                title = "Coalesced Book",
+                chapters = listOf("Ch 1" to "<html><body><p>Hello world</p></body></html>"),
+            )
+            val epubUrl = "https://cdn.example.com/coalesce.epub"
+            baseDownloader.binaryAssets[epubUrl] = epubBytesFile.readBytes()
+
+            val epubTransferStarted = CompletableDeferred<Unit>()
+            val releaseEpubTransfer = CompletableDeferred<Unit>()
+            var epubDownloadCalls = 0
+            val gatedDownloader = object : com.epod.reader.backends.api.AssetDownloader by baseDownloader {
+                override suspend fun downloadToFile(
+                    url: String,
+                    destFile: File,
+                    resumePartFile: File,
+                    maxBytes: Long,
+                    account: AccountRecord?,
+                    includeAccountAuthIfSameOrigin: Boolean,
+                    acceptHeader: String?,
+                ): File {
+                    if (url == epubUrl) {
+                        epubDownloadCalls++
+                        epubTransferStarted.complete(Unit)
+                        releaseEpubTransfer.await()
+                    }
+                    return baseDownloader.downloadToFile(
+                        url = url,
+                        destFile = destFile,
+                        resumePartFile = resumePartFile,
+                        maxBytes = maxBytes,
+                        account = account,
+                        includeAccountAuthIfSameOrigin = includeAccountAuthIfSameOrigin,
+                        acceptHeader = acceptHeader,
+                    )
+                }
+            }
+
+            val dm = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                assetDownloader = gatedDownloader,
+                resolveBackend = { tab, _ ->
+                    when (tab) {
+                        TabSlot.FEED -> ResolvedTabBackend(account = account, feedBackend = slowFeedBackend)
+                        TabSlot.BOOKS -> ResolvedTabBackend(account = account, booksBackend = FakeBooksBackend())
+                        else -> null
+                    }
+                },
+                documentDao = docDao,
+                artworkRepository = MonochromeArtworkRepository(File(tempDir, "covers"), gatedDownloader, ioDispatcher),
+                ioDispatcher = ioDispatcher,
+            )
+
+            val docA = ReaderDocumentEntity(
+                id = idA,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.READWISE.id,
+                accountId = account.id.value,
+                remoteId = idA,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Doc A",
+            )
+            val docB = docA.copy(id = idB, remoteId = idB, title = "Doc B")
+            docDao.upsert(docA)
+            docDao.upsert(docB)
+
+            // 1. Slow download on docA must NOT block docB even though both hash to the same 64-stripe mutex!
+            // Also downloadInlineImages = false returns HTML immediately without waiting for inline images.
+            val jobA = async { dm.downloadArticle(docA, downloadInlineImages = false) }
+            testScheduler.runCurrent()
+            assertTrue("Expected docA remote fetch to start", slowHtmlStarted.isCompleted)
+
+            val resultB = dm.downloadArticle(docB, downloadInlineImages = false)
+            assertNotNull("docB on same mutex stripe must complete while docA is stalled on network", resultB)
+            assertTrue(resultB!!.isDownloaded)
+            assertEquals(0, baseDownloader.streamedBytesReadByUrl.size)
+
+            releaseSlowHtml.complete(Unit)
+            val resultA = jobA.await()
+            assertNotNull(resultA)
+            assertTrue(resultA!!.isDownloaded)
+
+            // 2. Concurrent downloadBookEpub for the SAME book coalesces safely via per-book transfer lock (only 1 transfer)
+            val bookDoc = ReaderDocumentEntity(
+                id = "book_coalesce",
+                tabSlot = TabSlot.BOOKS.name,
+                providerId = ProviderType.READWISE.id,
+                accountId = account.id.value,
+                remoteId = "book_coalesce",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                title = "Coalesced Book",
+            )
+            docDao.upsert(bookDoc)
+
+            val dl1 = async { dm.downloadBookEpub(bookDoc, preloadedRawSourceUrl = epubUrl) }
+            testScheduler.runCurrent()
+            assertTrue(epubTransferStarted.isCompleted)
+
+            val dl2 = async { dm.downloadBookEpub(bookDoc, preloadedRawSourceUrl = epubUrl) }
+            testScheduler.runCurrent()
+            assertEquals("Second concurrent download of same book must wait on per-book lock", 1, epubDownloadCalls)
+
+            releaseEpubTransfer.complete(Unit)
+            val r1 = dl1.await()
+            val r2 = dl2.await()
+            assertNotNull(r1)
+            assertNotNull(r2)
+            assertTrue(r1!!.isDownloaded)
+            assertTrue(r2!!.isDownloaded)
+            assertEquals("Second caller must observe downloaded book and skip redundant transfer", 1, epubDownloadCalls)
         } finally {
             tempDir.deleteRecursively()
         }
