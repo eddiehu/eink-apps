@@ -1607,6 +1607,7 @@ internal fun BoxScope.ReaderOverlaysHost(
             onDismiss = onDismissWordLookup,
             horizontalCutoutInset = symHorizontalCutoutDp,
             hostedInSheet = true,
+            nonEInkMode = nonEInkMode,
         )
     }
 

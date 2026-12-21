@@ -28,14 +28,13 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.ChevronGlyph
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkPagedContainer
-import com.epod.eink.ui.components.paginateItemsByHeight
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.reader.engine.XRayBookIndexStatus
 import com.epod.reader.engine.XRayRecapSnapshot
 import com.epod.reader.ui.XRayTab
 import com.epod.reader.ui.XRayUiState
-import kotlin.math.roundToInt
+import kotlin.math.ceil
 
 private val PARAGRAPH_BREAK_REGEX = Regex("\\r?\\n\\s*\\r?\\n")
 
@@ -159,12 +158,16 @@ internal fun XRayRecapTabContent(
             }
         } else {
             val bodyStyle = EInkTypography.body
-            val headingStyle = EInkTypography.rowTitle.copy(fontWeight = FontWeight.Bold)
+            val headingStyle = EInkTypography.rowTitle.copy(
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = "tnum",
+            )
             val captionStyle = EInkTypography.caption
+            val buttonStyle = EInkTypography.button
             EInkPagedContainer(
                 currentPage = xrayState.recapPage,
                 onPageChange = onRecapPageChange,
-                contentKey = Triple(items, horizontalPadding, density.fontScale),
+                contentKey = listOf(items, horizontalPadding, density.fontScale, bodyStyle),
                 showPagerBar = true,
                 onTotalPagesChanged = onRecapTotalPagesChange,
                 paginate = { availableWidth, availableHeight ->
@@ -175,52 +178,25 @@ internal fun XRayRecapTabContent(
                     val safeAvailableHeightPx = (heightPx - with(density) { 12.dp.roundToPx() }).coerceAtLeast(60)
                     val gapPx = with(density) { 10.dp.roundToPx() }
                     val headingGapPx = with(density) { 4.dp.roundToPx() }
-                    val buttonHeightPx = with(density) { 46.dp.roundToPx() }
+                    val buttonMinHeightPx = with(density) { 40.dp.roundToPx() }
+                    val buttonPadPx = with(density) { 16.dp.roundToPx() }
+                    val buttonHorizPadPx = with(density) { 20.dp.roundToPx() }
 
-                    val splitItems = splitRecapSectionItemsForPagination(
+                    paginateRecapItems(
                         items = items,
                         innerWidthPx = innerWidthPx,
                         safePageHeightPx = safeAvailableHeightPx,
                         gapPx = gapPx,
                         headingGapPx = headingGapPx,
+                        buttonMinHeightPx = buttonMinHeightPx,
+                        buttonPadPx = buttonPadPx,
                         bodyStyle = bodyStyle,
                         headingStyle = headingStyle,
+                        captionStyle = captionStyle,
+                        buttonStyle = buttonStyle,
                         textMeasurer = textMeasurer,
+                        buttonHorizPadPx = buttonHorizPadPx,
                     )
-
-                    paginateItemsByHeight(
-                        items = splitItems,
-                        availableHeightPx = safeAvailableHeightPx,
-                    ) { item ->
-                        when (item) {
-                            is RecapBlockItem.SectionText -> {
-                                val hH = item.heading?.takeIf { it.isNotBlank() }?.let { hdr ->
-                                    textMeasurer.measure(
-                                        text = AnnotatedString(hdr),
-                                        style = headingStyle,
-                                        constraints = Constraints(maxWidth = innerWidthPx),
-                                    ).size.height + headingGapPx
-                                } ?: 0
-                                val bH = textMeasurer.measure(
-                                    text = AnnotatedString(item.body),
-                                    style = bodyStyle,
-                                    constraints = Constraints(maxWidth = innerWidthPx),
-                                ).size.height
-                                hH + bH + gapPx
-                            }
-                            is RecapBlockItem.OnlineAction -> {
-                                val extraText = item.error ?: item.hint
-                                val hintH = extraText?.let { msg ->
-                                    textMeasurer.measure(
-                                        text = AnnotatedString(msg),
-                                        style = captionStyle,
-                                        constraints = Constraints(maxWidth = innerWidthPx),
-                                    ).size.height + headingGapPx
-                                } ?: 0
-                                buttonHeightPx + hintH + gapPx
-                            }
-                        }
-                    }
                 },
                 modifier = Modifier
                     .weight(1f)
@@ -244,96 +220,168 @@ internal fun XRayRecapTabContent(
     }
 }
 
-private fun splitRecapSectionItemsForPagination(
+internal fun paginateRecapItems(
     items: List<RecapBlockItem>,
     innerWidthPx: Int,
     safePageHeightPx: Int,
     gapPx: Int,
     headingGapPx: Int,
+    buttonMinHeightPx: Int,
+    buttonPadPx: Int,
     bodyStyle: TextStyle,
     headingStyle: TextStyle,
+    captionStyle: TextStyle,
+    buttonStyle: TextStyle,
     textMeasurer: TextMeasurer,
-): List<RecapBlockItem> {
-    val result = ArrayList<RecapBlockItem>(items.size)
-    for (item in items) {
-        if (item !is RecapBlockItem.SectionText) {
-            result.add(item)
-            continue
+    buttonHorizPadPx: Int = 0,
+): List<List<RecapBlockItem>> {
+    if (items.isEmpty()) return listOf(emptyList())
+    val safeWidth = innerWidthPx.coerceAtLeast(32)
+    val safeHeight = safePageHeightPx.coerceAtLeast(1)
+    val safeGap = gapPx.coerceAtLeast(0)
+    val safeHeadingGap = headingGapPx.coerceAtLeast(0)
+    val labelMaxWidth = (safeWidth - buttonHorizPadPx.coerceAtLeast(0)).coerceAtLeast(1)
+
+    val pages = ArrayList<List<RecapBlockItem>>()
+    var currentPage = ArrayList<RecapBlockItem>()
+    var usedHeightPx = 0
+
+    fun finishPage() {
+        if (currentPage.isNotEmpty()) {
+            pages.add(currentPage)
+            currentPage = ArrayList()
+            usedHeightPx = 0
         }
-        val paragraphs = item.body
-            .split(PARAGRAPH_BREAK_REGEX)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .ifEmpty { listOf(item.body.trim()) }
+    }
 
-        for (pIdx in paragraphs.indices) {
-            val para = paragraphs[pIdx]
-            val chunkHeading = if (pIdx == 0) item.heading else null
-            val headingHeight = chunkHeading?.takeIf { it.isNotBlank() }?.let { hdr ->
-                textMeasurer.measure(
-                    text = AnnotatedString(hdr),
-                    style = headingStyle,
-                    constraints = Constraints(maxWidth = innerWidthPx),
-                ).size.height + headingGapPx
-            } ?: 0
+    for (item in items) {
+        when (item) {
+            is RecapBlockItem.SectionText -> {
+                val paragraphs = item.body
+                    .split(PARAGRAPH_BREAK_REGEX)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .ifEmpty { listOf(item.body.trim()) }
 
-            val layout = textMeasurer.measure(
-                text = AnnotatedString(para),
-                style = bodyStyle,
-                constraints = Constraints(maxWidth = innerWidthPx),
-            )
-            if (headingHeight + layout.size.height + gapPx <= safePageHeightPx) {
-                result.add(
-                    RecapBlockItem.SectionText(
-                        heading = chunkHeading,
-                        body = para,
-                        isSecondary = item.isSecondary,
-                    ),
-                )
-                continue
-            }
+                for (pIdx in paragraphs.indices) {
+                    val para = paragraphs[pIdx]
+                    val chunkHeading = if (pIdx == 0) item.heading?.takeIf { it.isNotBlank() } else null
+                    val headingHeight = chunkHeading?.let { hdr ->
+                        ceil(
+                            textMeasurer.measure(
+                                text = AnnotatedString(hdr),
+                                style = headingStyle,
+                                constraints = Constraints(maxWidth = safeWidth),
+                            ).size.height.toFloat(),
+                        ).toInt() + safeHeadingGap
+                    } ?: 0
 
-            val lineCount = layout.lineCount.coerceAtLeast(1)
-            var firstLine = 0
-            while (firstLine < lineCount) {
-                val activeHeading = if (firstLine == 0) chunkHeading else null
-                val activeHeadingH = if (firstLine == 0) headingHeight else 0
-                val lineTop = layout.getLineTop(firstLine)
-                val firstLineH = (layout.getLineBottom(firstLine) - lineTop).coerceAtLeast(1f)
-                val chunkBudget = (safePageHeightPx - activeHeadingH - gapPx)
-                    .coerceAtLeast(firstLineH.roundToInt())
+                    val layout = textMeasurer.measure(
+                        text = AnnotatedString(para),
+                        style = bodyStyle,
+                        constraints = Constraints(maxWidth = safeWidth),
+                    )
+                    val lineCount = layout.lineCount.coerceAtLeast(1)
+                    var firstLine = 0
 
-                var lastLine = firstLine
-                while (lastLine + 1 < lineCount) {
-                    val nextH = layout.getLineBottom(lastLine + 1) - lineTop
-                    if (nextH <= chunkBudget) {
-                        lastLine++
-                    } else {
-                        break
+                    while (firstLine < lineCount) {
+                        val gap = if (currentPage.isEmpty()) 0 else safeGap
+                        val activeHeading = if (firstLine == 0) chunkHeading else null
+                        val activeHeadingH = if (firstLine == 0) headingHeight else 0
+                        val lineTop = layout.getLineTop(firstLine)
+                        val firstLineH = ceil(layout.getLineBottom(firstLine) - lineTop).toInt().coerceAtLeast(1)
+
+                        if (currentPage.isNotEmpty() && usedHeightPx + gap + activeHeadingH + firstLineH > safeHeight) {
+                            finishPage()
+                            continue
+                        }
+
+                        val sliceBudget = (safeHeight - (usedHeightPx + gap) - activeHeadingH)
+                            .coerceAtLeast(firstLineH)
+                        var lastLine = firstLine
+                        while (lastLine + 1 < lineCount) {
+                            val candH = ceil(layout.getLineBottom(lastLine + 1) - lineTop).toInt()
+                            if (candH <= sliceBudget) {
+                                lastLine++
+                            } else {
+                                break
+                            }
+                        }
+
+                        val startChar = layout.getLineStart(firstLine).coerceIn(0, para.length)
+                        val rawEndChar = if (lastLine == lineCount - 1) {
+                            para.length
+                        } else {
+                            layout.getLineEnd(lastLine).coerceIn(startChar, para.length)
+                        }
+                        var trimStart = startChar
+                        var trimEnd = rawEndChar
+                        while (trimStart < trimEnd && (para[trimStart] == '\n' || para[trimStart] == '\r')) {
+                            trimStart++
+                        }
+                        while (trimEnd > trimStart && (para[trimEnd - 1] == '\n' || para[trimEnd - 1] == '\r' || para[trimEnd - 1] == ' ')) {
+                            trimEnd--
+                        }
+                        val chunkText = para.substring(trimStart, trimEnd)
+                        if (chunkText.isNotEmpty() || activeHeading != null) {
+                            currentPage.add(
+                                RecapBlockItem.SectionText(
+                                    heading = activeHeading,
+                                    body = chunkText,
+                                    isSecondary = item.isSecondary,
+                                ),
+                            )
+                            val sliceH = ceil(layout.getLineBottom(lastLine) - lineTop).toInt().coerceAtLeast(1)
+                            usedHeightPx += gap + activeHeadingH + sliceH
+                        }
+
+                        firstLine = lastLine + 1
+                        if (firstLine < lineCount) {
+                            finishPage()
+                        }
                     }
                 }
+            }
 
-                val startChar = layout.getLineStart(firstLine).coerceIn(0, para.length)
-                val endChar = if (lastLine == lineCount - 1) {
-                    para.length
-                } else {
-                    layout.getLineEnd(lastLine).coerceIn(startChar, para.length)
+            is RecapBlockItem.OnlineAction -> {
+                val labelH = ceil(
+                    textMeasurer.measure(
+                        text = AnnotatedString(item.label),
+                        style = buttonStyle,
+                        maxLines = 1,
+                        constraints = Constraints(maxWidth = labelMaxWidth),
+                    ).size.height.toFloat(),
+                ).toInt()
+                val buttonH = maxOf(buttonMinHeightPx, labelH + buttonPadPx)
+                val extraMsg = item.error?.takeIf { it.isNotBlank() } ?: item.hint?.takeIf { it.isNotBlank() }
+                val extraH = extraMsg?.let { msg ->
+                    val msgStyle = if (!item.error.isNullOrBlank()) {
+                        captionStyle.copy(fontWeight = FontWeight.Bold)
+                    } else {
+                        captionStyle
+                    }
+                    ceil(
+                        textMeasurer.measure(
+                            text = AnnotatedString(msg),
+                            style = msgStyle,
+                            constraints = Constraints(maxWidth = safeWidth),
+                        ).size.height.toFloat(),
+                    ).toInt() + safeHeadingGap
+                } ?: 0
+                val actionH = buttonH + extraH
+
+                val gap = if (currentPage.isEmpty()) 0 else safeGap
+                if (currentPage.isNotEmpty() && usedHeightPx + gap + actionH > safeHeight) {
+                    finishPage()
                 }
-                val chunkText = para.substring(startChar, endChar).trim()
-                if (chunkText.isNotEmpty()) {
-                    result.add(
-                        RecapBlockItem.SectionText(
-                            heading = activeHeading,
-                            body = chunkText,
-                            isSecondary = item.isSecondary,
-                        ),
-                    )
-                }
-                firstLine = lastLine + 1
+                val finalGap = if (currentPage.isEmpty()) 0 else safeGap
+                currentPage.add(item)
+                usedHeightPx += finalGap + actionH
             }
         }
     }
-    return result
+    finishPage()
+    return pages.ifEmpty { listOf(emptyList()) }
 }
 
 internal fun buildRecapItems(

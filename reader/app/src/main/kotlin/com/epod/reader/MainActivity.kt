@@ -1082,6 +1082,7 @@ private fun ReaderAppShell(
                                     onDismiss = viewModel::dismissXRayEntityCard,
                                     horizontalCutoutInset = appliedHorizontalCutoutDp,
                                     hostedInSheet = true,
+                                    nonEInkMode = state.nonEInkMode,
                                 )
                             }
                         }

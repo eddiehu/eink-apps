@@ -656,6 +656,7 @@ fun XRayScreen(
                     card = card,
                     onDismiss = onDismissEntityCard,
                     horizontalCutoutInset = (contentHorizPadDp - 14.dp).coerceAtLeast(0.dp),
+                    nonEInkMode = nonEInkMode,
                 )
             }
         }
