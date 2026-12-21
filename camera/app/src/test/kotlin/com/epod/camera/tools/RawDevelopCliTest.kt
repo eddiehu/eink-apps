@@ -3,6 +3,7 @@ package com.epod.camera.tools
 import com.epod.camera.model.FilmStock
 import com.epod.camera.model.QueuedShotMeta
 import com.epod.camera.processing.ColorMath
+import com.epod.camera.testutil.solidI420
 import java.io.File
 import kotlin.math.abs
 import kotlinx.serialization.encodeToString
@@ -16,16 +17,6 @@ import org.junit.rules.TemporaryFolder
 class RawDevelopCliTest {
     @get:Rule
     val tmp = TemporaryFolder()
-
-    private fun solidI420(width: Int, height: Int, y: Int, u: Int = 128, v: Int = 128): ByteArray {
-        val ySize = width * height
-        val cSize = (width / 2) * (height / 2)
-        val data = ByteArray(ySize + cSize * 2)
-        data.fill(y.toByte(), 0, ySize)
-        data.fill(u.toByte(), ySize, ySize + cSize)
-        data.fill(v.toByte(), ySize + cSize, data.size)
-        return data
-    }
 
     private fun resolveAssetsDir(): File {
         val candidates = listOf(

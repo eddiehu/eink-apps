@@ -159,19 +159,6 @@ class ColorMathTest {
     }
 
     @Test
-    fun `bundled 33x33x33 cube assets parse cleanly`() {
-        val dir = resolveBundledLutDir()
-        assertTrue("Missing bundled LUT directory: ${dir.absolutePath}", dir.isDirectory)
-        val expected = listOf("gold200.cube", "classic_chrome.cube", "proccd.cube", "trix400.cube")
-        for (name in expected) {
-            val file = File(dir, name)
-            assertTrue("Missing bundled LUT $name", file.isFile)
-            val lut = file.inputStream().use { CubeLut.parse(it) }
-            assertEquals(33, lut.size)
-        }
-    }
-
-    @Test
     fun `bundled cube LUTs have deep black floors highlight headroom and stock separation`() {
         val dir = resolveBundledLutDir()
         val luts = listOf("gold200.cube", "classic_chrome.cube", "proccd.cube", "trix400.cube")
@@ -179,6 +166,7 @@ class ColorMathTest {
 
         val out = FloatArray(3)
         for ((name, lut) in luts) {
+            assertEquals("$name expected 33x33x33 LUT", 33, lut.size)
             lut.sampleTetrahedral(0f, 0f, 0f, out)
             val blackLuma = 0.2126f * out[0] + 0.7152f * out[1] + 0.0722f * out[2]
             assertTrue("$name black floor luma too high: $blackLuma", blackLuma < 0.05f)

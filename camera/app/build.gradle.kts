@@ -1,3 +1,4 @@
+import java.io.File
 import java.time.Duration
 import java.util.Properties
 
@@ -203,6 +204,41 @@ tasks.withType<Test>().configureEach {
     timeout.set(Duration.ofMinutes(if (isRoborazziRun) 5 else 2))
 }
 
+val toolsSrcDir = layout.projectDirectory.dir("src/tools/kotlin")
+val toolsClassesDir = layout.buildDirectory.dir("classes/kotlin/tools")
+val compileToolsKotlin = tasks.register<JavaExec>("compileToolsKotlin") {
+    group = "build"
+    description = "Compiles non-APK JVM CLI tools from src/tools/kotlin."
+    classpath(configurations.named("kotlinCompilerClasspath"))
+    mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
+    val sourceFiles = fileTree(toolsSrcDir) { include("**/*.kt") }
+    inputs.files(sourceFiles)
+    outputs.dir(toolsClassesDir)
+    doFirst {
+        val outDir = toolsClassesDir.get().asFile
+        outDir.deleteRecursively()
+        outDir.mkdirs()
+        val compileDebugKotlin = tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileDebugKotlin").get()
+        val compileDebugJava = tasks.named<JavaCompile>("compileDebugJavaWithJavac").get()
+        val cpFiles = (
+            listOf(
+                compileDebugKotlin.destinationDirectory.get().asFile,
+                compileDebugJava.destinationDirectory.get().asFile,
+            ) + compileDebugKotlin.libraries.files
+        ).distinct().filter { it.exists() }
+        val argsList = mutableListOf(
+            "-d", outDir.absolutePath,
+            "-jvm-target", "17",
+            "-module-name", "camera-tools",
+            "-no-stdlib",
+            "-no-reflect",
+            "-classpath", cpFiles.joinToString(File.pathSeparator) { it.absolutePath },
+        )
+        argsList += sourceFiles.files.sortedBy { it.absolutePath }.map { it.absolutePath }
+        args(argsList)
+    }
+}
+
 tasks.register<JavaExec>("redevelopRaw") {
     group = "verification"
     description = "Develops archived .i420 + .json captures using the pure-JVM CPU film engine."
@@ -238,9 +274,36 @@ tasks.register<JavaExec>("redevelopRaw") {
 }
 
 afterEvaluate {
-    val unitTestTask = tasks.named<Test>("testDebugUnitTest")
+    val compileDebugKotlin = tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileDebugKotlin")
+    val compileDebugJava = tasks.named<JavaCompile>("compileDebugJavaWithJavac")
+
+    compileToolsKotlin.configure {
+        dependsOn(compileDebugKotlin, compileDebugJava)
+        inputs.files(
+            compileDebugKotlin.map { it.destinationDirectory },
+            compileDebugJava.map { it.destinationDirectory },
+            compileDebugKotlin.map { it.libraries },
+        )
+    }
+
+    tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileDebugUnitTestKotlin").configure {
+        dependsOn(compileToolsKotlin)
+        libraries.from(toolsClassesDir)
+        friendPaths.from(toolsClassesDir)
+    }
+
+    tasks.named<Test>("testDebugUnitTest").configure {
+        dependsOn(compileToolsKotlin)
+        classpath += files(toolsClassesDir)
+    }
+
     tasks.named<JavaExec>("redevelopRaw") {
-        dependsOn("compileDebugUnitTestKotlin")
-        classpath(unitTestTask.map { it.classpath })
+        dependsOn(compileToolsKotlin, compileDebugKotlin, compileDebugJava)
+        classpath(
+            files(toolsClassesDir),
+            compileDebugKotlin.map { it.destinationDirectory },
+            compileDebugJava.map { it.destinationDirectory },
+            compileDebugKotlin.map { it.libraries },
+        )
     }
 }
