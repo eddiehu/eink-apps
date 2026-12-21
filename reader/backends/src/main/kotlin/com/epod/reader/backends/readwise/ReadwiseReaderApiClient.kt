@@ -1,6 +1,5 @@
 package com.epod.reader.backends.readwise
 
-import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.common.BoundedResponseReader
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
@@ -9,11 +8,13 @@ import com.epod.reader.backends.common.RateLimitKey
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.executeMapped
 import com.epod.reader.backends.common.mapStandardHttpError
+import com.epod.reader.backends.common.readResponseBodyOrThrow
 import com.epod.reader.backends.common.sanitizeToken
+import com.epod.reader.backends.common.throwHttpError
+import com.epod.reader.backends.common.withSameOriginTag
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BulkMutationOutcome
-import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.SaveUrlMetadata
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -197,11 +198,7 @@ internal class ReadwiseReaderApiClient(
 
         executeJsonPatch(account, url, jsonBody, token) { response ->
             if (!response.isSuccessful) {
-                val body = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapStandardHttpError(
-                    statusCode = response.code,
-                    message = "Reader update failed (HTTP ${response.code}): ${body.take(200)}",
-                )
+                throwHttpError(response, "Reader update", MAX_ERROR_BODY_BYTES)
             }
         }
     }
@@ -247,14 +244,12 @@ internal class ReadwiseReaderApiClient(
         val saveUrl = "$normalizedBaseUrl/api/v3/save/".toHttpUrl()
 
         val (statusCode, saved) = executeJsonPost(account, saveUrl, jsonBody, token) { response ->
-            if (!response.isSuccessful) {
-                val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapStandardHttpError(
-                    statusCode = response.code,
-                    message = "Reader save failed (HTTP ${response.code}): ${errBody.take(200)}",
-                )
-            }
-            val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "Reader save response")
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "Reader save",
+                maxBytes = maxJsonResponseBytes,
+                maxErrorBytes = MAX_ERROR_BODY_BYTES,
+            )
             val decoded = SharedJson.json.decodeFromString(ReaderSaveUrlResponse.serializer(), body)
             response.code to decoded
         }
@@ -320,13 +315,7 @@ internal class ReadwiseReaderApiClient(
                             response.code == 404 ||
                             response.code == 405 ||
                             response.code == 422 -> true
-                        else -> {
-                            val body = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                            throw mapStandardHttpError(
-                                statusCode = response.code,
-                                message = "Reader bulk_update failed (HTTP ${response.code}): ${body.take(200)}",
-                            )
-                        }
+                        else -> throwHttpError(response, "Reader bulk_update", MAX_ERROR_BODY_BYTES)
                     }
                 }
                 if (fallbackToSingleUpdates) {
@@ -484,14 +473,12 @@ internal class ReadwiseReaderApiClient(
             },
         ) { response ->
             if (returnNullOn404 && response.code == 404) return@executeApiRequest null
-            if (!response.isSuccessful) {
-                val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapStandardHttpError(
-                    statusCode = response.code,
-                    message = "$opName failed (HTTP ${response.code}): ${errBody.take(200)}",
-                )
-            }
-            val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "$opName response")
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = opName,
+                maxBytes = maxJsonResponseBytes,
+                maxErrorBytes = MAX_ERROR_BODY_BYTES,
+            )
             SharedJson.json.decodeFromString(ReaderListResponse.serializer(), body)
         }
     }
@@ -542,10 +529,7 @@ internal class ReadwiseReaderApiClient(
         key = key,
         buildRequest = {
             buildRequest().newBuilder()
-                .tag(
-                    SameOriginOnlyTag::class.java,
-                    SameOriginOnlyTag(baseHttpUrl.scheme, baseHttpUrl.host, baseHttpUrl.port),
-                )
+                .withSameOriginTag(baseHttpUrl)
                 .build()
         },
         callFactory = callFactory,
@@ -555,11 +539,7 @@ internal class ReadwiseReaderApiClient(
     )
 
     private fun rateLimitKeyFor(account: AccountRecord): RateLimitKey =
-        RateLimitKey.of(
-            provider = ProviderType.READWISE,
-            serverHost = account.serverHost ?: baseHttpUrl.host,
-            accountId = account.id,
-        )
+        RateLimitKey.forAccount(account, account.serverHost ?: baseHttpUrl.host)
 
     companion object {
         const val DEFAULT_BASE_URL = "https://readwise.io"

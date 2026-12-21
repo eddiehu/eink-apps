@@ -3,18 +3,13 @@ package com.epod.reader.engine
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Rect
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
-import android.text.style.CharacterStyle
-import android.text.style.LeadingMarginSpan
 import android.text.style.MetricAffectingSpan
-import android.text.style.RelativeSizeSpan
-import android.text.style.ReplacementSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.SubscriptSpan
 import android.text.style.SuperscriptSpan
@@ -25,330 +20,6 @@ import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontWeight
 import java.util.Locale
 import kotlin.math.roundToInt
-
-internal class ScaledTextSizeSpan(val scale: Float) : RelativeSizeSpan(scale)
-
-internal class ReaderLeadingMarginSpan(
-    val firstLinePx: Int,
-    val restLinesPx: Int,
-) : LeadingMarginSpan.Standard(firstLinePx, restLinesPx)
-
-internal class LinkAccentSpan : CharacterStyle() {
-    @Volatile
-    var colorArgb: Int = 0
-
-    override fun updateDrawState(tp: TextPaint) {
-        val c = colorArgb
-        if (c != 0) {
-            tp.color = c
-        }
-    }
-}
-
-internal class FootnotePillSpan(val label: String) : ReplacementSpan() {
-    internal enum class SymbolGlyph {
-        ASTERISK,
-        DOUBLE_ASTERISK,
-        TRIPLE_ASTERISK,
-        DAGGER,
-        DOUBLE_DAGGER,
-        HASH,
-    }
-
-    @Volatile var isTonal: Boolean = false
-    @Volatile var textColorArgb: Int = 0
-    @Volatile var fillColorArgb: Int = 0
-    @Volatile var borderColorArgb: Int = 0
-    @Volatile var pillStrokeWidthPx: Float = 0f
-
-    internal val symbolGlyph: SymbolGlyph? = resolveSymbolGlyph(label)
-
-    private val pillPaint = TextPaint().apply {
-        isAntiAlias = true
-        textAlign = Paint.Align.LEFT
-    }
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-    }
-    private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val textBounds = Rect()
-    private var hasCachedMetrics = false
-    private var cachedSourceTypeface: Typeface? = null
-    private var cachedSourceTextSize: Float = Float.NaN
-    private var cachedBoldTypeface: Typeface? = null
-    private var cachedPillHeight: Float = 0f
-    private var cachedPillWidth: Float = 0f
-    private var cachedLeadingGap: Float = 0f
-    private var cachedTrailingGap: Float = 0f
-    private var cachedHasInkBounds: Boolean = false
-    private var cachedTextOffsetX: Float = 0f
-    private var cachedTextOffsetY: Float = 0f
-    internal var metricsComputationCount: Int = 0
-        private set
-
-    private fun ensurePillMetrics(sourcePaint: Paint) {
-        val srcTf = sourcePaint.typeface
-        val srcSize = sourcePaint.textSize
-        if (hasCachedMetrics && cachedSourceTypeface === srcTf && cachedSourceTextSize == srcSize) {
-            return
-        }
-        metricsComputationCount++
-        val baseSize = srcSize.coerceAtLeast(10f)
-        val pillHeight = (baseSize * PILL_HEIGHT_SCALE).coerceAtLeast(12f)
-        val innerHPad = (baseSize * PILL_INNER_HPAD_SCALE).coerceAtLeast(4f)
-        val leadingGap = (baseSize * PILL_LEADING_GAP_SCALE).coerceAtLeast(2f)
-        val trailingGap = (baseSize * PILL_TRAILING_GAP_SCALE).coerceAtLeast(1f)
-
-        val pillWidth = when (symbolGlyph) {
-            SymbolGlyph.ASTERISK,
-            SymbolGlyph.DAGGER,
-            SymbolGlyph.DOUBLE_DAGGER,
-            SymbolGlyph.HASH,
-            -> pillHeight
-            SymbolGlyph.DOUBLE_ASTERISK,
-            SymbolGlyph.TRIPLE_ASTERISK,
-            -> {
-                val count = if (symbolGlyph == SymbolGlyph.DOUBLE_ASTERISK) 2 else 3
-                val r = pillHeight * MULTI_ASTERISK_RADIUS_RATIO
-                val strokeW = (pillHeight * MULTI_ASTERISK_STROKE_RATIO).coerceAtLeast(1.2f)
-                val step = pillHeight * MULTI_ASTERISK_STEP_RATIO
-                val contentWidth = (count - 1) * step + 2f * (r + strokeW * 0.5f)
-                maxOf(contentWidth + 2f * innerHPad, pillHeight)
-            }
-            null -> {
-                val boldTf = if (hasCachedMetrics && cachedSourceTypeface === srcTf && cachedBoldTypeface != null) {
-                    cachedBoldTypeface
-                } else if (srcTf != null) {
-                    Typeface.create(srcTf, Typeface.BOLD)
-                } else {
-                    Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                }
-                pillPaint.set(sourcePaint)
-                pillPaint.isAntiAlias = true
-                pillPaint.textSize = (baseSize * PILL_TEXT_SCALE).coerceAtLeast(9f)
-                pillPaint.typeface = boldTf
-                pillPaint.textAlign = Paint.Align.LEFT
-                cachedBoldTypeface = boldTf
-
-                textBounds.setEmpty()
-                pillPaint.getTextBounds(label, 0, label.length, textBounds)
-                val hasInkBounds = textBounds.width() > 0 && textBounds.height() > 0
-                cachedHasInkBounds = hasInkBounds
-                if (hasInkBounds) {
-                    cachedTextOffsetX = -(textBounds.left + textBounds.right) * 0.5f
-                    cachedTextOffsetY = -(textBounds.top + textBounds.bottom) * 0.5f
-                } else {
-                    val fm: Paint.FontMetrics? = pillPaint.fontMetrics
-                    cachedTextOffsetX = 0f
-                    cachedTextOffsetY = if (fm != null) -(fm.ascent + fm.descent) * 0.5f else 0f
-                }
-
-                val measuredWidth = pillPaint.measureText(label)
-                val labelWidth = if (hasInkBounds) {
-                    maxOf(measuredWidth, textBounds.width().toFloat())
-                } else {
-                    measuredWidth
-                }
-                maxOf(labelWidth + 2f * innerHPad, pillHeight)
-            }
-        }
-
-        cachedSourceTypeface = srcTf
-        cachedSourceTextSize = srcSize
-        cachedPillHeight = pillHeight
-        cachedPillWidth = pillWidth
-        cachedLeadingGap = leadingGap
-        cachedTrailingGap = trailingGap
-        hasCachedMetrics = true
-    }
-
-    override fun getSize(
-        paint: Paint,
-        text: CharSequence?,
-        start: Int,
-        end: Int,
-        fm: Paint.FontMetricsInt?,
-    ): Int {
-        // Leave fm untouched so lines keep uniform vertical rhythm around inline pills.
-        ensurePillMetrics(paint)
-        return (cachedLeadingGap + cachedPillWidth + cachedTrailingGap).roundToInt().coerceAtLeast(1)
-    }
-
-    override fun draw(
-        canvas: Canvas,
-        text: CharSequence?,
-        start: Int,
-        end: Int,
-        x: Float,
-        top: Int,
-        y: Int,
-        bottom: Int,
-        paint: Paint,
-    ) {
-        ensurePillMetrics(paint)
-        val baseFm: Paint.FontMetrics? = paint.fontMetrics
-        val lineCenterY = if (baseFm != null) {
-            y + (baseFm.ascent + baseFm.descent) * 0.5f
-        } else {
-            (top + bottom) * 0.5f
-        }
-        val pillTop = lineCenterY - cachedPillHeight * 0.5f
-        val pillBottom = pillTop + cachedPillHeight
-        val pillLeft = x + cachedLeadingGap
-        val pillRight = pillLeft + cachedPillWidth
-        val radius = cachedPillHeight * 0.5f
-
-        val resolvedTextArgb = textColorArgb.takeIf { it != 0 } ?: paint.color
-        val resolvedBorderArgb = borderColorArgb.takeIf { it != 0 } ?: resolvedTextArgb
-        val strokePx = pillStrokeWidthPx.takeIf { it > 0f } ?: if (isTonal) 1f else 1.5f
-
-        if (fillColorArgb != 0) {
-            fillPaint.color = fillColorArgb
-            canvas.drawRoundRect(pillLeft, pillTop, pillRight, pillBottom, radius, radius, fillPaint)
-        }
-
-        borderPaint.color = resolvedBorderArgb
-        borderPaint.strokeWidth = strokePx
-        val halfStroke = strokePx * 0.5f
-        val borderRadius = (radius - halfStroke).coerceAtLeast(0f)
-        canvas.drawRoundRect(
-            pillLeft + halfStroke,
-            pillTop + halfStroke,
-            pillRight - halfStroke,
-            pillBottom - halfStroke,
-            borderRadius,
-            borderRadius,
-            borderPaint,
-        )
-
-        val centerX = (pillLeft + pillRight) * 0.5f
-        val centerY = (pillTop + pillBottom) * 0.5f
-        val glyph = symbolGlyph
-        if (glyph != null) {
-            glyphPaint.color = resolvedTextArgb
-            drawSymbolGlyph(canvas, glyph, centerX, centerY, cachedPillHeight)
-        } else {
-            pillPaint.color = resolvedTextArgb
-            if (cachedHasInkBounds) {
-                pillPaint.textAlign = Paint.Align.LEFT
-                canvas.drawText(label, centerX + cachedTextOffsetX, centerY + cachedTextOffsetY, pillPaint)
-            } else {
-                pillPaint.textAlign = Paint.Align.CENTER
-                canvas.drawText(label, centerX, centerY + cachedTextOffsetY, pillPaint)
-            }
-        }
-    }
-
-    private fun drawSymbolGlyph(
-        canvas: Canvas,
-        glyph: SymbolGlyph,
-        centerX: Float,
-        centerY: Float,
-        pillHeight: Float,
-    ) {
-        when (glyph) {
-            SymbolGlyph.ASTERISK -> {
-                glyphPaint.strokeWidth = (pillHeight * SINGLE_ASTERISK_STROKE_RATIO).coerceAtLeast(1.35f)
-                drawSixPointAsterisk(canvas, centerX, centerY, pillHeight * SINGLE_ASTERISK_RADIUS_RATIO)
-            }
-            SymbolGlyph.DOUBLE_ASTERISK,
-            SymbolGlyph.TRIPLE_ASTERISK,
-            -> {
-                val count = if (glyph == SymbolGlyph.DOUBLE_ASTERISK) 2 else 3
-                val r = pillHeight * MULTI_ASTERISK_RADIUS_RATIO
-                val step = pillHeight * MULTI_ASTERISK_STEP_RATIO
-                glyphPaint.strokeWidth = (pillHeight * MULTI_ASTERISK_STROKE_RATIO).coerceAtLeast(1.2f)
-                val halfSpan = (count - 1) * 0.5f
-                for (idx in 0 until count) {
-                    drawSixPointAsterisk(canvas, centerX + (idx - halfSpan) * step, centerY, r)
-                }
-            }
-            SymbolGlyph.DAGGER -> {
-                val halfH = pillHeight * 0.255f
-                val armHalfW = pillHeight * 0.165f
-                val crossY = centerY - halfH * 0.28f
-                glyphPaint.strokeWidth = (pillHeight * 0.095f).coerceAtLeast(1.3f)
-                canvas.drawLine(centerX, centerY - halfH, centerX, centerY + halfH, glyphPaint)
-                canvas.drawLine(centerX - armHalfW, crossY, centerX + armHalfW, crossY, glyphPaint)
-            }
-            SymbolGlyph.DOUBLE_DAGGER -> {
-                val halfH = pillHeight * 0.26f
-                val armHalfW = pillHeight * 0.16f
-                val crossOffset = halfH * 0.36f
-                glyphPaint.strokeWidth = (pillHeight * 0.090f).coerceAtLeast(1.25f)
-                canvas.drawLine(centerX, centerY - halfH, centerX, centerY + halfH, glyphPaint)
-                canvas.drawLine(
-                    centerX - armHalfW,
-                    centerY - crossOffset,
-                    centerX + armHalfW,
-                    centerY - crossOffset,
-                    glyphPaint,
-                )
-                canvas.drawLine(
-                    centerX - armHalfW,
-                    centerY + crossOffset,
-                    centerX + armHalfW,
-                    centerY + crossOffset,
-                    glyphPaint,
-                )
-            }
-            SymbolGlyph.HASH -> {
-                val half = pillHeight * 0.22f
-                val barOffset = pillHeight * 0.092f
-                val slant = pillHeight * 0.032f
-                glyphPaint.strokeWidth = (pillHeight * 0.088f).coerceAtLeast(1.2f)
-                canvas.drawLine(centerX - barOffset + slant, centerY - half, centerX - barOffset - slant, centerY + half, glyphPaint)
-                canvas.drawLine(centerX + barOffset + slant, centerY - half, centerX + barOffset - slant, centerY + half, glyphPaint)
-                canvas.drawLine(centerX - half, centerY - barOffset, centerX + half, centerY - barOffset, glyphPaint)
-                canvas.drawLine(centerX - half, centerY + barOffset, centerX + half, centerY + barOffset, glyphPaint)
-            }
-        }
-    }
-
-    private fun drawSixPointAsterisk(
-        canvas: Canvas,
-        cx: Float,
-        cy: Float,
-        radius: Float,
-    ) {
-        val dx = radius * COS_30
-        val dy = radius * 0.5f
-        canvas.drawLine(cx, cy - radius, cx, cy + radius, glyphPaint)
-        canvas.drawLine(cx - dx, cy - dy, cx + dx, cy + dy, glyphPaint)
-        canvas.drawLine(cx - dx, cy + dy, cx + dx, cy - dy, glyphPaint)
-    }
-
-    companion object {
-        private const val PILL_TEXT_SCALE = 0.68f
-        private const val PILL_HEIGHT_SCALE = 0.92f
-        private const val PILL_INNER_HPAD_SCALE = 0.24f
-        private const val PILL_LEADING_GAP_SCALE = 0.14f
-        private const val PILL_TRAILING_GAP_SCALE = 0.08f
-        private const val SINGLE_ASTERISK_RADIUS_RATIO = 0.225f
-        private const val SINGLE_ASTERISK_STROKE_RATIO = 0.092f
-        private const val MULTI_ASTERISK_RADIUS_RATIO = 0.19f
-        private const val MULTI_ASTERISK_STROKE_RATIO = 0.084f
-        private const val MULTI_ASTERISK_STEP_RATIO = 0.45f
-        private const val COS_30 = 0.8660254f
-
-        internal fun resolveSymbolGlyph(label: String): SymbolGlyph? = when (label.trim()) {
-            "*" -> SymbolGlyph.ASTERISK
-            "**" -> SymbolGlyph.DOUBLE_ASTERISK
-            "***" -> SymbolGlyph.TRIPLE_ASTERISK
-            "†" -> SymbolGlyph.DAGGER
-            "‡" -> SymbolGlyph.DOUBLE_DAGGER
-            "#" -> SymbolGlyph.HASH
-            else -> null
-        }
-    }
-}
 
 class AndroidStaticLayoutMeasurer internal constructor(
     context: Context? = null,
@@ -973,19 +644,6 @@ class AndroidStaticLayoutMeasurer internal constructor(
         return ssb
     }
 
-    private class ResolvedTypefaceSpan(
-        private val typeface: Typeface?,
-        private val overrideFamily: Boolean = false,
-    ) : MetricAffectingSpan() {
-        override fun updateDrawState(tp: TextPaint) = applyTypeface(tp)
-        override fun updateMeasureState(tp: TextPaint) = applyTypeface(tp)
-        private fun applyTypeface(tp: TextPaint) {
-            if (typeface != null && (overrideFamily || tp.typeface == null)) {
-                tp.typeface = typeface
-            }
-        }
-    }
-
     internal class InlineWeightStyleSpan(
         private val styleFlag: Int,
         private val baseStyle: Int,
@@ -1077,22 +735,22 @@ class AndroidStaticLayoutMeasurer internal constructor(
         fun getPrimaryHorizontal(offset: Int): Float
     }
 
-    private class StaticLayoutLinkHitLayout(
-        private val layout: StaticLayout,
-    ) : LinkHitLayout {
-        override val textLength: Int get() = layout.text.length
-        override fun getLineForVertical(vertical: Int): Int = layout.getLineForVertical(vertical)
-        override fun getLineTop(line: Int): Int = layout.getLineTop(line)
-        override fun getLineBottom(line: Int): Int = layout.getLineBottom(line)
-        override fun getLineLeft(line: Int): Float = layout.getLineLeft(line)
-        override fun getLineRight(line: Int): Float = layout.getLineRight(line)
-        override fun getLineStart(line: Int): Int = layout.getLineStart(line)
-        override fun getLineEnd(line: Int): Int = layout.getLineEnd(line)
-        override fun charAt(index: Int): Char = layout.text[index]
-        override fun getLineForOffset(offset: Int): Int = layout.getLineForOffset(offset)
-        override fun getParagraphDirection(line: Int): Int = layout.getParagraphDirection(line)
-        override fun getPrimaryHorizontal(offset: Int): Float = layout.getPrimaryHorizontal(offset)
-    }
+    internal data class LinkHitMatch(
+        val url: String,
+        val distanceSq: Float,
+        val isBlockLink: Boolean = false,
+    )
+
+    internal data class FootnoteHitMatch(
+        val footnoteId: String,
+        val distanceSq: Float,
+    )
+
+    internal data class BacklinkHitMatch(
+        val targetBlockIndex: Int,
+        val targetCharOffset: Int,
+        val distanceSq: Float,
+    )
 
     companion object {
         internal const val MAX_TYPEFACE_CACHE_ENTRIES = 48
@@ -1319,28 +977,6 @@ class AndroidStaticLayoutMeasurer internal constructor(
             canvas.restore()
         }
 
-        internal data class LinkHitMatch(
-            val url: String,
-            val distanceSq: Float,
-            val isBlockLink: Boolean = false,
-        )
-
-        internal data class FootnoteHitMatch(
-            val footnoteId: String,
-            val distanceSq: Float,
-        )
-
-        internal data class BacklinkHitMatch(
-            val targetBlockIndex: Int,
-            val targetCharOffset: Int,
-            val distanceSq: Float,
-        )
-
-        private data class SpanHitMatch<T>(
-            val item: T,
-            val distanceSq: Float,
-        )
-
         fun findLinkUrlAt(
             slice: PageSlice.TextSlice,
             tapX: Float,
@@ -1361,7 +997,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
             tapY: Float,
             horizontalSlopPx: Float = 1f,
             verticalSlopPx: Float = 0f,
-        ): FootnoteHitMatch? = findFootnoteMatchAt(
+        ): FootnoteHitMatch? = StaticLayoutSpanHitTester.findFootnoteMatchAt(
             measuredParagraph = slice.measuredParagraph,
             firstLine = slice.firstLine,
             lastLine = slice.lastLine,
@@ -1389,25 +1025,20 @@ class AndroidStaticLayoutMeasurer internal constructor(
             tapY: Float,
             horizontalSlopPx: Float = 1f,
             verticalSlopPx: Float = 0f,
-        ): FootnoteHitMatch? {
-            if (footnotes.isEmpty()) return null
-            val match = findClosestSpanMatchAt(
-                measuredParagraph = measuredParagraph,
-                firstLine = firstLine,
-                lastLine = lastLine,
-                xPx = xPx,
-                yPx = yPx,
-                widthPx = widthPx,
-                heightPx = heightPx,
-                items = footnotes,
-                itemRange = { it.start to it.end },
-                tapX = tapX,
-                tapY = tapY,
-                horizontalSlopPx = horizontalSlopPx,
-                verticalSlopPx = verticalSlopPx,
-            ) ?: return null
-            return FootnoteHitMatch(footnoteId = match.item.footnoteId, distanceSq = match.distanceSq)
-        }
+        ): FootnoteHitMatch? = StaticLayoutSpanHitTester.findFootnoteMatchAt(
+            measuredParagraph = measuredParagraph,
+            firstLine = firstLine,
+            lastLine = lastLine,
+            xPx = xPx,
+            yPx = yPx,
+            widthPx = widthPx,
+            heightPx = heightPx,
+            footnotes = footnotes,
+            tapX = tapX,
+            tapY = tapY,
+            horizontalSlopPx = horizontalSlopPx,
+            verticalSlopPx = verticalSlopPx,
+        )
 
         internal fun findBacklinkMatchAt(
             slice: PageSlice.TextSlice,
@@ -1415,7 +1046,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
             tapY: Float,
             horizontalSlopPx: Float = 1f,
             verticalSlopPx: Float = 0f,
-        ): BacklinkHitMatch? = findBacklinkMatchAt(
+        ): BacklinkHitMatch? = StaticLayoutSpanHitTester.findBacklinkMatchAt(
             measuredParagraph = slice.measuredParagraph,
             firstLine = slice.firstLine,
             lastLine = slice.lastLine,
@@ -1443,29 +1074,20 @@ class AndroidStaticLayoutMeasurer internal constructor(
             tapY: Float,
             horizontalSlopPx: Float = 1f,
             verticalSlopPx: Float = 0f,
-        ): BacklinkHitMatch? {
-            if (backlinks.isEmpty()) return null
-            val match = findClosestSpanMatchAt(
-                measuredParagraph = measuredParagraph,
-                firstLine = firstLine,
-                lastLine = lastLine,
-                xPx = xPx,
-                yPx = yPx,
-                widthPx = widthPx,
-                heightPx = heightPx,
-                items = backlinks,
-                itemRange = { it.start to it.end },
-                tapX = tapX,
-                tapY = tapY,
-                horizontalSlopPx = horizontalSlopPx,
-                verticalSlopPx = verticalSlopPx,
-            ) ?: return null
-            return BacklinkHitMatch(
-                targetBlockIndex = match.item.targetBlockIndex,
-                targetCharOffset = match.item.targetCharOffset,
-                distanceSq = match.distanceSq,
-            )
-        }
+        ): BacklinkHitMatch? = StaticLayoutSpanHitTester.findBacklinkMatchAt(
+            measuredParagraph = measuredParagraph,
+            firstLine = firstLine,
+            lastLine = lastLine,
+            xPx = xPx,
+            yPx = yPx,
+            widthPx = widthPx,
+            heightPx = heightPx,
+            backlinks = backlinks,
+            tapX = tapX,
+            tapY = tapY,
+            horizontalSlopPx = horizontalSlopPx,
+            verticalSlopPx = verticalSlopPx,
+        )
 
         internal fun findLinkMatchAt(
             slice: PageSlice.TextSlice,
@@ -1473,7 +1095,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
             tapY: Float,
             horizontalSlopPx: Float = 1f,
             verticalSlopPx: Float = 0f,
-        ): LinkHitMatch? = findLinkMatchAt(
+        ): LinkHitMatch? = StaticLayoutSpanHitTester.findLinkMatchAt(
             measuredParagraph = slice.measuredParagraph,
             firstLine = slice.firstLine,
             lastLine = slice.lastLine,
@@ -1503,198 +1125,21 @@ class AndroidStaticLayoutMeasurer internal constructor(
             tapY: Float,
             horizontalSlopPx: Float = 1f,
             verticalSlopPx: Float = 0f,
-        ): LinkHitMatch? {
-            if (!tapX.isFinite() || !tapY.isFinite() ||
-                !horizontalSlopPx.isFinite() || !verticalSlopPx.isFinite()
-            ) {
-                return null
-            }
-            val safeVSlop = verticalSlopPx.coerceAtLeast(0f)
-
-            if (blockLinkUrl != null) {
-                if (tapX < xPx.toFloat() || tapX > (xPx + widthPx).toFloat()) {
-                    return null
-                }
-                val top = yPx.toFloat()
-                val bottom = (yPx + heightPx).toFloat()
-                val dy = when {
-                    tapY < top -> top - tapY
-                    tapY > bottom -> tapY - bottom
-                    else -> 0f
-                }
-                return if (dy <= safeVSlop) {
-                    LinkHitMatch(
-                        url = blockLinkUrl,
-                        distanceSq = dy * dy,
-                        isBlockLink = true,
-                    )
-                } else {
-                    null
-                }
-            }
-            val match = findClosestSpanMatchAt(
-                measuredParagraph = measuredParagraph,
-                firstLine = firstLine,
-                lastLine = lastLine,
-                xPx = xPx,
-                yPx = yPx,
-                widthPx = widthPx,
-                heightPx = heightPx,
-                items = links,
-                itemRange = { it.start to it.end },
-                tapX = tapX,
-                tapY = tapY,
-                horizontalSlopPx = horizontalSlopPx,
-                verticalSlopPx = verticalSlopPx,
-            ) ?: return null
-            return LinkHitMatch(url = match.item.url, distanceSq = match.distanceSq)
-        }
-
-        private fun <T> findClosestSpanMatchAt(
-            measuredParagraph: MeasuredParagraph,
-            firstLine: Int,
-            lastLine: Int,
-            xPx: Int,
-            yPx: Int,
-            widthPx: Int,
-            heightPx: Int,
-            items: List<T>,
-            itemRange: (T) -> Pair<Int, Int>,
-            tapX: Float,
-            tapY: Float,
-            horizontalSlopPx: Float = 1f,
-            verticalSlopPx: Float = 0f,
-        ): SpanHitMatch<T>? {
-            if (!tapX.isFinite() || !tapY.isFinite() ||
-                !horizontalSlopPx.isFinite() || !verticalSlopPx.isFinite()
-            ) {
-                return null
-            }
-            val safeHSlop = horizontalSlopPx.coerceAtLeast(0f)
-            val safeVSlop = verticalSlopPx.coerceAtLeast(0f)
-            if (items.isEmpty() ||
-                widthPx <= 0 ||
-                heightPx <= 0 ||
-                firstLine < 0 ||
-                lastLine < firstLine ||
-                lastLine >= measuredParagraph.lineCount
-            ) {
-                return null
-            }
-            if (tapX < xPx - safeHSlop || tapX > xPx + widthPx + safeHSlop ||
-                tapY < yPx - safeVSlop || tapY > yPx + heightPx + safeVSlop
-            ) {
-                return null
-            }
-
-            val hitLayout: LinkHitLayout = when (val handle = measuredParagraph.renderHandle) {
-                is StaticLayout -> StaticLayoutLinkHitLayout(handle)
-                is LinkHitLayout -> handle
-                else -> return null
-            }
-            val layoutX = tapX - xPx
-            val sliceTop = measuredParagraph.getLineTop(firstLine)
-            val sliceBottom = measuredParagraph.getLineBottom(lastLine)
-            val layoutY = (tapY - yPx) + sliceTop
-            val probeY = layoutY.toInt().coerceIn(sliceTop, (sliceBottom - 1).coerceAtLeast(sliceTop))
-            val primaryLine = hitLayout.getLineForVertical(probeY).coerceIn(firstLine, lastLine)
-            val minLine = (primaryLine - 1).coerceAtLeast(firstLine)
-            val maxLine = (primaryLine + 1).coerceAtMost(lastLine)
-            val textLen = hitLayout.textLength
-
-            var bestMatch: SpanHitMatch<T>? = null
-            for (line in minLine..maxLine) {
-                val lineTop = hitLayout.getLineTop(line).toFloat()
-                val lineBottom = hitLayout.getLineBottom(line).toFloat()
-                val dy = when {
-                    layoutY < lineTop -> lineTop - layoutY
-                    layoutY > lineBottom -> layoutY - lineBottom
-                    else -> 0f
-                }
-                if (dy > safeVSlop) continue
-                if (layoutX < hitLayout.getLineLeft(line) - safeHSlop ||
-                    layoutX > hitLayout.getLineRight(line) + safeHSlop
-                ) {
-                    continue
-                }
-                val lineStart = hitLayout.getLineStart(line)
-                val rawLineEnd = hitLayout.getLineEnd(line)
-                val lineEnd = if (rawLineEnd > lineStart && hitLayout.charAt(rawLineEnd - 1) == '\n') {
-                    rawLineEnd - 1
-                } else {
-                    rawLineEnd
-                }
-                val match = findClosestSpanOnLine(
-                    items = items,
-                    itemRange = itemRange,
-                    lineStart = lineStart,
-                    lineEnd = lineEnd,
-                    layoutX = layoutX,
-                    verticalDistPx = dy,
-                    horizontalSlopPx = safeHSlop,
-                ) { charIdx ->
-                    val safeIdx = charIdx.coerceIn(0, textLen)
-                    if (safeIdx >= rawLineEnd && hitLayout.getLineForOffset(safeIdx) != line) {
-                        if (hitLayout.getParagraphDirection(line) < 0) {
-                            hitLayout.getLineLeft(line)
-                        } else {
-                            hitLayout.getLineRight(line)
-                        }
-                    } else {
-                        hitLayout.getPrimaryHorizontal(safeIdx)
-                    }
-                }
-                if (match != null && (bestMatch == null || match.distanceSq < bestMatch.distanceSq)) {
-                    bestMatch = match
-                }
-            }
-            return bestMatch
-        }
-
-        private fun <T> findClosestSpanOnLine(
-            items: List<T>,
-            itemRange: (T) -> Pair<Int, Int>,
-            lineStart: Int,
-            lineEnd: Int,
-            layoutX: Float,
-            verticalDistPx: Float = 0f,
-            horizontalSlopPx: Float = 1f,
-            horizontalAtOffset: (Int) -> Float,
-        ): SpanHitMatch<T>? {
-            if (lineEnd <= lineStart ||
-                !layoutX.isFinite() ||
-                !verticalDistPx.isFinite() ||
-                !horizontalSlopPx.isFinite()
-            ) {
-                return null
-            }
-            val safeSlop = horizontalSlopPx.coerceAtLeast(0f)
-            var bestMatch: SpanHitMatch<T>? = null
-            for (item in items) {
-                val (rawStart, rawEnd) = itemRange(item)
-                if (rawEnd <= lineStart || rawStart >= lineEnd) continue
-                val segStart = maxOf(rawStart, lineStart)
-                val segEnd = minOf(rawEnd, lineEnd)
-                if (segEnd <= segStart) continue
-                val x1 = horizontalAtOffset(segStart)
-                val x2 = horizontalAtOffset(segEnd)
-                if (!x1.isFinite() || !x2.isFinite()) continue
-                val segLeft = minOf(x1, x2)
-                val segRight = maxOf(x1, x2)
-                val dx = when {
-                    layoutX < segLeft -> segLeft - layoutX
-                    layoutX > segRight -> layoutX - segRight
-                    else -> 0f
-                }
-                if (dx <= safeSlop) {
-                    val distSq = dx * dx + verticalDistPx * verticalDistPx
-                    if (bestMatch == null || distSq < bestMatch.distanceSq) {
-                        bestMatch = SpanHitMatch(item = item, distanceSq = distSq)
-                    }
-                }
-            }
-            return bestMatch
-        }
+        ): LinkHitMatch? = StaticLayoutSpanHitTester.findLinkMatchAt(
+            measuredParagraph = measuredParagraph,
+            firstLine = firstLine,
+            lastLine = lastLine,
+            xPx = xPx,
+            yPx = yPx,
+            widthPx = widthPx,
+            heightPx = heightPx,
+            links = links,
+            blockLinkUrl = blockLinkUrl,
+            tapX = tapX,
+            tapY = tapY,
+            horizontalSlopPx = horizontalSlopPx,
+            verticalSlopPx = verticalSlopPx,
+        )
 
         internal fun findClosestLinkMatchOnLine(
             links: List<InlineLinkSpan>,
@@ -1704,16 +1149,15 @@ class AndroidStaticLayoutMeasurer internal constructor(
             verticalDistPx: Float = 0f,
             horizontalSlopPx: Float = 1f,
             horizontalAtOffset: (Int) -> Float,
-        ): LinkHitMatch? = findClosestSpanOnLine(
-            items = links,
-            itemRange = { it.start to it.end },
+        ): LinkHitMatch? = StaticLayoutSpanHitTester.findClosestLinkMatchOnLine(
+            links = links,
             lineStart = lineStart,
             lineEnd = lineEnd,
             layoutX = layoutX,
             verticalDistPx = verticalDistPx,
             horizontalSlopPx = horizontalSlopPx,
             horizontalAtOffset = horizontalAtOffset,
-        )?.let { LinkHitMatch(url = it.item.url, distanceSq = it.distanceSq) }
+        )
 
         internal fun matchLinkUrlAtOffset(
             links: List<InlineLinkSpan>,
@@ -1722,24 +1166,13 @@ class AndroidStaticLayoutMeasurer internal constructor(
             offset: Int,
             layoutX: Float,
             horizontalAtOffset: (Int) -> Float,
-        ): String? {
-            if (lineEnd <= lineStart) return null
-            val lineLinks = links.filter { it.end > lineStart && it.start < lineEnd }
-            if (lineLinks.isEmpty()) return null
-            for (link in lineLinks) {
-                if (offset > link.start && offset < link.end) {
-                    return link.url
-                }
-                if (offset == link.start && layoutX >= horizontalAtOffset(link.start) - 1f) {
-                    return link.url
-                }
-            }
-            for (link in lineLinks) {
-                if (offset == link.end && layoutX <= horizontalAtOffset(link.end) + 1f) {
-                    return link.url
-                }
-            }
-            return null
-        }
+        ): String? = StaticLayoutSpanHitTester.matchLinkUrlAtOffset(
+            links = links,
+            lineStart = lineStart,
+            lineEnd = lineEnd,
+            offset = offset,
+            layoutX = layoutX,
+            horizontalAtOffset = horizontalAtOffset,
+        )
     }
 }

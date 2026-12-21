@@ -1356,4 +1356,22 @@ class FeedbinBackendTest {
         assertEquals(setOf(NormalizedArticleLocation.FEED), res.truncatedLocations)
         assertEquals(prevWatermark, res.syncWatermarkIsoOrMs)
     }
+
+    @Test
+    fun `FeedbinApiClient fetchExtractedContent 401 and 403 never throw Unauthorized and mapNonAuthError maps to PermanentProtocol`() = runTest {
+        val api = FeedbinApiClient(okHttp, baseUrl())
+        val extractedUrl401 = offOriginServer.url("/extract/401.json").toString()
+        val extractedUrl403 = offOriginServer.url("/extract/403.json").toString()
+
+        offOriginServer.enqueue(MockResponse().setResponseCode(401))
+        assertEquals(FeedbinExtractedFetchResult.Expired(401), api.fetchExtractedContent(extractedUrl401))
+
+        offOriginServer.enqueue(MockResponse().setResponseCode(403))
+        assertEquals(FeedbinExtractedFetchResult.Expired(403), api.fetchExtractedContent(extractedUrl403))
+
+        val err401 = api.mapNonAuthError(401, "External 401")
+        val err403 = api.mapNonAuthError(403, "External 403")
+        assertTrue(err401 is BackendException.PermanentProtocol && err401.statusCode == 401)
+        assertTrue(err403 is BackendException.PermanentProtocol && err403.statusCode == 403)
+    }
 }

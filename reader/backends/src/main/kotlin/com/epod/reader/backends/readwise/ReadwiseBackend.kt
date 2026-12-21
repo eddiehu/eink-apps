@@ -5,7 +5,6 @@ import com.epod.reader.backends.api.FeedBackend
 import com.epod.reader.backends.api.LaterBackend
 import com.epod.reader.backends.auth.AccountExtrasReader
 import com.epod.reader.backends.common.IsoTimestamps
-import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.SyncCycleCache
 import com.epod.reader.backends.model.AccountId
@@ -26,7 +25,6 @@ import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import java.io.IOException
-import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -35,7 +33,7 @@ import kotlinx.serialization.Serializable
 
 internal class ReadwiseBackend(
     private val apiClient: ReadwiseReaderApiClient,
-    private val mcpClient: ReadwiseMcpClient,
+    mcpClient: ReadwiseMcpClient,
     private val accountExtrasStore: AccountExtrasReader? = null,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val maxPreloadedHtmlChars: Int = MAX_PRELOADED_HTML_CHARS,
@@ -262,7 +260,7 @@ internal class ReadwiseBackend(
         val syncCycleId: String,
     )
 
-    private data class CachedDeltaSnapshot(
+    internal data class CachedDeltaSnapshot(
         val withRawSourceUrl: Boolean,
         val docs: List<ReaderApiDocument>,
         val truncated: Boolean,
@@ -277,9 +275,18 @@ internal class ReadwiseBackend(
         maxEntries = MAX_DELTA_CACHE_ENTRIES,
         sameScope = { existing, incoming -> existing.accountId == incoming.accountId },
     )
-    private val mcpBooksCacheByAccount = ConcurrentHashMap<AccountId, List<ReadwiseBook>>()
     private val completedFavoriteBackfillAccounts = ConcurrentHashMap.newKeySet<AccountId>()
     private val favoriteBackfillMutexByAccount = ConcurrentHashMap<AccountId, Mutex>()
+    private val booksSyncDelegate = ReadwiseBooksSyncDelegate(
+        apiClient = apiClient,
+        mcpClient = mcpClient,
+        nowMs = nowMs,
+        ensureFavoriteTagBackfill = ::ensureFavoriteTagBackfill,
+        isInitialOrForcedFullSweep = ::isInitialOrForcedArticleFullSweep,
+        isFullIntervalDue = ::isFullIntervalDue,
+        computeDeltaUpdatedAfter = ::computeDeltaUpdatedAfter,
+        fetchDeltaDocs = ::getOrFetchDeltaDocs,
+    )
 
     internal suspend fun ensureFavoriteTagBackfill(account: AccountRecord) {
         val store = accountExtrasStore ?: return
@@ -368,7 +375,7 @@ internal class ReadwiseBackend(
         if (isInitialFullSweep) {
             val feedBatch = apiClient.listDocumentsBatch(
                 account = account,
-                location = LOC_FEED,
+                location = READWISE_LOC_FEED,
                 updatedAfter = IsoTimestamps.formatEpochMs(feedWindowCutoffMs),
                 withHtmlContent = false,
                 onProgress = onProgress,
@@ -404,7 +411,7 @@ internal class ReadwiseBackend(
         for (doc in delta.docs) {
             if (!isArticleCandidate(doc)) continue
             when (doc.location?.trim()?.lowercase()) {
-                LOC_FEED -> items.add(doc.toNormalizedArticle(TabSlot.FEED, NormalizedArticleLocation.FEED))
+                READWISE_LOC_FEED -> items.add(doc.toNormalizedArticle(TabSlot.FEED, NormalizedArticleLocation.FEED))
                 else -> movedOutIds.add(doc.id)
             }
         }
@@ -440,7 +447,7 @@ internal class ReadwiseBackend(
         if (isBootstrapOrForced || isRoutine24hFull) {
             val laterBatch = apiClient.listDocumentsBatch(
                 account = account,
-                location = LOC_LATER,
+                location = READWISE_LOC_LATER,
                 withHtmlContent = false,
                 onProgress = onProgress,
             )
@@ -460,7 +467,7 @@ internal class ReadwiseBackend(
             if (isBootstrapOrForced) {
                 val batch = apiClient.listDocumentsBatch(
                     account = account,
-                    location = LOC_ARCHIVE,
+                    location = READWISE_LOC_ARCHIVE,
                     withHtmlContent = false,
                     maxPages = INITIAL_ARCHIVE_SYNC_PAGES,
                     onProgress = onProgress,
@@ -485,8 +492,8 @@ internal class ReadwiseBackend(
                 for (doc in delta.docs) {
                     if (!isArticleCandidate(doc)) continue
                     when (doc.location?.trim()?.lowercase()) {
-                        LOC_LATER -> Unit // Authoritative Later sweep already captured latest state
-                        LOC_ARCHIVE -> {
+                        READWISE_LOC_LATER -> Unit // Authoritative Later sweep already captured latest state
+                        READWISE_LOC_ARCHIVE -> {
                             if (doc.id !in merged) {
                                 merged[doc.id] = doc.toNormalizedArticle(
                                     TabSlot.LATER,
@@ -559,8 +566,8 @@ internal class ReadwiseBackend(
         for (doc in delta.docs) {
             if (!isArticleCandidate(doc)) continue
             when (doc.location?.trim()?.lowercase()) {
-                LOC_LATER -> merged[doc.id] = doc.toNormalizedArticle(TabSlot.LATER, NormalizedArticleLocation.LATER)
-                LOC_ARCHIVE -> merged[doc.id] = doc.toNormalizedArticle(TabSlot.LATER, NormalizedArticleLocation.ARCHIVE)
+                READWISE_LOC_LATER -> merged[doc.id] = doc.toNormalizedArticle(TabSlot.LATER, NormalizedArticleLocation.LATER)
+                READWISE_LOC_ARCHIVE -> merged[doc.id] = doc.toNormalizedArticle(TabSlot.LATER, NormalizedArticleLocation.ARCHIVE)
                 else -> movedOutIds.add(doc.id)
             }
         }
@@ -585,73 +592,15 @@ internal class ReadwiseBackend(
         sharedMinWatermark: String? = null,
         includeRawBookUrlsInDelta: Boolean = true,
         onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
-    ): BackendSyncResult<NormalizedBook> {
-        ensureFavoriteTagBackfill(account)
-        val syncStartedMs = nowMs()
-        val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
-        val isFullSweep = isInitialOrForcedArticleFullSweep(syncState, forceFullSync) ||
-            isFullIntervalDue(syncState, syncStartedMs)
-
-        if (isFullSweep) {
-            return performAuthoritativeBooksSweep(
-                account = account,
-                watermarkIso = watermarkIso,
-                previousWatermark = syncState?.lastSyncWatermark,
-                onProgress = onProgress,
-            )
-        }
-
-        val updatedAfter = computeDeltaUpdatedAfter(sharedMinWatermark ?: syncState?.lastSyncWatermark)
-        val delta = getOrFetchDeltaDocs(
-            account = account,
-            syncCycleId = syncCycleId,
-            updatedAfter = updatedAfter,
-            withRawSourceUrl = includeRawBookUrlsInDelta,
-            onProgress = onProgress,
-        )
-        val epubs = delta.docs.filter(::isEpubCandidate)
-        if (epubs.isNotEmpty()) {
-            return performAuthoritativeBooksSweep(
-                account = account,
-                watermarkIso = watermarkIso,
-                previousWatermark = syncState?.lastSyncWatermark,
-                onProgress = onProgress,
-            )
-        }
-        return BackendSyncResult(
-            items = emptyList(),
-            isAuthoritativeBookSnapshot = false,
-            isTruncatedBookSnapshot = delta.truncated,
-            syncWatermarkIsoOrMs = if (delta.truncated) syncState?.lastSyncWatermark else watermarkIso,
-        )
-    }
-
-    private suspend fun performAuthoritativeBooksSweep(
-        account: AccountRecord,
-        watermarkIso: String,
-        previousWatermark: String?,
-        onProgress: ((loaded: Int, total: Int) -> Unit)?,
-    ): BackendSyncResult<NormalizedBook> {
-        val epubBatch = apiClient.listDocumentsBatch(
-            account = account,
-            category = CATEGORY_EPUB,
-            withRawSourceUrl = true,
-            maxPages = ReadwiseReaderApiClient.DEFAULT_MAX_LIST_PAGES,
-            onProgress = onProgress,
-        )
-        val mcpBooks = fetchMcpBooksBestEffort(account = account, updatedAfter = null)
-        if (mcpBooks != null) {
-            mcpBooksCacheByAccount[account.id] = mcpBooks
-        }
-        val merged = reconcileEpubsWithMcpBooks(epubBatch.documents, mcpBooks)
-        return BackendSyncResult(
-            items = merged,
-            isAuthoritativeBookSnapshot = true,
-            isTruncatedBookSnapshot = epubBatch.truncated,
-            includesAllRawBookUrls = true,
-            syncWatermarkIsoOrMs = if (epubBatch.truncated) previousWatermark else watermarkIso,
-        )
-    }
+    ): BackendSyncResult<NormalizedBook> = booksSyncDelegate.syncBooks(
+        account = account,
+        syncState = syncState,
+        forceFullSync = forceFullSync,
+        syncCycleId = syncCycleId,
+        sharedMinWatermark = sharedMinWatermark,
+        includeRawBookUrlsInDelta = includeRawBookUrlsInDelta,
+        onProgress = onProgress,
+    )
 
     suspend fun loadMoreFeedHistory(
         account: AccountRecord,
@@ -672,7 +621,7 @@ internal class ReadwiseBackend(
             while (pagesFetched < catchupPageCap) {
                 val pageBatch = apiClient.listDocumentsBatch(
                     account = account,
-                    location = LOC_FEED,
+                    location = READWISE_LOC_FEED,
                     updatedAfter = null,
                     withHtmlContent = false,
                     startCursor = cursor,
@@ -696,7 +645,7 @@ internal class ReadwiseBackend(
             val batch = try {
                 apiClient.listDocumentsBatch(
                     account = account,
-                    location = LOC_FEED,
+                    location = READWISE_LOC_FEED,
                     updatedAfter = null,
                     withHtmlContent = false,
                     startCursor = syncState.historyCursor,
@@ -706,7 +655,7 @@ internal class ReadwiseBackend(
                 if (err.statusCode != 400 && err.statusCode != 404) throw err
                 rewalkStaleCursorBatch(
                     account = account,
-                    location = LOC_FEED,
+                    location = READWISE_LOC_FEED,
                     localTargetCount = localFeedCount,
                     minInitialPages = 1,
                     knownRemoteIds = knownRemoteIds,
@@ -734,7 +683,7 @@ internal class ReadwiseBackend(
         val batch = if (!syncState.historyPaginationInitialized) {
             rewalkStaleCursorBatch(
                 account = account,
-                location = LOC_ARCHIVE,
+                location = READWISE_LOC_ARCHIVE,
                 localTargetCount = 0,
                 minInitialPages = INITIAL_ARCHIVE_SYNC_PAGES,
                 knownRemoteIds = emptySet(),
@@ -743,7 +692,7 @@ internal class ReadwiseBackend(
             try {
                 apiClient.listDocumentsBatch(
                     account = account,
-                    location = LOC_ARCHIVE,
+                    location = READWISE_LOC_ARCHIVE,
                     withHtmlContent = false,
                     startCursor = syncState.historyCursor,
                     maxPages = LOAD_MORE_PAGES,
@@ -752,7 +701,7 @@ internal class ReadwiseBackend(
                 if (err.statusCode != 400 && err.statusCode != 404) throw err
                 rewalkStaleCursorBatch(
                     account = account,
-                    location = LOC_ARCHIVE,
+                    location = READWISE_LOC_ARCHIVE,
                     localTargetCount = 0,
                     minInitialPages = 1,
                     knownRemoteIds = emptySet(),
@@ -782,7 +731,7 @@ internal class ReadwiseBackend(
         val saved = apiClient.saveDocumentUrl(
             account = account,
             url = url,
-            location = LOC_LATER,
+            location = READWISE_LOC_LATER,
             metadata = metadata,
         )
         return SavedRemoteDoc(
@@ -796,7 +745,7 @@ internal class ReadwiseBackend(
         remoteId: String,
         fromFeedInPlace: Boolean,
     ) {
-        apiClient.updateDocument(account = account, docId = remoteId, location = LOC_LATER)
+        apiClient.updateDocument(account = account, docId = remoteId, location = READWISE_LOC_LATER)
     }
 
     suspend fun archiveArticle(
@@ -807,7 +756,7 @@ internal class ReadwiseBackend(
             account = account,
             docId = remoteId,
             readingProgress = 1f,
-            location = LOC_ARCHIVE,
+            location = READWISE_LOC_ARCHIVE,
         )
     }
 
@@ -895,8 +844,8 @@ internal class ReadwiseBackend(
         ) ?: return null
         if (!isArticleCandidate(doc)) return null
         val loc = when (doc.location?.trim()?.lowercase()) {
-            LOC_FEED -> NormalizedArticleLocation.FEED
-            LOC_ARCHIVE -> NormalizedArticleLocation.ARCHIVE
+            READWISE_LOC_FEED -> NormalizedArticleLocation.FEED
+            READWISE_LOC_ARCHIVE -> NormalizedArticleLocation.ARCHIVE
             else -> NormalizedArticleLocation.LATER
         }
         val slot = if (loc == NormalizedArticleLocation.FEED) TabSlot.FEED else TabSlot.LATER
@@ -906,50 +855,16 @@ internal class ReadwiseBackend(
     suspend fun fetchBookMetadata(
         account: AccountRecord,
         remoteDocId: String,
-    ): NormalizedBook? {
-        val doc = apiClient.fetchDocumentById(
-            account = account,
-            docId = remoteDocId,
-            withHtmlContent = false,
-            withRawSourceUrl = true,
-        ) ?: return null
-        return doc.toNormalizedBook(matchedBook = null)
-    }
+    ): NormalizedBook? = booksSyncDelegate.fetchBookMetadata(account, remoteDocId)
 
     suspend fun refreshBookDownloadUrl(
         account: AccountRecord,
         remoteDocId: String,
-    ): String? {
-        val doc = apiClient.fetchDocumentById(
-            account = account,
-            docId = remoteDocId,
-            withHtmlContent = false,
-            withRawSourceUrl = true,
-        ) ?: throw BackendException.Deleted(
-            remoteId = remoteDocId,
-            message = "Book $remoteDocId no longer exists on Readwise",
-        )
-        return PlainTextSanitizer.sanitizeHttpUrl(doc.rawSourceUrl)
-    }
+    ): String? = booksSyncDelegate.refreshBookDownloadUrl(account, remoteDocId)
 
     suspend fun preloadRawBookUrls(
         account: AccountRecord,
-    ): Map<String, String> {
-        val docs = apiClient.listAllDocuments(
-            account = account,
-            category = CATEGORY_EPUB,
-            withRawSourceUrl = true,
-            maxPages = ReadwiseReaderApiClient.DEFAULT_MAX_LIST_PAGES,
-        )
-        val map = LinkedHashMap<String, String>(docs.size)
-        for (doc in docs) {
-            val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(doc.rawSourceUrl)
-            if (doc.id.isNotBlank() && cleanUrl != null) {
-                map[doc.id] = cleanUrl
-            }
-        }
-        return map
-    }
+    ): Map<String, String> = booksSyncDelegate.preloadRawBookUrls(account)
 
     suspend fun setBookStatus(
         account: AccountRecord,
@@ -960,42 +875,16 @@ internal class ReadwiseBackend(
         shelf: NormalizedBookShelf,
         targetProgress: Float?,
         finishedAtIso: String?,
-    ): String? {
-        val targetLocation = when (shelf) {
-            NormalizedBookShelf.FINISHED -> LOC_ARCHIVE
-            NormalizedBookShelf.WANT_TO_READ,
-            NormalizedBookShelf.CURRENTLY_READING,
-            NormalizedBookShelf.DID_NOT_FINISH,
-            -> LOC_LATER
-        }
-        val resolvedProgress = when {
-            shelf == NormalizedBookShelf.FINISHED -> 1f
-            targetProgress != null && targetProgress.isFinite() -> targetProgress.coerceIn(0f, 1f)
-            else -> null
-        }
-        apiClient.updateDocument(
-            account = account,
-            docId = remoteDocId,
-            readingProgress = resolvedProgress,
-            location = targetLocation,
-        )
-        val resolvedBookId = resolveOrCreateBookId(
-            account = account,
-            remoteDocId = remoteDocId,
-            explicitBookId = remoteBookId,
-            title = title,
-            author = author,
-        )
-        val mcpShelf = shelf.toReadwiseShelf()
-        mcpClient.updateBook(
-            account = account,
-            bookId = resolvedBookId,
-            shelf = mcpShelf,
-            pageCount = null,
-            finishedReadingAt = if (shelf == NormalizedBookShelf.FINISHED) finishedAtIso else null,
-        )
-        return resolvedBookId
-    }
+    ): String? = booksSyncDelegate.setBookStatus(
+        account = account,
+        remoteDocId = remoteDocId,
+        remoteBookId = remoteBookId,
+        title = title,
+        author = author,
+        shelf = shelf,
+        targetProgress = targetProgress,
+        finishedAtIso = finishedAtIso,
+    )
 
     suspend fun updateBookProgress(
         account: AccountRecord,
@@ -1007,25 +896,10 @@ internal class ReadwiseBackend(
     suspend fun recordReadingSession(
         account: AccountRecord,
         session: BookSessionRecord,
-    ): String? {
-        val resolvedBookId = resolveOrCreateBookId(
-            account = account,
-            remoteDocId = session.remoteDocId,
-            explicitBookId = session.remoteBookId,
-            title = session.title,
-            author = session.author,
-        )
-        mcpClient.createSession(
-            account = account,
-            bookId = resolvedBookId,
-            session = session,
-        )
-        return resolvedBookId
-    }
+    ): String? = booksSyncDelegate.recordReadingSession(account, session)
 
     fun clearSessionCache(accountId: AccountId) {
-        mcpClient.clearSession(accountId)
-        mcpBooksCacheByAccount.remove(accountId)
+        booksSyncDelegate.clearSessionCache(accountId)
         completedFavoriteBackfillAccounts.remove(accountId)
     }
 
@@ -1037,7 +911,7 @@ internal class ReadwiseBackend(
         val targetIdsByCategory = LinkedHashMap<String, MutableSet<String>>()
         for (doc in laterArticleDocs) {
             val category = doc.category?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: continue
-            if (category == CATEGORY_PDF) continue
+            if (category == READWISE_CATEGORY_PDF) continue
             targetIdsByCategory.getOrPut(category) { HashSet() }.add(doc.id)
         }
         val eligibleCategories = targetIdsByCategory.entries
@@ -1070,7 +944,7 @@ internal class ReadwiseBackend(
                 val page = try {
                     apiClient.listDocuments(
                         account = account,
-                        location = LOC_LATER,
+                        location = READWISE_LOC_LATER,
                         category = category,
                         withHtmlContent = true,
                         pageCursor = cursor,
@@ -1218,216 +1092,6 @@ internal class ReadwiseBackend(
         )
     }
 
-    private suspend fun fetchMcpBooksBestEffort(
-        account: AccountRecord,
-        updatedAfter: String?,
-    ): List<ReadwiseBook>? =
-        try {
-            mcpClient.listBooks(account = account, updatedAfter = updatedAfter)
-        } catch (err: CancellationException) {
-            throw err
-        } catch (err: BackendException.Unauthorized) {
-            throw err
-        } catch (_: Exception) {
-            null
-        }
-
-    private suspend fun resolveOrCreateBookId(
-        account: AccountRecord,
-        remoteDocId: String,
-        explicitBookId: String?,
-        title: String,
-        author: String?,
-    ): String {
-        if (!explicitBookId.isNullOrBlank()) return explicitBookId
-        val books = mcpBooksCacheByAccount[account.id]
-            ?: mcpClient.listBooks(account = account).also { mcpBooksCacheByAccount[account.id] = it }
-        val matched = books.firstOrNull { it.readerDocId == remoteDocId }
-            ?: books.firstOrNull { book ->
-                titlesMatch(book.title, title) && authorsCompatible(book.author, author)
-            }
-        if (matched != null) return matched.id
-
-        val created = mcpClient.createBook(
-            account = account,
-            title = title.trim().ifEmpty { "Untitled Book" },
-            author = author?.trim()?.takeIf { it.isNotEmpty() },
-        )
-        mcpBooksCacheByAccount[account.id] = (mcpBooksCacheByAccount[account.id].orEmpty() + created)
-        return created.id
-    }
-
-    private fun reconcileEpubsWithMcpBooks(
-        epubs: List<ReaderApiDocument>,
-        mcpBooks: List<ReadwiseBook>?,
-    ): List<NormalizedBook> {
-        val usedBookIds = HashSet<String>()
-        val result = ArrayList<NormalizedBook>(epubs.size)
-        for (epub in epubs) {
-            if (!isEpubCandidate(epub)) continue
-            val matched = mcpBooks?.let { matchReadwiseBook(epub, it, usedBookIds) }
-            if (matched != null) {
-                usedBookIds.add(matched.id)
-            }
-            result.add(epub.toNormalizedBook(matched))
-        }
-        return result
-    }
-
-    private fun matchReadwiseBook(
-        epub: ReaderApiDocument,
-        books: List<ReadwiseBook>,
-        usedBookIds: Set<String>,
-    ): ReadwiseBook? {
-        val available = books.filter { it.id !in usedBookIds }
-        if (available.isEmpty()) return null
-        available.firstOrNull { it.readerDocId == epub.id }?.let { return it }
-        val epubTitle = epub.title.orEmpty()
-        val epubAuthor = epub.author.orEmpty()
-        if (epubTitle.isNotBlank()) {
-            available.firstOrNull { b ->
-                titlesMatch(b.title, epubTitle) && authorsCompatible(b.author, epubAuthor)
-            }?.let { return it }
-        }
-        return null
-    }
-
-    private fun ReaderApiDocument.toNormalizedArticle(
-        tabSlot: TabSlot,
-        location: NormalizedArticleLocation,
-    ): NormalizedDocument {
-        val tagsList = parsedTagNames()
-        val sanitizedTitle = PlainTextSanitizer.sanitizeTitle(title).ifEmpty { "Untitled Article" }
-        val sanitizedAuthor = PlainTextSanitizer.sanitizeAuthor(author)
-        val sanitizedSourceName = extractSourceName(this, sanitizedAuthor)
-        val sanitizedCoverUrl = PlainTextSanitizer.sanitizeHttpUrl(imageUrl)
-        val sanitizedSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(sourceUrl)
-            ?: PlainTextSanitizer.sanitizeHttpUrl(url)
-        val addedMs = IsoTimestamps.parseEpochMs(savedAt ?: createdAt)
-        val publishedMs = resolvedPublishedAtMs().takeIf { it > 0L } ?: addedMs
-        val updatedMs = IsoTimestamps.parseEpochMs(updatedAt)
-        val lastMovedMs = IsoTimestamps.parseEpochMs(lastMovedAt)
-        val inlineHtml = htmlContent?.takeIf { it.isNotBlank() }
-
-        return NormalizedDocument(
-            remoteId = id,
-            tabSlot = tabSlot,
-            location = location,
-            title = sanitizedTitle,
-            author = sanitizedAuthor,
-            sourceName = sanitizedSourceName,
-            summary = normalizedSummary(),
-            wordCount = wordCount ?: 0,
-            readingMinutes = estimatedReadingMinutes(),
-            coverUrl = sanitizedCoverUrl,
-            sourceUrl = sanitizedSourceUrl,
-            htmlContent = inlineHtml,
-            isFullTextContent = inlineHtml != null,
-            isSeen = !firstOpenedAt.isNullOrBlank(),
-            seenAtMs = IsoTimestamps.parseEpochMs(firstOpenedAt),
-            readingProgress = readingProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f,
-            isFavorite = ReadwiseTags.hasFavoriteTag(tagsList),
-            remoteUpdatedAtMs = updatedMs,
-            addedAtMs = addedMs,
-            publishedAtMs = publishedMs,
-            lastMovedAtMs = lastMovedMs,
-            opaqueTagsJson = ReadwiseTags.encodeTagsJson(tagsList),
-        )
-    }
-
-    private fun ReaderApiDocument.toNormalizedBook(
-        matchedBook: ReadwiseBook?,
-    ): NormalizedBook {
-        val tagsList = parsedTagNames()
-        val shelf = matchedBook?.toNormalizedShelf()
-        val epubUpdatedMs = IsoTimestamps.parseEpochMs(updatedAt)
-        val bookUpdatedMs = IsoTimestamps.parseEpochMs(matchedBook?.updatedAt)
-        val resolvedLocation = when {
-            shelf != null && bookUpdatedMs > 0L && bookUpdatedMs > epubUpdatedMs -> {
-                if (shelf == NormalizedBookShelf.FINISHED) {
-                    NormalizedArticleLocation.ARCHIVE
-                } else {
-                    NormalizedArticleLocation.LATER
-                }
-            }
-            location?.trim()?.lowercase() == LOC_ARCHIVE -> NormalizedArticleLocation.ARCHIVE
-            else -> NormalizedArticleLocation.LATER
-        }
-        val isDoneBook = shelf == NormalizedBookShelf.FINISHED ||
-            shelf == NormalizedBookShelf.DID_NOT_FINISH ||
-            resolvedLocation == NormalizedArticleLocation.ARCHIVE
-        val epubProgress = readingProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
-        val mcpProgress = matchedBook?.progress
-            ?.takeIf { it.isFinite() }
-            ?.coerceIn(0f, 1f)
-            ?.takeUnless {
-                shelf != NormalizedBookShelf.FINISHED &&
-                    resolvedLocation != NormalizedArticleLocation.ARCHIVE &&
-                    it >= 1f &&
-                    epubProgress < 1f
-            }
-        val resolvedProgress = when {
-            mcpProgress == null -> epubProgress
-            bookUpdatedMs > 0L && bookUpdatedMs >= epubUpdatedMs -> mcpProgress
-            epubUpdatedMs > bookUpdatedMs -> epubProgress
-            else -> maxOf(epubProgress, mcpProgress)
-        }
-        val addedMs = IsoTimestamps.parseEpochMs(savedAt ?: createdAt)
-        val activityMs = if (isDoneBook ||
-            resolvedProgress > 0f ||
-            shelf == NormalizedBookShelf.CURRENTLY_READING
-        ) {
-            maxOf(
-                IsoTimestamps.parseEpochMs(lastMovedAt),
-                IsoTimestamps.parseEpochMs(lastOpenedAt),
-                bookUpdatedMs,
-                epubUpdatedMs,
-            )
-        } else {
-            0L
-        }
-        val cover = PlainTextSanitizer.sanitizeHttpUrl(matchedBook?.coverUrl)
-            ?: PlainTextSanitizer.sanitizeHttpUrl(imageUrl)
-        val rawTitle = PlainTextSanitizer.sanitizeTitle(title)
-            .ifEmpty { PlainTextSanitizer.sanitizeTitle(matchedBook?.title) }
-            .ifEmpty { "Untitled Book" }
-        val rawAuthor = PlainTextSanitizer.sanitizeAuthor(author)
-            .ifEmpty { PlainTextSanitizer.sanitizeAuthor(matchedBook?.author) }
-
-        return NormalizedBook(
-            remoteDocId = id,
-            remoteBookId = matchedBook?.id,
-            shelf = shelf,
-            location = resolvedLocation,
-            title = rawTitle,
-            author = rawAuthor,
-            wordCount = wordCount ?: 0,
-            readingMinutes = estimatedReadingMinutes(),
-            pageCount = matchedBook?.pageCount?.takeIf { it > 0 } ?: 0,
-            coverUrl = cover,
-            rawDownloadUrl = PlainTextSanitizer.sanitizeHttpUrl(rawSourceUrl),
-            readingProgress = resolvedProgress,
-            isFavorite = ReadwiseTags.hasFavoriteTag(tagsList),
-            remoteUpdatedAtMs = maxOf(epubUpdatedMs, bookUpdatedMs),
-            addedAtMs = addedMs,
-            lastActivityAtMs = activityMs,
-            opaqueTagsJson = ReadwiseTags.encodeTagsJson(tagsList),
-        )
-    }
-
-    private fun extractSourceName(doc: ReaderApiDocument, sanitizedAuthor: String): String {
-        PlainTextSanitizer.sanitizeSourceName(doc.siteName).takeIf { it.isNotEmpty() }?.let { return it }
-        val candidateUrl = doc.sourceUrl?.takeIf { it.isNotBlank() } ?: doc.url
-        val host = runCatching { URI(candidateUrl).host }.getOrNull()
-            ?.removePrefix("www.")
-            ?.let(PlainTextSanitizer::sanitizeSourceName)
-        if (!host.isNullOrEmpty() && !host.contains("readwise.io")) {
-            return host
-        }
-        PlainTextSanitizer.sanitizeSourceName(sanitizedAuthor).takeIf { it.isNotEmpty() }?.let { return it }
-        return "Article"
-    }
-
     private fun isInitialOrForcedArticleFullSweep(
         syncState: TabSyncState?,
         forceFullSync: Boolean,
@@ -1451,37 +1115,7 @@ internal class ReadwiseBackend(
         return IsoTimestamps.formatEpochMs((nowMs() - INCREMENTAL_OVERLAP_MS).coerceAtLeast(0L))
     }
 
-    private fun isEpubCandidate(doc: ReaderApiDocument): Boolean =
-        doc.id.isNotBlank() && doc.category?.equals(CATEGORY_EPUB, ignoreCase = true) == true
-
-    private fun isArticleCandidate(doc: ReaderApiDocument): Boolean {
-        if (doc.id.isBlank()) return false
-        val cat = doc.category?.trim()?.lowercase()
-        return cat != CATEGORY_EPUB && cat != "highlight" && cat != "note"
-    }
-
-    private fun ReadwiseBook.toNormalizedShelf(): NormalizedBookShelf? = when {
-        isFinished -> NormalizedBookShelf.FINISHED
-        isDidNotFinish -> NormalizedBookShelf.DID_NOT_FINISH
-        isCurrentlyReading -> NormalizedBookShelf.CURRENTLY_READING
-        normalizedShelf == "want_to_read" || normalizedShelf == "to_read" -> NormalizedBookShelf.WANT_TO_READ
-        else -> null
-    }
-
-    private fun NormalizedBookShelf.toReadwiseShelf(): String = when (this) {
-        NormalizedBookShelf.WANT_TO_READ -> "want_to_read"
-        NormalizedBookShelf.CURRENTLY_READING -> "currently_reading"
-        NormalizedBookShelf.FINISHED -> "finished"
-        NormalizedBookShelf.DID_NOT_FINISH -> "did_not_finish"
-    }
-
     companion object {
-        const val LOC_FEED = "feed"
-        const val LOC_LATER = "later"
-        const val LOC_ARCHIVE = "archive"
-        const val CATEGORY_EPUB = "epub"
-        const val CATEGORY_PDF = "pdf"
-
         private const val MIN_BULK_HTML_CATEGORY_COUNT = 2
         private const val MAX_PRELOAD_HTML_PAGES_PER_CATEGORY = 10
         private const val MAX_PRELOADED_HTML_CHARS = 12 * 1024 * 1024
@@ -1497,34 +1131,6 @@ internal class ReadwiseBackend(
         private const val INCREMENTAL_OVERLAP_MS = 120_000L
         private const val MAX_DELTA_CACHE_ENTRIES = 8
         private const val FAVORITE_BACKFILL_MAX_PAGES = 20
-
-        private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
-        private val MULTI_SPACE_REGEX = Regex("\\s+")
-
-        private fun normalizeCompareKey(raw: String?): String {
-            if (raw.isNullOrBlank()) return ""
-            return raw.lowercase()
-                .substringBefore(':')
-                .substringBefore(" - ")
-                .replace(NON_ALNUM_REGEX, " ")
-                .trim()
-                .replace(MULTI_SPACE_REGEX, " ")
-        }
-
-        fun titlesMatch(a: String?, b: String?): Boolean {
-            val na = normalizeCompareKey(a)
-            val nb = normalizeCompareKey(b)
-            if (na.isEmpty() || nb.isEmpty()) return false
-            return na == nb
-        }
-
-        fun authorsCompatible(a: String?, b: String?): Boolean {
-            val na = normalizeCompareKey(a)
-            val nb = normalizeCompareKey(b)
-            if (na.isEmpty() || nb.isEmpty()) return true
-            return na == nb || na.contains(nb) || nb.contains(na)
-        }
-
         private const val PROGRESS_EQUALITY_EPSILON = 1e-4f
 
         val FEED_CAPABILITIES = BackendCapabilities(

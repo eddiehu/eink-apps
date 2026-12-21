@@ -175,7 +175,7 @@ internal class ArticleInlineImageDownloader(
 
     fun resolveCachedArticleImage(docId: String, rawSrc: String): ResolvedImageAsset? {
         val trimmed = rawSrc.trim()
-        if (!isSupportedHttpImageUrl(trimmed)) return null
+        if (!isSupportedHttpMediaUrl(trimmed, ContentDownloadManager.MAX_IMAGE_URL_CHARS)) return null
         val imgFile = resolveCachedInlineImageFile(docId, trimmed) ?: return null
         val dims = ImageHeaderSniffer.sniffFile(imgFile)
         val hasAnimatedMarker = runCatching {
@@ -205,7 +205,7 @@ internal class ArticleInlineImageDownloader(
                 }
             }
             .map { it.trim() }
-            .filter { isSupportedHttpImageUrl(it) }
+            .filter { isSupportedHttpMediaUrl(it, ContentDownloadManager.MAX_IMAGE_URL_CHARS) }
             .distinct()
             .take(ContentDownloadManager.MAX_INLINE_IMAGES_PER_ARTICLE)
             .toList()
@@ -311,7 +311,7 @@ internal class ArticleInlineImageDownloader(
                         currentCoroutineContext().ensureActive()
                         if (shouldAbort()) return@withPermit
                         val imgUrl = rawUrl.trim()
-                        if (!isSupportedHttpImageUrl(imgUrl)) return@withPermit
+                        if (!isSupportedHttpMediaUrl(imgUrl, ContentDownloadManager.MAX_IMAGE_URL_CHARS)) return@withPermit
                         val urlStem = safeImageStem(imgDir, imgDirCanonical, imgUrl) ?: return@withPermit
                         val targetImgFile = File(imgDir, "$urlStem$targetSuffix")
                         if (targetImgFile.exists() && targetImgFile.length() > 0L) return@withPermit
@@ -579,7 +579,7 @@ internal class ArticleInlineImageDownloader(
                                     return@withPermit
                                 }
                                 val imgUrl = rawUrl.trim()
-                                if (!isSupportedHttpImageUrl(imgUrl)) return@withPermit
+                                if (!isSupportedHttpMediaUrl(imgUrl, ContentDownloadManager.MAX_IMAGE_URL_CHARS)) return@withPermit
                                 val urlStem = safeImageStem(imgDir, imgDirCanonical, imgUrl) ?: return@withPermit
                                 val fullResFile = File(imgDir, "$urlStem$activeFullSuffix")
                                 val previewFile = File(imgDir, "$urlStem$activePreviewSuffix")
@@ -897,10 +897,11 @@ internal class ArticleInlineImageDownloader(
             }
             val trimmedSrc = src.trim()
             val trimmedFallback = fallbackAnimatedUrl?.trim()?.takeIf {
-                isSupportedHttpImageUrl(it) && GifFirstFrameExtractor.isLikelyAnimatedUrl(it)
+                isSupportedHttpMediaUrl(it, ContentDownloadManager.MAX_IMAGE_URL_CHARS) &&
+                    GifFirstFrameExtractor.isLikelyAnimatedUrl(it)
             }
             val cacheKeyUrl = when {
-                isSupportedHttpImageUrl(trimmedSrc) &&
+                isSupportedHttpMediaUrl(trimmedSrc, ContentDownloadManager.MAX_IMAGE_URL_CHARS) &&
                     (trimmedFallback == null || GifFirstFrameExtractor.isLikelyAnimatedUrl(trimmedSrc)) -> trimmedSrc
                 trimmedFallback != null -> trimmedFallback
                 else -> candidates.first()
@@ -1083,10 +1084,6 @@ internal class ArticleInlineImageDownloader(
         stem
     }.getOrNull()
 
-    private fun isSupportedHttpImageUrl(url: String): Boolean =
-        url.length in 8..ContentDownloadManager.MAX_IMAGE_URL_CHARS &&
-            (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true))
-
     private fun hasFreshFailureMarker(markerFile: File, currentMs: Long = nowMs()): Boolean =
         CacheFailureMarkers.isFresh(markerFile, currentMs, ContentDownloadManager.FAILURE_MARKER_TTL_MS)
 
@@ -1111,7 +1108,10 @@ internal class ArticleInlineImageDownloader(
                 ContentDownloadManager.LEGACY_ANIMATED_FAIL_MARKER_SUFFIX,
             ).delete()
         }
-        if (rawSrc.isNotEmpty() && rawSrc != cacheKeyUrl && isSupportedHttpImageUrl(rawSrc)) {
+        if (rawSrc.isNotEmpty() &&
+            rawSrc != cacheKeyUrl &&
+            isSupportedHttpMediaUrl(rawSrc, ContentDownloadManager.MAX_IMAGE_URL_CHARS)
+        ) {
             runCatching {
                 SafeKey.resolveChildFile(
                     animatedMediaCacheDir,

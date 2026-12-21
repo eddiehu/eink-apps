@@ -7,6 +7,7 @@ import com.epod.common.redactUrlForError as sharedRedactUrlForError
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
 import com.epod.reader.backends.common.executeMapped
+import com.epod.reader.backends.common.mapHttpError
 import com.epod.common.isSameOriginAs
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
@@ -358,7 +359,7 @@ class OkHttpAssetDownloader internal constructor(
         if (!includeAccountAuthIfSameOrigin || account == null) return null
         val origin = baseOriginForAccount(account) ?: return null
         if (!isSameOrigin(targetUrl, origin)) return null
-        return RateLimitKey.of(account.provider, origin.host, account.id)
+        return RateLimitKey.forAccount(account, origin.host)
     }
 
     private fun maybeAttachAuthorizedLocalOriginTag(
@@ -406,18 +407,13 @@ class OkHttpAssetDownloader internal constructor(
     }
 
     private fun mapAssetHttpError(statusCode: Int, message: String): BackendException =
-        when {
-            statusCode == 401 -> BackendException.Unauthorized(401, message)
-            statusCode == 429 -> BackendException.RateLimited(null, message)
-            statusCode in 400..499 -> BackendException.PermanentProtocol(statusCode, message)
-            statusCode >= 500 -> BackendException.TransientServer(statusCode, message)
-            else -> BackendException.PermanentProtocol(statusCode, message)
-        }
+        mapHttpError(statusCode, message, unauthorizedCodes = ASSET_UNAUTHORIZED_CODES)
 
     companion object {
         const val DEFAULT_READWISE_BASE_URL = "https://readwise.io"
         const val DEFAULT_FEEDBIN_BASE_URL = "https://api.feedbin.com"
         const val MAX_RANGE_200_FALLBACK_BYTES = 1024 * 1024
+        private val ASSET_UNAUTHORIZED_CODES = setOf(401)
 
         internal fun redactUrlForError(rawUrl: String, parsed: HttpUrl? = null): String =
             sharedRedactUrlForError(rawUrl, parsed)

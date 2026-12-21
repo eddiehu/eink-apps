@@ -1,18 +1,20 @@
 package com.epod.reader.backends.feedbin
 
-import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.common.BoundedResponseReader
+import com.epod.common.isSameOriginAs
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.executeMapped
-import com.epod.common.isSameOriginAs
+import com.epod.reader.backends.common.mapHttpError as mapCommonHttpError
 import com.epod.reader.backends.common.mapStandardHttpError
+import com.epod.reader.backends.common.readResponseBodyOrThrow
+import com.epod.reader.backends.common.throwHttpError
+import com.epod.reader.backends.common.withSameOriginTag
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException
-import com.epod.reader.backends.model.ProviderType
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -70,13 +72,7 @@ internal class FeedbinApiClient(
             when {
                 response.code == 200 || response.code == 204 -> true
                 response.code == 401 || response.code == 403 -> false
-                else -> {
-                    val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                    throw mapHttpError(
-                        statusCode = response.code,
-                        message = "Feedbin auth failed (HTTP ${response.code}): ${errBody.take(200)}",
-                    )
-                }
+                else -> throwHttpError(response, "Feedbin auth", MAX_ERROR_BODY_BYTES, ::mapHttpError)
             }
         }
     }
@@ -123,14 +119,13 @@ internal class FeedbinApiClient(
             if (response.code == 404 || response.code == 403) {
                 return@executeApiRequest null
             }
-            if (!response.isSuccessful) {
-                val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapHttpError(
-                    statusCode = response.code,
-                    message = "Feedbin feed lookup failed (HTTP ${response.code}): ${errBody.take(200)}",
-                )
-            }
-            val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "Feedbin feed")
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "Feedbin feed lookup",
+                maxBytes = maxJsonResponseBytes,
+                maxErrorBytes = MAX_ERROR_BODY_BYTES,
+                errorMapper = ::mapHttpError,
+            )
             SharedJson.json.decodeFromString(FeedbinFeedDto.serializer(), body)
         }
     }
@@ -246,14 +241,13 @@ internal class FeedbinApiClient(
             },
         ) { response ->
             if (response.code == 404 || response.code == 410) return@executeApiRequest null
-            if (!response.isSuccessful) {
-                val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapHttpError(
-                    statusCode = response.code,
-                    message = "Feedbin entry fetch failed (HTTP ${response.code}): ${errBody.take(200)}",
-                )
-            }
-            val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "Feedbin entry")
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "Feedbin entry fetch",
+                maxBytes = maxJsonResponseBytes,
+                maxErrorBytes = MAX_ERROR_BODY_BYTES,
+                errorMapper = ::mapHttpError,
+            )
             SharedJson.json.decodeFromString(FeedbinEntryDto.serializer(), body)
         }
     }
@@ -326,21 +320,13 @@ internal class FeedbinApiClient(
                     .build()
             },
         ) { response ->
-            if (response.code == 422) {
-                val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw BackendException.PermanentProtocol(
-                    statusCode = 422,
-                    message = "Feedbin Pages rejected URL (HTTP 422): ${errBody.take(200)}",
-                )
-            }
-            if (!response.isSuccessful) {
-                val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapHttpError(
-                    statusCode = response.code,
-                    message = "Feedbin create page failed (HTTP ${response.code}): ${errBody.take(200)}",
-                )
-            }
-            val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "Feedbin create page")
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "Feedbin create page",
+                maxBytes = maxJsonResponseBytes,
+                maxErrorBytes = MAX_ERROR_BODY_BYTES,
+                errorMapper = ::mapHttpError,
+            )
             SharedJson.json.decodeFromString(FeedbinEntryDto.serializer(), body)
         }
     }
@@ -366,14 +352,13 @@ internal class FeedbinApiClient(
             if (response.code == 401 || response.code == 403 || response.code == 404 || response.code == 410) {
                 return@executeApiRequest FeedbinExtractedFetchResult.Expired(response.code)
             }
-            if (!response.isSuccessful) {
-                val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapNonAuthError(
-                    statusCode = response.code,
-                    message = "Extracted content fetch failed (HTTP ${response.code}): ${errBody.take(200)}",
-                )
-            }
-            val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "Feedbin extracted content")
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "Extracted content fetch",
+                maxBytes = maxJsonResponseBytes,
+                maxErrorBytes = MAX_ERROR_BODY_BYTES,
+                errorMapper = ::mapNonAuthError,
+            )
             if (body.isBlank()) {
                 return@executeApiRequest FeedbinExtractedFetchResult.Unavailable
             }
@@ -468,11 +453,7 @@ internal class FeedbinApiClient(
             },
         ) { response ->
             if (!response.isSuccessful) {
-                val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapHttpError(
-                    statusCode = response.code,
-                    message = "$opName failed (HTTP ${response.code}): ${errBody.take(200)}",
-                )
+                throwHttpError(response, opName, MAX_ERROR_BODY_BYTES, ::mapHttpError)
             }
             onSuccess(response)
         }
@@ -505,11 +486,7 @@ internal class FeedbinApiClient(
             },
         ) { response ->
             if (!response.isSuccessful) {
-                val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapHttpError(
-                    statusCode = response.code,
-                    message = "$opName failed (HTTP ${response.code}): ${errBody.take(200)}",
-                )
+                throwHttpError(response, opName, MAX_ERROR_BODY_BYTES, ::mapHttpError)
             }
             onSuccess(response)
         }
@@ -532,10 +509,7 @@ internal class FeedbinApiClient(
     private fun attachSameOriginAuth(builder: Request.Builder, targetUrl: HttpUrl, authHeader: String) {
         if (targetUrl.isSameOriginAs(baseHttpUrl)) {
             builder.header("Authorization", authHeader)
-            builder.tag(
-                SameOriginOnlyTag::class.java,
-                SameOriginOnlyTag(baseHttpUrl.scheme, baseHttpUrl.host, baseHttpUrl.port),
-            )
+            builder.withSameOriginTag(baseHttpUrl)
         }
     }
 
@@ -556,22 +530,13 @@ internal class FeedbinApiClient(
     }
 
     private fun rateLimitKeyFor(account: AccountRecord): RateLimitKey =
-        RateLimitKey.of(
-            provider = ProviderType.FEEDBIN,
-            serverHost = account.serverHost ?: baseHttpUrl.host,
-            accountId = account.id,
-        )
+        RateLimitKey.forAccount(account, account.serverHost ?: baseHttpUrl.host)
 
     private fun mapHttpError(statusCode: Int, message: String): BackendException =
         mapStandardHttpError(statusCode, message)
 
-    private fun mapNonAuthError(statusCode: Int, message: String): BackendException =
-        when {
-            statusCode == 429 -> BackendException.RateLimited(null, message)
-            statusCode in 400..499 -> BackendException.PermanentProtocol(statusCode, message)
-            statusCode >= 500 -> BackendException.TransientServer(statusCode, message)
-            else -> BackendException.PermanentProtocol(statusCode, message)
-        }
+    internal fun mapNonAuthError(statusCode: Int, message: String): BackendException =
+        mapCommonHttpError(statusCode, message, unauthorizedCodes = emptySet())
 
     companion object {
         const val DEFAULT_BASE_URL = "https://api.feedbin.com"

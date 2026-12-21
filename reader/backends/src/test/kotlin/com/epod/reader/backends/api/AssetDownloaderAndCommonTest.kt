@@ -539,4 +539,37 @@ class AssetDownloaderAndCommonTest {
         )
         assertNull(capturedRequests.last().tag(AuthorizedLocalOriginTag::class.java))
     }
+
+    @Test
+    fun `OkHttpAssetDownloader maps external CDN 403 to PermanentProtocol and only 401 to Unauthorized`() = runTest {
+        val downloader = OkHttpAssetDownloader(callFactory = okHttp)
+        val cdnUrl = s3CdnServer.url("/cdn/asset.jpg").toString()
+
+        s3CdnServer.enqueue(MockResponse().setResponseCode(403))
+        val rawErr403 = runCatching { downloader.fetchRawBytes(cdnUrl) }.exceptionOrNull()
+        assertTrue(rawErr403 is BackendException.PermanentProtocol && rawErr403.statusCode == 403)
+
+        s3CdnServer.enqueue(MockResponse().setResponseCode(403))
+        val streamErr403 = runCatching { downloader.streamRemoteAsset(cdnUrl) { it.readBytes() } }.exceptionOrNull()
+        assertTrue(streamErr403 is BackendException.PermanentProtocol && streamErr403.statusCode == 403)
+
+        val tempDir = Files.createTempDirectory("epod-dl-403").toFile()
+        try {
+            s3CdnServer.enqueue(MockResponse().setResponseCode(403))
+            val fileErr403 = runCatching {
+                downloader.downloadToFile(
+                    url = cdnUrl,
+                    destFile = File(tempDir, "out.bin"),
+                    resumePartFile = File(tempDir, "out.part"),
+                )
+            }.exceptionOrNull()
+            assertTrue(fileErr403 is BackendException.PermanentProtocol && fileErr403.statusCode == 403)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+
+        s3CdnServer.enqueue(MockResponse().setResponseCode(401))
+        val rawErr401 = runCatching { downloader.fetchRawBytes(cdnUrl) }.exceptionOrNull()
+        assertTrue(rawErr401 is BackendException.Unauthorized && rawErr401.statusCode == 401)
+    }
 }

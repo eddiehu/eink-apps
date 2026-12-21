@@ -1,5 +1,6 @@
 package com.epod.reader.engine
 
+import com.epod.reader.data.isSupportedHttpMediaUrl
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -224,7 +225,7 @@ object GifFirstFrameExtractor {
 
     private fun isSafeSubstackInnerAnimatedHttpsUrl(candidate: String): Boolean {
         if (!candidate.startsWith("https://", ignoreCase = true)) return false
-        if (!isSupportedHttpMediaUrl(candidate)) return false
+        if (!isSupportedHttpMediaUrl(candidate, MAX_MEDIA_URL_CHARS)) return false
         if (candidate.any { it.isWhitespace() }) return false
         val afterScheme = candidate.substring("https://".length)
         val authorityEnd = afterScheme.indexOfAny(charArrayOf('/', '?', '#'))
@@ -232,11 +233,6 @@ object GifFirstFrameExtractor {
         if (authority.isEmpty() || authority.contains('@')) return false
         return isLikelyAnimatedUrl(candidate)
     }
-
-    private fun isSupportedHttpMediaUrl(url: String): Boolean =
-        url.length in 8..MAX_MEDIA_URL_CHARS &&
-            (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) &&
-            url.none { it.code <= 0x1F || it.code == 0x7F }
 
     private fun hasGifPathOrFormatQuery(candidate: String): Boolean {
         val hashIdx = candidate.indexOf('#')

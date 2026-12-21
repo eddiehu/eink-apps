@@ -1,7 +1,10 @@
 package com.epod.reader.backends.common
 
+import com.epod.common.BoundedResponseReader
 import com.epod.common.ResponseTooLargeException
+import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ProviderType
 import java.io.IOException
@@ -15,6 +18,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import okhttp3.Call
+import okhttp3.HttpUrl
 import okhttp3.Request
 import okhttp3.Response
 
@@ -32,6 +36,15 @@ internal data class RateLimitKey(
             provider = provider,
             serverHost = serverHost.trim().lowercase(Locale.US),
             accountId = accountId,
+        )
+
+        fun forAccount(
+            account: AccountRecord,
+            host: String,
+        ): RateLimitKey = of(
+            provider = account.provider,
+            serverHost = host,
+            accountId = account.id,
         )
     }
 }
@@ -173,11 +186,58 @@ internal suspend fun <T> RateLimitExecutor.executeMapped(
     }
 }
 
+internal const val DEFAULT_MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024
+internal const val DEFAULT_MAX_ERROR_BODY_BYTES = 8 * 1024
+private val STANDARD_UNAUTHORIZED_CODES = setOf(401, 403)
+
+internal fun Request.Builder.withSameOriginTag(origin: HttpUrl): Request.Builder =
+    tag(
+        SameOriginOnlyTag::class.java,
+        SameOriginOnlyTag(origin.scheme, origin.host, origin.port),
+    )
+
 internal fun mapStandardHttpError(statusCode: Int, message: String): BackendException =
-    when {
-        statusCode == 401 || statusCode == 403 -> BackendException.Unauthorized(statusCode, message)
-        statusCode == 429 -> BackendException.RateLimited(null, message)
-        statusCode in 400..499 -> BackendException.PermanentProtocol(statusCode, message)
-        statusCode >= 500 -> BackendException.TransientServer(statusCode, message)
-        else -> BackendException.PermanentProtocol(statusCode, message)
+    mapHttpError(statusCode, message, unauthorizedCodes = STANDARD_UNAUTHORIZED_CODES)
+
+internal fun mapHttpError(
+    statusCode: Int,
+    message: String,
+    unauthorizedCodes: Set<Int> = STANDARD_UNAUTHORIZED_CODES,
+): BackendException = when {
+    statusCode in unauthorizedCodes -> BackendException.Unauthorized(statusCode, message)
+    statusCode == 429 -> BackendException.RateLimited(null, message)
+    statusCode in 400..499 -> BackendException.PermanentProtocol(statusCode, message)
+    statusCode >= 500 -> BackendException.TransientServer(statusCode, message)
+    else -> BackendException.PermanentProtocol(statusCode, message)
+}
+
+internal fun throwHttpError(
+    response: Response,
+    opName: String,
+    maxErrorBytes: Int = DEFAULT_MAX_ERROR_BODY_BYTES,
+    errorMapper: (statusCode: Int, message: String) -> BackendException = ::mapStandardHttpError,
+): Nothing {
+    val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, maxErrorBytes)
+    throw errorMapper(
+        response.code,
+        "$opName failed (HTTP ${response.code}): ${errBody.take(200)}",
+    )
+}
+
+internal fun readResponseBodyOrThrow(
+    response: Response,
+    opName: String,
+    maxBytes: Int = DEFAULT_MAX_JSON_RESPONSE_BYTES,
+    maxErrorBytes: Int = DEFAULT_MAX_ERROR_BODY_BYTES,
+    errorMapper: (statusCode: Int, message: String) -> BackendException = ::mapStandardHttpError,
+): String {
+    if (!response.isSuccessful) {
+        throwHttpError(
+            response = response,
+            opName = opName,
+            maxErrorBytes = maxErrorBytes,
+            errorMapper = errorMapper,
+        )
     }
+    return BoundedResponseReader.readUtf8(response.body, maxBytes, "$opName response")
+}

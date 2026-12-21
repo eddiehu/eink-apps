@@ -2453,4 +2453,25 @@ class ContentDownloadManagerTest {
         assertTrue(corruptErr is IllegalStateException)
         assertFalse(harness.downloadManager.bookEpubFile("b_corrupt").exists())
     }
+
+    @Test
+    fun isSupportedHttpMediaUrl_acceptsHttpHttpsAndRejectsControlCharsAndNonHttp() {
+        assertTrue(isSupportedHttpMediaUrl("http://example.com/a.jpg"))
+        assertTrue(isSupportedHttpMediaUrl("HTTPS://cdn.example.com/img.png?w=600"))
+
+        assertFalse(isSupportedHttpMediaUrl("ftp://example.com/a.jpg"))
+        assertFalse(isSupportedHttpMediaUrl("javascript:alert(1)"))
+        assertFalse(isSupportedHttpMediaUrl("file:///sdcard/a.png"))
+        assertFalse(isSupportedHttpMediaUrl("http://"))
+        assertFalse(isSupportedHttpMediaUrl("https://example.com/${"a".repeat(2050)}"))
+
+        for (code in 0x00..0x1F) {
+            val ch = code.toChar()
+            assertFalse(
+                "Control char 0x${code.toString(16)} must be rejected",
+                isSupportedHttpMediaUrl("https://example.com/a${ch}b.png"),
+            )
+        }
+        assertFalse(isSupportedHttpMediaUrl("https://example.com/a\u007Fb.png"))
+    }
 }

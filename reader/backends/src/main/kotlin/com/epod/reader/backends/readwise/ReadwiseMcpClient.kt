@@ -1,18 +1,16 @@
 package com.epod.reader.backends.readwise
 
-import com.epod.reader.backends.api.SameOriginOnlyTag
-import com.epod.common.BoundedResponseReader
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.executeMapped
-import com.epod.reader.backends.common.mapStandardHttpError
+import com.epod.reader.backends.common.readResponseBodyOrThrow
+import com.epod.reader.backends.common.withSameOriginTag
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BookSessionRecord
-import com.epod.reader.backends.model.ProviderType
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -433,18 +431,11 @@ internal class ReadwiseMcpClient(
             ) {
                 throw McpSessionExpiredException("MCP session expired (HTTP ${response.code})")
             }
-            if (!response.isSuccessful) {
-                val errorBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapStandardHttpError(
-                    statusCode = response.code,
-                    message = "MCP HTTP ${response.code}: ${errorBody.take(200)}",
-                )
-            }
-
-            val rawBody = BoundedResponseReader.readUtf8(
-                body = response.body,
+            val rawBody = readResponseBodyOrThrow(
+                response = response,
+                opName = "MCP",
                 maxBytes = MAX_MCP_RESPONSE_BYTES,
-                label = "MCP response",
+                maxErrorBytes = MAX_ERROR_BODY_BYTES,
             )
             val contentType = response.header("Content-Type").orEmpty().lowercase()
             val envelope = parseRpcEnvelope(rawBody, contentType, expectedId)
@@ -469,13 +460,10 @@ internal class ReadwiseMcpClient(
         buildRequest: () -> Request,
         onResponse: (okhttp3.Response) -> T,
     ): T = rateLimitExecutor.executeMapped(
-        key = RateLimitKey.of(ProviderType.READWISE, endpointHost, account.id),
+        key = RateLimitKey.forAccount(account, endpointHost),
         buildRequest = {
             buildRequest().newBuilder()
-                .tag(
-                    SameOriginOnlyTag::class.java,
-                    SameOriginOnlyTag(endpointHttpUrl.scheme, endpointHttpUrl.host, endpointHttpUrl.port),
-                )
+                .withSameOriginTag(endpointHttpUrl)
                 .build()
         },
         callFactory = callFactory,

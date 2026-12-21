@@ -3,7 +3,6 @@ package com.epod.reader.backends.greader
 import com.epod.reader.backends.api.AccountCredentialsUpdater
 import com.epod.reader.backends.api.AuthorizedLocalOriginTag
 import com.epod.reader.backends.api.LocalOriginAuthProbeTag
-import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.common.BoundedResponseReader
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
@@ -13,12 +12,14 @@ import com.epod.common.isAllowedLocalCleartextHost
 import com.epod.common.isLocalOrPrivateHost
 import com.epod.common.isSameOriginAs
 import com.epod.reader.backends.common.mapStandardHttpError
+import com.epod.reader.backends.common.readResponseBodyOrThrow
+import com.epod.reader.backends.common.throwHttpError
+import com.epod.reader.backends.common.withSameOriginTag
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BulkMutationOutcome
-import com.epod.reader.backends.model.ProviderType
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -124,14 +125,13 @@ internal class GReaderApiClient(
                     message = parsedError ?: "Invalid Google Reader credentials (HTTP ${response.code})",
                 )
             }
-            if (!response.isSuccessful) {
-                val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapHttpError(
-                    statusCode = response.code,
-                    message = "ClientLogin failed (HTTP ${response.code}): ${errBody.take(200)}",
-                )
-            }
-            val body = BoundedResponseReader.readUtf8(response.body, MAX_CLIENT_LOGIN_BODY_BYTES, "ClientLogin")
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "ClientLogin",
+                maxBytes = MAX_CLIENT_LOGIN_BODY_BYTES,
+                maxErrorBytes = MAX_ERROR_BODY_BYTES,
+                errorMapper = ::mapHttpError,
+            )
             parseClientLoginAuthToken(body)
         }
     }
@@ -148,14 +148,13 @@ internal class GReaderApiClient(
                 baseHttpUrl = baseHttpUrl,
                 buildRequest = { token -> buildAuthorizedGet(url, baseHttpUrl, token) },
             ) { response ->
-                if (!response.isSuccessful) {
-                    val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                    throw mapHttpError(
-                        statusCode = response.code,
-                        message = "GReader subscription/list failed (HTTP ${response.code}): ${errBody.take(200)}",
-                    )
-                }
-                val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "GReader subscriptions")
+                val body = readResponseBodyOrThrow(
+                    response = response,
+                    opName = "GReader subscription/list",
+                    maxBytes = maxJsonResponseBytes,
+                    maxErrorBytes = MAX_ERROR_BODY_BYTES,
+                    errorMapper = ::mapHttpError,
+                )
                 if (body.isBlank()) {
                     emptyList()
                 } else {
@@ -208,14 +207,13 @@ internal class GReaderApiClient(
                 baseHttpUrl = baseHttpUrl,
                 buildRequest = { token -> buildAuthorizedGet(url, baseHttpUrl, token) },
             ) { response ->
-                if (!response.isSuccessful) {
-                    val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                    throw mapHttpError(
-                        statusCode = response.code,
-                        message = "GReader stream/items/ids failed (HTTP ${response.code}): ${errBody.take(200)}",
-                    )
-                }
-                val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "GReader item ids")
+                val body = readResponseBodyOrThrow(
+                    response = response,
+                    opName = "GReader stream/items/ids",
+                    maxBytes = maxJsonResponseBytes,
+                    maxErrorBytes = MAX_ERROR_BODY_BYTES,
+                    errorMapper = ::mapHttpError,
+                )
                 if (body.isBlank()) {
                     GReaderItemIdsResponseDto()
                 } else {
@@ -268,14 +266,14 @@ internal class GReaderApiClient(
             ) { response ->
                 if (response.code == 405) {
                     null
-                } else if (!response.isSuccessful) {
-                    val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                    throw mapHttpError(
-                        statusCode = response.code,
-                        message = "GReader stream/items/contents failed (HTTP ${response.code}): ${errBody.take(200)}",
-                    )
                 } else {
-                    val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "GReader contents")
+                    val body = readResponseBodyOrThrow(
+                        response = response,
+                        opName = "GReader stream/items/contents",
+                        maxBytes = maxJsonResponseBytes,
+                        maxErrorBytes = MAX_ERROR_BODY_BYTES,
+                        errorMapper = ::mapHttpError,
+                    )
                     if (body.isBlank()) {
                         emptyList()
                     } else {
@@ -299,14 +297,13 @@ internal class GReaderApiClient(
                         baseHttpUrl = baseHttpUrl,
                         buildRequest = { token -> buildAuthorizedGet(getUrl, baseHttpUrl, token) },
                     ) { response ->
-                        if (!response.isSuccessful) {
-                            val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                            throw mapHttpError(
-                                statusCode = response.code,
-                                message = "GReader GET stream/items/contents failed (HTTP ${response.code}): ${errBody.take(200)}",
-                            )
-                        }
-                        val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "GReader contents")
+                        val body = readResponseBodyOrThrow(
+                            response = response,
+                            opName = "GReader GET stream/items/contents",
+                            maxBytes = maxJsonResponseBytes,
+                            maxErrorBytes = MAX_ERROR_BODY_BYTES,
+                            errorMapper = ::mapHttpError,
+                        )
                         if (body.isBlank()) {
                             emptyList()
                         } else {
@@ -352,15 +349,13 @@ internal class GReaderApiClient(
                     .build()
             },
         ) { response ->
-            if (!response.isSuccessful) {
-                val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapHttpError(
-                    statusCode = response.code,
-                    message = "GReader write token fetch failed (HTTP ${response.code}): ${errBody.take(200)}",
-                )
-            }
-            val body = BoundedResponseReader.readUtf8(response.body, MAX_WRITE_TOKEN_BODY_BYTES, "GReader token")
-                .trim()
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "GReader write token fetch",
+                maxBytes = MAX_WRITE_TOKEN_BODY_BYTES,
+                maxErrorBytes = MAX_ERROR_BODY_BYTES,
+                errorMapper = ::mapHttpError,
+            ).trim()
             if (body.isEmpty()) {
                 throw BackendException.PermanentProtocol(500, "Empty GReader write token")
             }
@@ -599,20 +594,14 @@ internal class GReaderApiClient(
                 }
             }
             if (!response.isSuccessful) {
-                val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                if (response.code == 403) {
-                    throw BackendException.Unauthorized(403, "GReader edit-tag forbidden (HTTP 403): ${errBody.take(200)}")
-                }
-                if (response.code in 400..499 && response.code != 429) {
+                if (response.code in 400..499 && response.code != 403 && response.code != 429) {
+                    val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
                     return@executeAuthenticatedRequest EditTagAttemptResult.PermanentFailure(
                         response.code,
                         "GReader edit-tag failed (HTTP ${response.code}): ${errBody.take(200)}",
                     )
                 }
-                throw mapHttpError(
-                    statusCode = response.code,
-                    message = "GReader edit-tag failed (HTTP ${response.code}): ${errBody.take(200)}",
-                )
+                throwHttpError(response, "GReader edit-tag", MAX_ERROR_BODY_BYTES, ::mapHttpError)
             }
             // Plain-text response handling: accept trimmed "OK" or empty 200 without SharedJson
             val plainBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES).trim()
@@ -671,8 +660,9 @@ internal class GReaderApiClient(
                 if (onFinal401 != null) {
                     onFinal401(response)
                 } else {
-                    val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                    throw BackendException.Unauthorized(401, "GReader unauthorized after re-login: ${errBody.take(200)}")
+                    throwHttpError(response, "GReader unauthorized after re-login", MAX_ERROR_BODY_BYTES) { _, msg ->
+                        BackendException.Unauthorized(401, msg)
+                    }
                 }
             } else {
                 onResponse(response)
@@ -740,10 +730,7 @@ internal class GReaderApiClient(
         buildRequest = {
             val req = buildRequest()
             val builder = req.newBuilder()
-                .tag(
-                    SameOriginOnlyTag::class.java,
-                    SameOriginOnlyTag(expectedOrigin.scheme, expectedOrigin.host, expectedOrigin.port),
-                )
+                .withSameOriginTag(expectedOrigin)
             if (isLocalOrPrivateHost(expectedOrigin.host)) {
                 builder.tag(
                     AuthorizedLocalOriginTag::class.java,
@@ -808,11 +795,7 @@ internal class GReaderApiClient(
     }
 
     private fun rateLimitKeyFor(account: AccountRecord, baseHttpUrl: HttpUrl): RateLimitKey =
-        RateLimitKey.of(
-            provider = ProviderType.GREADER,
-            serverHost = account.serverHost ?: baseHttpUrl.host,
-            accountId = account.id,
-        )
+        RateLimitKey.forAccount(account, account.serverHost ?: baseHttpUrl.host)
 
     private fun mapHttpError(statusCode: Int, message: String): BackendException =
         mapStandardHttpError(statusCode, message)

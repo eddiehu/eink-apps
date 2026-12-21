@@ -1096,7 +1096,7 @@ class ContentDownloadManager(
                     val imgDirCanonical = imgDir.canonicalFile
                     for (rawImgUrl in remoteImageUrls) {
                         val trimmed = rawImgUrl.trim()
-                        if (!isSupportedHttpImageUrl(trimmed)) continue
+                        if (!isSupportedHttpMediaUrl(trimmed, MAX_IMAGE_URL_CHARS)) continue
                         runCatching {
                             val stem = SafeKey.toSafeFileStem(trimmed)
                             val candidateCanonical = File(imgDir, stem).canonicalFile
@@ -1226,10 +1226,6 @@ class ContentDownloadManager(
     }
 
     private fun isReadableZip(file: File): Boolean = bookDownloader.isReadableZip(file)
-
-    private fun isSupportedHttpImageUrl(url: String): Boolean =
-        url.length in 8..MAX_IMAGE_URL_CHARS &&
-            (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true))
 
     internal fun capHtmlUtf8Bytes(html: String, maxBytes: Int = MAX_HTML_BYTES): String {
         if (maxBytes <= 0 || html.isEmpty()) return ""
