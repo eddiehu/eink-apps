@@ -8,6 +8,7 @@ import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
 import com.epod.reader.backends.common.executeMapped
 import com.epod.reader.backends.common.mapHttpError
+import com.epod.reader.backends.common.withSameOriginTag
 import com.epod.common.isSameOriginAs
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
@@ -407,6 +408,7 @@ class OkHttpAssetDownloader internal constructor(
             is AuthCredentials.MinifluxAuth -> {
                 if (creds.apiToken.isNotBlank()) {
                     builder.header("X-Auth-Token", creds.apiToken)
+                    builder.withSameOriginTag(baseOrigin)
                 }
             }
         }

@@ -5,6 +5,7 @@ import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.buildLocalDocId
@@ -128,6 +129,68 @@ class SyncCoordinatorMinifluxTest {
         harness.documentDao.upsert(noFeedDoc)
         assertNull(harness.syncCoordinator.isFeedAutoFullTextEnabled(noFeedDoc))
         assertNull(harness.syncCoordinator.setFeedAutoFullText(noFeedDoc.id, true))
+
+        // Non-FEED (TabSlot.LATER) doc -> returns null even when feedId is set
+        val laterDoc = doc.copy(
+            id = buildLocalDocId(account, "103"),
+            remoteId = "103",
+            tabSlot = TabSlot.LATER.name,
+            location = DocumentLocations.LATER,
+            feedId = "42",
+        )
+        harness.documentDao.upsert(laterDoc)
+        assertNull(harness.syncCoordinator.isFeedAutoFullTextEnabled(laterDoc))
+        assertNull(harness.syncCoordinator.setFeedAutoFullText(laterDoc.id, true))
+        assertEquals(1, feedBackend.setAutoFullTextCalls.size)
+
+        // Backend without supportsPerFeedAutoFullText -> returns null without invoking backend
+        val unsupportedBackend = FakeFeedBackend(
+            capabilities = minifluxCapabilities(supportsPerFeedAutoFullText = false),
+        ).apply {
+            autoFullTextByFeedId["42"] = true
+        }
+        val unsupportedHarness = buildHarness(ioDispatcher, unsupportedBackend, account, listOf(doc))
+        assertNull(unsupportedHarness.syncCoordinator.isFeedAutoFullTextEnabled(doc))
+        assertNull(unsupportedHarness.syncCoordinator.setFeedAutoFullText(docId, true))
+        assertTrue(unsupportedBackend.setAutoFullTextCalls.isEmpty())
+    }
+
+    @Test
+    fun fetchAndStoreFullArticle_minifluxFeedDoc_downloadsAndMarksFullTextFetched() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val account = testMinifluxAccount()
+        val docId = buildLocalDocId(account, "101")
+        val doc = ReaderDocumentEntity(
+            id = docId,
+            tabSlot = TabSlot.FEED.name,
+            providerId = ProviderType.MINIFLUX.id,
+            accountId = account.id.value,
+            remoteId = "101",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Miniflux Story",
+            feedId = "42",
+            sourceUrl = "https://blog.example.com/post-1",
+            sourceName = "Example Blog",
+            isFullTextFetched = false,
+        )
+        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+            fullArticleById["101"] = ExtractedArticleContent(
+                htmlContent = "<article><p>Fetched full Miniflux text</p></article>",
+                wordCount = 4,
+            )
+        }
+        val harness = buildHarness(ioDispatcher, feedBackend, account, listOf(doc))
+
+        val updated = harness.syncCoordinator.fetchAndStoreFullArticle(docId)
+
+        assertNotNull(updated)
+        assertTrue(updated!!.isFullTextFetched)
+        assertTrue(updated.isDownloaded)
+        assertNotNull(updated.localContentPath)
+        val savedHtml = java.io.File(updated.localContentPath!!).readText()
+        assertTrue(savedHtml.contains("Fetched full Miniflux text"))
+        assertEquals(listOf("101" to null), feedBackend.fetchFullArticleCalls)
     }
 
     @Test

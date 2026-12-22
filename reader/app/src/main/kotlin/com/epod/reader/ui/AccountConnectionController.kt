@@ -322,6 +322,21 @@ internal class AccountConnectionController(
                 }
                 return
             }
+            if (existingForReauth.provider == ProviderType.MINIFLUX) {
+                val existingMiniflux = existingForReauth.credentials as? AuthCredentials.MinifluxAuth
+                if (existingMiniflux != null &&
+                    existingMiniflux.username.isNotBlank() &&
+                    !existingForReauth.credentials.matchesAccountIdentity(result.credentials)
+                ) {
+                    updateConnectSourceState {
+                        it.copy(
+                            isSubmitting = false,
+                            errorMessage = "API key belongs to a different Miniflux user. Enter an API key for ${existingMiniflux.username} or add a new account.",
+                        )
+                    }
+                    return
+                }
+            }
             completeAccountReauthInPlace(
                 existing = existingForReauth,
                 displayLabel = result.displayLabel,

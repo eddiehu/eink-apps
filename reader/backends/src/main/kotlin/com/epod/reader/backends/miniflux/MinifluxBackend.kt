@@ -21,6 +21,10 @@ import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 internal class MinifluxBackend(
     private val apiClient: MinifluxApiClient,
@@ -45,7 +49,15 @@ internal class MinifluxBackend(
         val truncated: Boolean,
     )
 
+    private class AccountCrawlerMutationTracker {
+        var version: Long = 0L
+        var activeFetches: Int = 0
+        val overrides: HashMap<String, Pair<Long, Boolean>> = HashMap()
+    }
+
+    private val crawlerStateMutex = Mutex()
     private val crawlerStateCache = ConcurrentHashMap<AccountId, CachedCrawlerState>()
+    private val accountCrawlerMutations = HashMap<AccountId, AccountCrawlerMutationTracker>()
 
     fun feedCapabilities(): BackendCapabilities = FEED_CAPABILITIES
 
@@ -155,16 +167,56 @@ internal class MinifluxBackend(
         val syncStartedMs = nowMs()
         val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
 
-        val feeds = apiClient.fetchFeeds(account)
-        val feedsById = HashMap<Long, MinifluxFeedDto>(feeds.size)
-        val crawlerFeedIds = LinkedHashSet<String>()
-        for (feed in feeds) {
-            feedsById[feed.id] = feed
-            if (feed.crawler) {
-                crawlerFeedIds.add(feed.id.toString())
+        val preFetchVersion = crawlerStateMutex.withLock {
+            val tracker = accountCrawlerMutations.getOrPut(account.id) { AccountCrawlerMutationTracker() }
+            tracker.activeFetches += 1
+            tracker.version
+        }
+        var fetchAccountedFor = false
+        val feedsById: Map<Long, MinifluxFeedDto>
+        val crawlerFeedIds: Set<String>
+        try {
+            val feeds = apiClient.fetchFeeds(account)
+            val localFeedsById = HashMap<Long, MinifluxFeedDto>(feeds.size)
+            val fetchedCrawlerFeedIds = LinkedHashSet<String>()
+            for (feed in feeds) {
+                localFeedsById[feed.id] = feed
+                if (feed.crawler) {
+                    fetchedCrawlerFeedIds.add(feed.id.toString())
+                }
+            }
+            feedsById = localFeedsById
+            crawlerFeedIds = crawlerStateMutex.withLock {
+                fetchAccountedFor = true
+                val merged = LinkedHashSet(fetchedCrawlerFeedIds)
+                val tracker = accountCrawlerMutations[account.id]
+                if (tracker != null) {
+                    tracker.activeFetches = (tracker.activeFetches - 1).coerceAtLeast(0)
+                    for ((feedIdKey, versionAndEnabled) in tracker.overrides) {
+                        val (overrideVersion, enabled) = versionAndEnabled
+                        if (overrideVersion > preFetchVersion) {
+                            if (enabled) merged.add(feedIdKey) else merged.remove(feedIdKey)
+                        }
+                    }
+                    if (tracker.activeFetches == 0) {
+                        tracker.overrides.entries.removeAll { it.value.first <= preFetchVersion }
+                    }
+                }
+                persistCrawlerStateLocked(account.id, merged)
+                merged
+            }
+        } finally {
+            if (!fetchAccountedFor) {
+                withContext(NonCancellable) {
+                    crawlerStateMutex.withLock {
+                        val tracker = accountCrawlerMutations[account.id]
+                        if (tracker != null) {
+                            tracker.activeFetches = (tracker.activeFetches - 1).coerceAtLeast(0)
+                        }
+                    }
+                }
             }
         }
-        persistCrawlerState(account.id, crawlerFeedIds)
 
         val prevExtras = decodeTabSyncExtras(syncState?.providerExtrasJson)
         val isFullSync = forceFullSync ||
@@ -418,13 +470,30 @@ internal class MinifluxBackend(
         val removedRemoteIds = LinkedHashSet<String>()
         val activeEntries = ArrayList<MinifluxEntryDto>(mergedDelta.size)
         var nextChangedAtSec = prevExtras.lastChangedAtSec
-        var nextMaxEntryId = prevExtras.lastMaxEntryId
-
-        for (entry in mergedDelta.values) {
-            if (entry.id > nextMaxEntryId) nextMaxEntryId = entry.id
+        for (entry in changedResult.entries) {
+            if (entry.id <= 0L) continue
             val entryChangedSec = resolveEntryChangedSec(entry)
             if (entryChangedSec > nextChangedAtSec) nextChangedAtSec = entryChangedSec
+        }
+        if (!changedResult.truncated) {
+            for (entry in afterIdResult.entries) {
+                if (entry.id <= 0L) continue
+                val entryChangedSec = resolveEntryChangedSec(entry)
+                if (entryChangedSec > nextChangedAtSec) nextChangedAtSec = entryChangedSec
+            }
+        }
 
+        var nextMaxEntryId = prevExtras.lastMaxEntryId
+        for (entry in afterIdResult.entries) {
+            if (entry.id > nextMaxEntryId) nextMaxEntryId = entry.id
+        }
+        if (!afterIdResult.truncated) {
+            for (entry in changedResult.entries) {
+                if (entry.id > nextMaxEntryId) nextMaxEntryId = entry.id
+            }
+        }
+
+        for (entry in mergedDelta.values) {
             val statusLower = entry.status.trim().lowercase(Locale.US)
             when (statusLower) {
                 STATUS_UNREAD -> {
@@ -735,15 +804,20 @@ internal class MinifluxBackend(
             feedId = numericFeedId,
             crawler = enabled,
         )
-        val current = readCrawlerState(account.id)
-        val nextIds = LinkedHashSet(current.crawlerFeedIds)
         val canonicalId = numericFeedId.toString()
-        if (updatedFeed.crawler) {
-            nextIds.add(canonicalId)
-        } else {
-            nextIds.remove(canonicalId)
+        crawlerStateMutex.withLock {
+            val current = readCrawlerState(account.id)
+            val nextIds = LinkedHashSet(current.crawlerFeedIds)
+            if (updatedFeed.crawler) {
+                nextIds.add(canonicalId)
+            } else {
+                nextIds.remove(canonicalId)
+            }
+            val tracker = accountCrawlerMutations.getOrPut(account.id) { AccountCrawlerMutationTracker() }
+            tracker.version += 1L
+            tracker.overrides[canonicalId] = tracker.version to updatedFeed.crawler
+            persistCrawlerStateLocked(account.id, nextIds)
         }
-        persistCrawlerState(account.id, nextIds)
         return updatedFeed.crawler
     }
 
@@ -923,7 +997,7 @@ internal class MinifluxBackend(
         return state
     }
 
-    private suspend fun persistCrawlerState(
+    private suspend fun persistCrawlerStateLocked(
         accountId: AccountId,
         crawlerFeedIds: Set<String>,
     ) {

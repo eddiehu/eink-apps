@@ -23,10 +23,12 @@ import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.testMinifluxAccount
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -448,5 +450,183 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         assertFalse(stateOnB.isUpdatingFeedAutoFullText)
         assertNull(stateOnB.readerToastMessage)
         assertTrue(feedBackend.fetchFullArticleCalls.isEmpty())
+    }
+
+    @Test
+    fun reauthMiniflux_differentUserApiKey_failsAndPreservesExistingAccount_whileSameUserSucceeds() = runTest(testDispatcher) {
+        val existingAccount = testMinifluxAccount(
+            id = "mf_existing",
+            serverBaseUrl = "https://rss.example.com",
+            username = "alice",
+            apiToken = "alice_old_key",
+            needsReauth = true,
+        )
+        val accountStore = InMemoryAccountStore.singleAccount(existingAccount, TabSlot.FEED)
+        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities())
+        val minifluxProvider = FakeBackendProvider(
+            descriptor = createMinifluxDescriptor(feedBackend.capabilities),
+            feed = feedBackend,
+            authHandler = { submission ->
+                val serverToken = submission as AuthSubmission.ServerToken
+                val resolvedUser = if (serverToken.rawToken.trim() == "bob_key") "bob" else "alice"
+                AuthVerificationResult.Success(
+                    displayLabel = resolvedUser,
+                    serverHost = "rss.example.com",
+                    credentials = AuthCredentials.MinifluxAuth(
+                        serverBaseUrl = serverToken.serverUrl.trim().trimEnd('/'),
+                        username = resolvedUser,
+                        apiToken = serverToken.rawToken.trim(),
+                    ),
+                )
+            },
+        )
+        val harness = createHarness(
+            accountStore = accountStore,
+            feedBackend = feedBackend,
+            backendRegistry = FakeBackendRegistry(listOf(minifluxProvider)),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.MINIFLUX,
+            targetTab = TabSlot.FEED,
+            reauthAccountId = existingAccount.id,
+            returnToAccounts = true,
+        )
+        harness.viewModel.updateConnectSourceToken("bob_key")
+        harness.viewModel.submitConnectSource()
+        advanceUntilIdle()
+
+        val afterWrongUser = harness.viewModel.uiState.value
+        assertTrue(afterWrongUser.route is AppRoute.ConnectSource)
+        val connectAfterWrong = afterWrongUser.connectSourceState!!
+        assertFalse(connectAfterWrong.isSubmitting)
+        assertTrue(
+            "Expected user mismatch error, got: ${connectAfterWrong.errorMessage}",
+            connectAfterWrong.errorMessage.orEmpty().contains("different Miniflux user") &&
+                connectAfterWrong.errorMessage.orEmpty().contains("alice"),
+        )
+        val untouched = harness.accountStore.accountFor(existingAccount.id)!!
+        assertTrue(untouched.needsReauth)
+        assertEquals("alice", untouched.displayLabel)
+        assertEquals("alice_old_key", (untouched.credentials as AuthCredentials.MinifluxAuth).apiToken)
+
+        // Same user rotating API key on same server succeeds in place
+        harness.viewModel.updateConnectSourceToken("alice_rotated_key")
+        harness.viewModel.submitConnectSource()
+        advanceUntilIdle()
+
+        assertEquals(AppRoute.Accounts, harness.viewModel.uiState.value.route)
+        val rotated = harness.accountStore.accountFor(existingAccount.id)!!
+        assertFalse(rotated.needsReauth)
+        assertEquals("alice", rotated.displayLabel)
+        assertEquals("alice_rotated_key", (rotated.credentials as AuthCredentials.MinifluxAuth).apiToken)
+    }
+
+    @Test
+    fun setActiveFeedAutoFullText_reopenAndRetoggleRace_andCapabilityDrop_maintainUpdatingFlag() = runTest(testDispatcher) {
+        val account = testMinifluxAccount()
+        val call1Started = CompletableDeferred<Unit>()
+        val call1Gate = CompletableDeferred<Unit>()
+        val call1CleanupGate = CompletableDeferred<Unit>()
+        val call2Started = CompletableDeferred<Unit>()
+        val call2Gate = CompletableDeferred<Unit>()
+        val capDropStarted = CompletableDeferred<Unit>()
+        val capDropGate = CompletableDeferred<Unit>()
+        var callCount = 0
+
+        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+            autoFullTextByFeedId["42"] = false
+            setAutoFullTextHandler = { _, feedId, enabled ->
+                callCount += 1
+                when (callCount) {
+                    1 -> {
+                        call1Started.complete(Unit)
+                        try {
+                            call1Gate.await()
+                            enabled
+                        } finally {
+                            withContext(NonCancellable) {
+                                call1CleanupGate.await()
+                            }
+                        }
+                    }
+                    2 -> {
+                        call2Started.complete(Unit)
+                        call2Gate.await()
+                        autoFullTextByFeedId[feedId] = enabled
+                        enabled
+                    }
+                    else -> {
+                        capDropStarted.complete(Unit)
+                        capDropGate.await()
+                        autoFullTextByFeedId[feedId] = enabled
+                        enabled
+                    }
+                }
+            }
+        }
+        val docA = createMinifluxFeedDoc(
+            account = account,
+            remoteId = "601",
+            feedId = "42",
+            sourceName = "Feed A",
+            isFullTextFetched = true,
+        )
+        val registry = FakeBackendRegistry(
+            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+        )
+        val harness = createHarness(
+            accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            initialDocs = listOf(docA),
+        )
+        advanceUntilIdle()
+
+        // 1. Start job1, reopen docA (cancels job1, which parks in NonCancellable cleanup), immediately start job2
+        harness.viewModel.openDocument(docA)
+        advanceUntilIdle()
+        harness.viewModel.setActiveFeedAutoFullText(true)
+        assertTrue("Expected synchronous isUpdatingFeedAutoFullText=true", harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
+        runCurrent()
+        call1Started.await()
+
+        harness.viewModel.openDocument(docA)
+        assertFalse(harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
+        harness.viewModel.setActiveFeedAutoFullText(true)
+        assertTrue(harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
+        runCurrent()
+        call2Started.await()
+
+        // Release job1's cancellation finally -> MUST NOT clear job2's isUpdatingFeedAutoFullText
+        call1CleanupGate.complete(Unit)
+        runCurrent()
+        assertTrue(
+            "Cancelled prior job finally must not clear active job's isUpdatingFeedAutoFullText",
+            harness.viewModel.uiState.value.isUpdatingFeedAutoFullText,
+        )
+
+        // Complete job2 -> cleanly updates flag and clears isUpdatingFeedAutoFullText
+        call2Gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
+        assertTrue(harness.viewModel.uiState.value.isActiveFeedAutoFullText)
+
+        // 2. Dropping capabilities mid-flight (unbinding FEED tab) clears isUpdatingFeedAutoFullText immediately
+        harness.viewModel.setActiveFeedAutoFullText(false)
+        runCurrent()
+        capDropStarted.await()
+        assertTrue(harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
+        assertTrue(harness.viewModel.uiState.value.canToggleFeedAutoFullText)
+
+        harness.accountStore.unbindTab(TabSlot.FEED)
+        runCurrent()
+        assertFalse(harness.viewModel.uiState.value.canToggleFeedAutoFullText)
+        assertFalse(harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
+
+        capDropGate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
     }
 }

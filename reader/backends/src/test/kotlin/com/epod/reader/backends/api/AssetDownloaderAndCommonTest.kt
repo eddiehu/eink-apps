@@ -641,4 +641,56 @@ class AssetDownloaderAndCommonTest {
         assertNull(captured.last().tag(AuthorizedLocalOriginTag::class.java))
         assertNull(captured.last().header("X-Auth-Token"))
     }
+
+    @Test
+    fun `OkHttpAssetDownloader blocks cross-origin redirect for MinifluxAuth and never leaks X-Auth-Token`() = runTest {
+        val baseOrigin = sameOriginServer.url("").toString().trimEnd('/')
+        val guardedClient = okHttp.newBuilder()
+            .addNetworkInterceptor(
+                StrictTransportGuardInterceptor(
+                    isLocalCleartextOriginAllowed = { _, _, _ -> false },
+                    allowLoopbackHttpForTest = true,
+                ),
+            )
+            .build()
+        val downloader = OkHttpAssetDownloader(callFactory = guardedClient)
+        val mfAccount = AccountRecord(
+            id = AccountId("mf_redirect"),
+            provider = ProviderType.MINIFLUX,
+            displayLabel = "alice",
+            serverHost = sameOriginServer.hostName,
+            credentials = AuthCredentials.MinifluxAuth(
+                serverBaseUrl = baseOrigin,
+                username = "alice",
+                apiToken = "mf_secret_redirect_tok",
+            ),
+        )
+
+        sameOriginServer.enqueue(
+            MockResponse()
+                .setResponseCode(302)
+                .addHeader("Location", s3CdnServer.url("/stolen/cover.jpg").toString()),
+        )
+        s3CdnServer.enqueue(MockResponse().setResponseCode(200).setBody("should-not-reach"))
+
+        val err = runCatching {
+            downloader.fetchRawBytes(
+                url = "$baseOrigin/proxy/redirect-cover",
+                account = mfAccount,
+                includeAccountAuthIfSameOrigin = true,
+            )
+        }.exceptionOrNull()
+
+        assertTrue("Expected BackendException.Network from StrictTransportGuardInterceptor, got $err", err is BackendException.Network)
+        assertTrue(
+            "Expected off-origin redirect block message, got ${err?.message}",
+            err?.message.orEmpty().contains("Blocked off-origin redirect"),
+        )
+        val firstReq = sameOriginServer.takeRequest(1, TimeUnit.SECONDS)
+        assertEquals("mf_secret_redirect_tok", firstReq?.getHeader("X-Auth-Token"))
+        assertNull(
+            "Cross-origin redirect target must never receive request or X-Auth-Token",
+            s3CdnServer.takeRequest(150, TimeUnit.MILLISECONDS),
+        )
+    }
 }

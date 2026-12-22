@@ -10,6 +10,9 @@ import com.epod.reader.backends.api.DefaultBackendRegistry
 import com.epod.reader.backends.api.LocalOriginAuthProbeTag
 import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.reader.backends.api.StrictTransportGuardInterceptor
+import com.epod.reader.backends.auth.AccountExtrasReader
+import com.epod.reader.backends.common.IsoTimestamps
+import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.inMemoryJsonResponse
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
@@ -24,8 +27,13 @@ import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.backends.readRequestBodyUtf8
 import java.io.IOException
 import java.net.InetAddress
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -599,6 +607,186 @@ class MinifluxBackendTest {
         server.enqueue(MockResponse().setResponseCode(404))
         assertNull(backend.fetchFullArticleHtml(account, "99"))
         server.takeRequest()
+
+        // Seed cached crawler state for feed 30 (without embedded feed object in /v1/entries/{id})
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":30,"title":"Cached Crawler","crawler":true}"""))
+        assertTrue(backend.setFeedAutoFullText(account, "30", enabled = true))
+        server.takeRequest()
+
+        // fetchArticlesHtmlByIds -> deduplicates IDs, filters invalid IDs, skips 404/removed/blank, applies cached crawler fallback
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":80,"feed_id":30,"status":"unread","title":"Cached Full","content":"<p>Crawled body</p>"}""",
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":82,"feed_id":30,"status":"removed","title":"Removed","content":"<p>Gone</p>"}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":83,"feed_id":30,"status":"unread","title":"Blank","content":"   "}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"id":84,"feed_id":31,"status":"unread","title":"Excerpt","content":"<p>Short excerpt</p>"}""",
+            ),
+        )
+
+        val batch = backend.fetchArticlesHtmlByIds(
+            account = account,
+            remoteIds = listOf("80", " 80 ", "not-a-num", "0", "-5", "81", "82", "83", "84"),
+        )
+        assertEquals(listOf("80", "84"), batch.map { it.remoteId })
+        assertTrue("Expected cached crawler fallback for feed 30", batch[0].isFullTextContent)
+        assertEquals("<p>Crawled body</p>", batch[0].htmlContent)
+        assertFalse("Feed 31 is not in crawler cache", batch[1].isFullTextContent)
+        assertEquals("<p>Short excerpt</p>", batch[1].htmlContent)
+        assertEquals(
+            listOf("/v1/entries/80", "/v1/entries/81", "/v1/entries/82", "/v1/entries/83", "/v1/entries/84"),
+            List(5) { server.takeRequest().path },
+        )
+    }
+
+    @Test
+    fun `incremental sync does not advance truncated changed_after or after_entry_id watermarks across streams`() = runTest {
+        val backend = MinifluxBackend(
+            apiClient = MinifluxApiClient(okHttp),
+            accountExtrasStore = InMemoryAccountExtrasStore(),
+            nowMs = { 1_760_000_500_000L },
+            pageSize = 1,
+            maxDeltaPages = 1,
+        )
+        val account = testAccount()
+        val initialChangedSec = IsoTimestamps.parseEpochMs("2025-10-08T10:00:00Z") / 1_000L
+        val seedExtras = SharedJson.json.encodeToString(
+            MinifluxTabSyncExtras.serializer(),
+            MinifluxTabSyncExtras(
+                initialized = true,
+                lastChangedAtSec = initialChangedSec,
+                lastMaxEntryId = 200L,
+            ),
+        )
+        val prevState = TabSyncState(
+            accountId = account.id.value,
+            lastSyncWatermark = "2025-10-08T10:00:00Z",
+            backfillCompleted = true,
+            providerExtrasJson = seedExtras,
+        )
+
+        // Direction 1: changed_after is truncated at 10:10:00Z while after_entry_id has a newer 12:00:00Z entry ->
+        // lastChangedAtSec must stay at 10:10:00Z (not jump to 12:00:00Z).
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"title":"Feed A","crawler":false}]"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"total":5,"entries":[{"id":150,"feed_id":10,"status":"read","title":"Changed 1","changed_at":"2025-10-08T10:10:00Z"}]}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"total":1,"entries":[{"id":250,"feed_id":10,"status":"unread","title":"New 250","changed_at":"2025-10-08T12:00:00Z"}]}""",
+            ),
+        )
+        val res1 = backend.syncFeed(account, prevState, forceFullSync = false, feedWindowCutoffMs = 1_757_408_000_000L)
+        repeat(3) { server.takeRequest() }
+        val extras1 = SharedJson.json.decodeFromString(MinifluxTabSyncExtras.serializer(), res1.updatedExtrasJson!!)
+        assertEquals(IsoTimestamps.parseEpochMs("2025-10-08T10:10:00Z") / 1_000L, extras1.lastChangedAtSec)
+        assertEquals(250L, extras1.lastMaxEntryId)
+        assertEquals(setOf(NormalizedArticleLocation.FEED), res1.truncatedLocations)
+
+        // Direction 2: after_entry_id is truncated at id=205 while changed_after has a higher id=900 entry ->
+        // lastMaxEntryId must stay at 205 (not jump to 900).
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"title":"Feed A","crawler":false}]"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"total":1,"entries":[{"id":900,"feed_id":10,"status":"read","title":"High Id Changed","changed_at":"2025-10-08T11:00:00Z"}]}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"total":5,"entries":[{"id":205,"feed_id":10,"status":"unread","title":"Truncated New","changed_at":"2025-10-08T10:20:00Z"}]}""",
+            ),
+        )
+        val res2 = backend.syncFeed(account, prevState, forceFullSync = false, feedWindowCutoffMs = 1_757_408_000_000L)
+        repeat(3) { server.takeRequest() }
+        val extras2 = SharedJson.json.decodeFromString(MinifluxTabSyncExtras.serializer(), res2.updatedExtrasJson!!)
+        assertEquals(205L, extras2.lastMaxEntryId)
+        assertEquals(IsoTimestamps.parseEpochMs("2025-10-08T11:00:00Z") / 1_000L, extras2.lastChangedAtSec)
+        assertEquals(setOf(NormalizedArticleLocation.FEED), res2.truncatedLocations)
+    }
+
+    @Test
+    fun `syncFeed preserves concurrent setFeedAutoFullText toggle and concurrent toggles do not lose updates`() = runTest {
+        val extrasStore = InMemoryAccountExtrasStore()
+        val fetchFeedsEntered = CountDownLatch(1)
+        val releaseFetchFeeds = CountDownLatch(1)
+        val callFactory = InMemoryCallFactory { req ->
+            when {
+                req.method == "GET" && req.url.encodedPath == "/v1/feeds" -> {
+                    fetchFeedsEntered.countDown()
+                    assertTrue(releaseFetchFeeds.await(5, TimeUnit.SECONDS))
+                    inMemoryJsonResponse(req, 200, """[{"id":10,"title":"Feed 10","crawler":false}]""")
+                }
+                req.method == "GET" && req.url.encodedPath == "/v1/entries" -> {
+                    inMemoryJsonResponse(req, 200, """{"total":0,"entries":[]}""")
+                }
+                req.method == "PUT" && req.url.encodedPath.startsWith("/v1/feeds/") -> {
+                    val feedId = req.url.encodedPath.substringAfterLast('/').toLong()
+                    val enabled = readRequestBodyUtf8(req).contains("true")
+                    inMemoryJsonResponse(req, 200, """{"id":$feedId,"title":"Feed $feedId","crawler":$enabled}""")
+                }
+                else -> inMemoryJsonResponse(req, 404, "{}")
+            }
+        }
+        val backend = MinifluxBackend(MinifluxApiClient(callFactory), extrasStore)
+        val account = testAccount()
+
+        // 1. Start syncFeed (blocks inside fetchFeeds which will return crawler=false)
+        val syncDeferred = async(Dispatchers.IO) {
+            backend.syncFeed(account, syncState = null, forceFullSync = true, feedWindowCutoffMs = 1_757_408_000_000L)
+        }
+        assertTrue(fetchFeedsEntered.await(5, TimeUnit.SECONDS))
+
+        // While fetchFeeds is in flight, toggle feed 10 to crawler=true
+        assertTrue(backend.setFeedAutoFullText(account, "10", enabled = true))
+        assertEquals(true, backend.isFeedAutoFullTextEnabled(account, "10"))
+
+        // Let stale fetchFeeds finish -> MUST NOT clobber newer toggle back to false
+        releaseFetchFeeds.countDown()
+        val syncResult = syncDeferred.await()
+        assertEquals(true, backend.isFeedAutoFullTextEnabled(account, "10"))
+        val syncedExtras = SharedJson.json.decodeFromString(MinifluxTabSyncExtras.serializer(), syncResult.updatedExtrasJson!!)
+        assertTrue("Expected merged crawlerFeedIds in TabSyncExtras", "10" in syncedExtras.crawlerFeedIds)
+
+        // 2. Concurrent setFeedAutoFullText calls on different feed IDs must both persist (no lost update)
+        val write1Started = CompletableDeferred<Unit>()
+        val releaseWrite1 = CompletableDeferred<Unit>()
+        val backingStore = InMemoryAccountExtrasStore()
+        val slowExtrasStore = object : AccountExtrasReader {
+            override fun getAccountExtrasJson(accountId: AccountId): String =
+                backingStore.getAccountExtrasJson(accountId)
+
+            override suspend fun setAccountExtrasJson(accountId: AccountId, extrasJson: String) {
+                if (write1Started.complete(Unit)) {
+                    releaseWrite1.await()
+                } else {
+                    yield()
+                }
+                backingStore.setAccountExtrasJson(accountId, extrasJson)
+            }
+        }
+        val concurrentBackend = MinifluxBackend(MinifluxApiClient(callFactory), slowExtrasStore)
+        val toggle1 = async(Dispatchers.Default) { concurrentBackend.setFeedAutoFullText(account, "10", enabled = true) }
+        val toggle2 = async(Dispatchers.Default) { concurrentBackend.setFeedAutoFullText(account, "20", enabled = true) }
+        write1Started.await()
+        releaseWrite1.complete(Unit)
+        assertTrue(toggle1.await())
+        assertTrue(toggle2.await())
+        assertEquals(true, concurrentBackend.isFeedAutoFullTextEnabled(account, "10"))
+        assertEquals(true, concurrentBackend.isFeedAutoFullTextEnabled(account, "20"))
     }
 
     @Test

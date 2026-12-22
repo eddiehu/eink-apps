@@ -28,6 +28,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1786,7 +1787,8 @@ internal class ReaderDocumentOpenHelper(
             !doc.isFeed ||
             doc.feedId.isNullOrBlank() ||
             !state.canToggleFeedAutoFullText ||
-            state.isUpdatingFeedAutoFullText
+            state.isUpdatingFeedAutoFullText ||
+            feedAutoFullTextJob?.isActive == true
         ) {
             return
         }
@@ -1794,15 +1796,16 @@ internal class ReaderDocumentOpenHelper(
             showReaderToast("Offline — connect to update source setting")
             return
         }
-        feedAutoFullTextJob?.cancel()
-        feedAutoFullTextJob = scope.launch {
-            uiState.update { cur ->
-                if (cur.activeDoc?.id != doc.id) {
-                    cur
-                } else {
-                    cur.copy(isUpdatingFeedAutoFullText = true)
-                }
+        uiState.update { cur ->
+            if (cur.activeDoc?.id != doc.id || !cur.canToggleFeedAutoFullText) {
+                cur
+            } else {
+                cur.copy(isUpdatingFeedAutoFullText = true)
             }
+        }
+        if (!uiState.value.isUpdatingFeedAutoFullText) return
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val confirmed = try {
                     syncCoordinator.setFeedAutoFullText(doc.id, enabled)
@@ -1811,11 +1814,18 @@ internal class ReaderDocumentOpenHelper(
                 } catch (_: Throwable) {
                     null
                 }
-                val activeDocNow = uiState.value.activeDoc
-                if (activeDocNow?.id != doc.id || !activeDocNow.isFeed) return@launch
+                val currentStateNow = uiState.value
+                val activeDocNow = currentStateNow.activeDoc
+                if (feedAutoFullTextJob !== job ||
+                    activeDocNow?.id != doc.id ||
+                    !activeDocNow.isFeed ||
+                    !currentStateNow.canToggleFeedAutoFullText
+                ) {
+                    return@launch
+                }
                 if (confirmed != null) {
                     uiState.update { cur ->
-                        if (cur.activeDoc?.id != doc.id) {
+                        if (feedAutoFullTextJob !== job || cur.activeDoc?.id != doc.id) {
                             cur
                         } else {
                             cur.copy(
@@ -1840,15 +1850,20 @@ internal class ReaderDocumentOpenHelper(
                     showReaderToast("Couldn't update source setting")
                 }
             } finally {
-                uiState.update { cur ->
-                    if (cur.activeDoc?.id == doc.id && cur.isUpdatingFeedAutoFullText) {
-                        cur.copy(isUpdatingFeedAutoFullText = false)
-                    } else {
-                        cur
+                if (feedAutoFullTextJob === job) {
+                    feedAutoFullTextJob = null
+                    uiState.update { cur ->
+                        if (cur.isUpdatingFeedAutoFullText) {
+                            cur.copy(isUpdatingFeedAutoFullText = false)
+                        } else {
+                            cur
+                        }
                     }
                 }
             }
         }
+        feedAutoFullTextJob = job
+        job.start()
     }
 
     fun withFeedAutoFullTextFlags(
@@ -1870,7 +1885,7 @@ internal class ReaderDocumentOpenHelper(
         return state.copy(
             canToggleFeedAutoFullText = canToggle,
             isActiveFeedAutoFullText = isEnabled,
-            isUpdatingFeedAutoFullText = if (clearUpdating) false else state.isUpdatingFeedAutoFullText,
+            isUpdatingFeedAutoFullText = if (clearUpdating || !canToggle) false else state.isUpdatingFeedAutoFullText,
         )
     }
 

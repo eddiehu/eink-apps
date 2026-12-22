@@ -387,4 +387,46 @@ class ReaderAccountsUiTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Login to another Miniflux account").assertIsDisplayed()
     }
+
+    @Test
+    fun `ConnectSourceScreen renders locked Miniflux GReader reauth form with helper text`() {
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+                ConnectSourceScreen(
+                    state = ConnectSourceUiState(
+                        provider = ProviderType.GREADER,
+                        targetTab = TabSlot.FEED,
+                        reauthAccountId = AccountId("gr_mf_1"),
+                        isIdentityLocked = true,
+                        gReaderPreset = GReaderPreset.MINIFLUX,
+                        serverUrl = "https://miniflux.example.com",
+                        username = "alice",
+                    ),
+                    descriptor = gReaderDescriptor,
+                    onTokenChanged = {},
+                    onEmailChanged = {},
+                    onUsernameChanged = {},
+                    onPasswordChanged = {},
+                    onSelectGReaderPreset = {},
+                    onServerUrlChanged = {},
+                    onSubmit = {},
+                    onConfirmReadwiseRotatedToken = {},
+                    onConfirmReadwiseDifferentAccount = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Miniflux").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("https://miniflux.example.com").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("alice").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Enter Miniflux base URL and Google Reader API password")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Re-sign In").performScrollTo().assertIsDisplayed()
+        assertTrue(
+            composeRule.onAllNodesWithText("Paste server URL from clipboard").fetchSemanticsNodes().isEmpty(),
+        )
+    }
 }
