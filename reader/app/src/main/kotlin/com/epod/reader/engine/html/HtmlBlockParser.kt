@@ -161,7 +161,7 @@ object HtmlBlockParser {
         return true
     }
 
-    private fun selectBestSrcsetUrl(rawSrcset: String?): String? {
+    internal fun selectBestSrcsetUrl(rawSrcset: String?): String? {
         if (rawSrcset.isNullOrBlank()) return null
         val decoded = HtmlEntities.decode(rawSrcset)
         val len = decoded.length

@@ -9,7 +9,9 @@ import android.os.Build
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
+import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Pure-Kotlin Rec. 601 luminance + 16-level E Ink Carta 1300 S-curve converter and
@@ -23,8 +25,9 @@ object MonochromeLuminanceConverter {
     const val COLOR_PNG_SUFFIX = ".color.png"
     const val MONOCHROME_PREVIEW_SUFFIX = ".sm.v2.png"
     const val COLOR_PREVIEW_SUFFIX = ".sm.color.png"
-    const val MAX_SOURCE_IMAGE_DIM_PX = 16_384
-    const val MAX_SOURCE_IMAGE_PIXELS = 36_000_000L
+    const val MAX_SOURCE_IMAGE_DIM_PX = 32_768
+    const val MAX_SOURCE_IMAGE_PIXELS = 48_000_000L
+    const val MAX_TALL_OUTPUT_HEIGHT_PX = 16_384
     const val DEFAULT_TALL_TRANSCODE_MAX_PIXELS = 8_000_000L
     const val PREVIEW_TALL_TRANSCODE_MAX_PIXELS = 2_500_000L
     const val MAX_SAFE_TEXTURE_DIM_PX = 2_048
@@ -47,7 +50,7 @@ object MonochromeLuminanceConverter {
         srcHeightPx: Int,
         baseMaxWidthPx: Int,
         baseMaxHeightPx: Int,
-        maxTallHeightPx: Int = MAX_SOURCE_IMAGE_DIM_PX,
+        maxTallHeightPx: Int = MAX_TALL_OUTPUT_HEIGHT_PX,
         maxTotalPixels: Long = DEFAULT_TALL_TRANSCODE_MAX_PIXELS,
     ): Pair<Int, Int> {
         val safeBaseW = baseMaxWidthPx.coerceAtLeast(1)
@@ -56,7 +59,18 @@ object MonochromeLuminanceConverter {
         if (srcHeightPx.toLong() <= srcWidthPx.toLong() * 2L) return safeBaseW to safeBaseH
         val effectiveW = minOf(srcWidthPx, safeBaseW).coerceAtLeast(1)
         val safeMaxPixels = maxTotalPixels.coerceAtLeast(1L)
-        val budgetHeight = (safeMaxPixels / effectiveW.toLong())
+        val widthBoundBudgetHeight = (safeMaxPixels / effectiveW.toLong())
+        val isHeightBound = effectiveW.toDouble() * srcHeightPx.toDouble() / srcWidthPx.toDouble() >
+            widthBoundBudgetHeight.toDouble()
+        val rawBudgetHeight = if (isHeightBound) {
+            val aspectBudgetHeight = floor(
+                sqrt(safeMaxPixels.toDouble() * srcHeightPx.toDouble() / srcWidthPx.toDouble()),
+            ).toLong()
+            maxOf(widthBoundBudgetHeight, aspectBudgetHeight)
+        } else {
+            widthBoundBudgetHeight
+        }
+        val budgetHeight = rawBudgetHeight
             .coerceAtMost(Int.MAX_VALUE.toLong())
             .toInt()
         val cappedTallHeight = maxTallHeightPx.coerceAtLeast(safeBaseH)

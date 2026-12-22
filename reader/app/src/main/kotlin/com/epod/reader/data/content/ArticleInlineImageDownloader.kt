@@ -317,6 +317,7 @@ internal class ArticleInlineImageDownloader(
                         if (targetImgFile.exists() && targetImgFile.length() > 0L) return@withPermit
 
                         val failMarkerFile = File(imgDir, "$urlStem${ContentDownloadManager.INLINE_FAIL_MARKER_SUFFIX}")
+                        val legacyFailMarkerFile = File(imgDir, "$urlStem${ContentDownloadManager.LEGACY_INLINE_FAIL_MARKER_SUFFIX}")
                         if (hasFreshFailureMarker(failMarkerFile)) return@withPermit
 
                         val extracted = try {
@@ -337,7 +338,7 @@ internal class ArticleInlineImageDownloader(
                             runDiskMutation {
                                 if (!shouldAbort()) {
                                     imgDir.mkdirs()
-                                    writeFailureMarker(failMarkerFile)
+                                    writeInlineFailureMarker(failMarkerFile, legacyFailMarkerFile)
                                 }
                             }
                             return@withPermit
@@ -372,7 +373,7 @@ internal class ArticleInlineImageDownloader(
                             runDiskMutation {
                                 if (!shouldAbort()) {
                                     imgDir.mkdirs()
-                                    writeFailureMarker(failMarkerFile)
+                                    writeInlineFailureMarker(failMarkerFile, legacyFailMarkerFile)
                                 }
                             }
                             return@withPermit
@@ -402,6 +403,7 @@ internal class ArticleInlineImageDownloader(
                                     runCatching { File(imgDir, "$urlStem$previewSuffix").delete() }
                                 }
                                 runCatching { failMarkerFile.delete() }
+                                runCatching { legacyFailMarkerFile.delete() }
                                 if (!alreadyWritten) {
                                     wroteNew = true
                                 }
@@ -410,7 +412,7 @@ internal class ArticleInlineImageDownloader(
                                     runCatching { SafeKey.writeTextAtomically(markerFile, "1", syncFd = false) }
                                 }
                             } else {
-                                writeFailureMarker(failMarkerFile)
+                                writeInlineFailureMarker(failMarkerFile, legacyFailMarkerFile)
                             }
                         }
                         if (wroteNew) {
@@ -450,7 +452,7 @@ internal class ArticleInlineImageDownloader(
                 val html = runCatching {
                     ContentDownloadManager.readBoundedHtmlFile(contentFile, ContentDownloadManager.MAX_HTML_BYTES)
                 }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@useLease false
-                val parsed = HtmlBlockParser.parseBlocks(html)
+                val parsed = HtmlBlockParser.parseBlocks(html, baseUrl = doc.sourceUrl)
                 val now = nowMs()
                 val imgDir = articleImagesDir(doc.id)
                 val imgDirCanonical = imgDir.canonicalFile
@@ -528,7 +530,7 @@ internal class ArticleInlineImageDownloader(
                 val html = runCatching {
                     ContentDownloadManager.readBoundedHtmlFile(contentFile, ContentDownloadManager.MAX_HTML_BYTES)
                 }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@useLease false
-                val parsed = HtmlBlockParser.parseBlocks(html)
+                val parsed = HtmlBlockParser.parseBlocks(html, baseUrl = doc.sourceUrl)
                 val imageUrls = collectRemoteInlineImageUrls(parsed.blocks)
                     .take(maxImages.coerceAtLeast(1))
                 val imgDir = articleImagesDir(doc.id)
@@ -654,6 +656,7 @@ internal class ArticleInlineImageDownloader(
                                 }
 
                                 val failMarkerFile = File(imgDir, "$urlStem${ContentDownloadManager.INLINE_FAIL_MARKER_SUFFIX}")
+                                val legacyFailMarkerFile = File(imgDir, "$urlStem${ContentDownloadManager.LEGACY_INLINE_FAIL_MARKER_SUFFIX}")
                                 if (hasFreshFailureMarker(failMarkerFile, now)) return@withPermit
 
                                 if (remainingRawBytes.get() <= 0L) return@withPermit
@@ -728,7 +731,7 @@ internal class ArticleInlineImageDownloader(
                                             )
                                         ) {
                                             imgDir.mkdirs()
-                                            writeFailureMarker(failMarkerFile, now)
+                                            writeInlineFailureMarker(failMarkerFile, legacyFailMarkerFile, now)
                                         }
                                     }
                                     return@withPermit
@@ -789,7 +792,7 @@ internal class ArticleInlineImageDownloader(
                                             )
                                         ) {
                                             imgDir.mkdirs()
-                                            writeFailureMarker(failMarkerFile, now)
+                                            writeInlineFailureMarker(failMarkerFile, legacyFailMarkerFile, now)
                                         }
                                     }
                                     return@withPermit
@@ -824,6 +827,7 @@ internal class ArticleInlineImageDownloader(
                                             oppositePrefetchMarker = oppositeMarker,
                                         )
                                         runCatching { failMarkerFile.delete() }
+                                        runCatching { legacyFailMarkerFile.delete() }
                                         if (extracted.isAnimated || GifFirstFrameExtractor.isLikelyAnimatedUrl(imgUrl)) {
                                             val animMarker = File(
                                                 imgDir,
@@ -832,7 +836,7 @@ internal class ArticleInlineImageDownloader(
                                             runCatching { SafeKey.writeTextAtomically(animMarker, "1", syncFd = false) }
                                         }
                                     } else {
-                                        writeFailureMarker(failMarkerFile, now)
+                                        writeInlineFailureMarker(failMarkerFile, legacyFailMarkerFile, now)
                                     }
                                 }
                             }
@@ -903,6 +907,7 @@ internal class ArticleInlineImageDownloader(
                             !MonochromeArtworkRepository.isTranscodedPngName(candidate.name) &&
                             !candidate.name.endsWith(ContentDownloadManager.ANIMATED_MARKER_SUFFIX) &&
                             !candidate.name.endsWith(ContentDownloadManager.INLINE_FAIL_MARKER_SUFFIX) &&
+                            !candidate.name.endsWith(ContentDownloadManager.LEGACY_INLINE_FAIL_MARKER_SUFFIX) &&
                             candidate.nameWithoutExtension == stem &&
                             GifFirstFrameExtractor.isAnimatedFile(candidate)
                     }
@@ -1115,6 +1120,15 @@ internal class ArticleInlineImageDownloader(
         runCatching {
             CacheFailureMarkers.writeTimestampAtomically(markerFile, currentMs, syncFd = false)
         }
+    }
+
+    private fun writeInlineFailureMarker(
+        markerFile: File,
+        legacyMarkerFile: File,
+        currentMs: Long = nowMs(),
+    ) {
+        writeFailureMarker(markerFile, currentMs)
+        runCatching { legacyMarkerFile.delete() }
     }
 
     private fun isPermanentAssetFailure(error: Throwable): Boolean = when (error) {

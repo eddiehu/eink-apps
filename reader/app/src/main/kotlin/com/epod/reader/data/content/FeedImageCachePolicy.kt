@@ -78,7 +78,7 @@ data class DeviceScreenMetricsPx(
         const val COLOR_PREVIEW_MAX_HEIGHT_PX = 960
         const val FULL_RES_TALL_MAX_PIXELS = MonochromeLuminanceConverter.DEFAULT_TALL_TRANSCODE_MAX_PIXELS
         const val PREVIEW_TALL_MAX_PIXELS = MonochromeLuminanceConverter.PREVIEW_TALL_TRANSCODE_MAX_PIXELS
-        const val MAX_TALL_IMAGE_HEIGHT_PX = MonochromeLuminanceConverter.MAX_SOURCE_IMAGE_DIM_PX
+        const val MAX_TALL_IMAGE_HEIGHT_PX = MonochromeLuminanceConverter.MAX_TALL_OUTPUT_HEIGHT_PX
 
         val KOMPAKT_DEFAULT = DeviceScreenMetricsPx(
             shortEdgePx = 480,

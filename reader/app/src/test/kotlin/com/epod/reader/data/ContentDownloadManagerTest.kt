@@ -24,6 +24,7 @@ import com.epod.reader.testutil.FakeBackendProvider
 import com.epod.reader.testutil.FakeBackendRegistry
 import com.epod.reader.testutil.FakeBooksBackend
 import com.epod.reader.testutil.FakeFeedBackend
+import com.epod.reader.testutil.FakeLaterBackend
 import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.InMemoryAppPreferences
@@ -182,7 +183,15 @@ class ContentDownloadManagerTest {
             parentFile?.mkdirs()
             SafeKey.writeTextAtomically(this, DEFAULT_TEST_NOW_MS.toString())
         }
+        val legacyFailMarker = SafeKey.resolveChildFile(
+            dm.articleImagesDir(docId),
+            imgUrl,
+            ContentDownloadManager.LEGACY_INLINE_FAIL_MARKER_SUFFIX,
+        ).apply {
+            SafeKey.writeTextAtomically(this, DEFAULT_TEST_NOW_MS.toString())
+        }
         assertTrue(failMarker.exists())
+        assertTrue(legacyFailMarker.exists())
 
         val doc = ReaderDocumentEntity(
             id = docId,
@@ -227,7 +236,8 @@ class ContentDownloadManagerTest {
         assertTrue(updated!!.isFullTextFetched)
         assertTrue(updated.isDownloaded)
         assertEquals(fullHtml, htmlFile.readText())
-        assertFalse("Stale inline .fail marker must be cleared on full-text fetch", failMarker.exists())
+        assertFalse("Stale inline .fail2 marker must be cleared on full-text fetch", failMarker.exists())
+        assertFalse("Legacy inline .fail marker must be cleared on full-text fetch", legacyFailMarker.exists())
         assertTrue("New inline image in full-text HTML must be cached", dm.articleInlineImageFile(docId, imgUrl).exists())
         assertEquals("Extracted Title", updated.title)
         assertEquals("Jane Author", updated.author)
@@ -2473,5 +2483,115 @@ class ContentDownloadManagerTest {
             )
         }
         assertFalse(isSupportedHttpMediaUrl("https://example.com/a\u007Fb.png"))
+    }
+
+    @Test
+    fun inlineImages_resolveProtocolRelativeAndSiteRelativeViaSourceUrlAndBypassLegacyFailMarkers() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = tempFolder.newFolder("cdm_xkcd_rel_and_fail2")
+        val filesDir = File(tempDir, "files").apply { mkdirs() }
+        val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+        val coversDir = File(filesDir, "covers").apply { mkdirs() }
+
+        val protoUrl = "https://imgs.xkcd.com/comics/internet_friends.png"
+        val siteRelUrl = "https://xkcd.com/comics/bonus_panel.png"
+        val pngBytes = ReaderTestFixtures.makeValidPngHeader(1_480, 24_866)
+        val bonusBytes = ReaderTestFixtures.makeValidPngHeader(400, 300)
+
+        val assetDownloader = FakeAssetDownloader(
+            binaryAssets = mutableMapOf(
+                protoUrl to pngBytes,
+                siteRelUrl to bonusBytes,
+            ),
+        )
+        val artworkRepo = MonochromeArtworkRepository(
+            coversDir = coversDir,
+            assetDownloader = assetDownloader,
+            ioDispatcher = ioDispatcher,
+            imageTranscoder = { raw, _, _ -> raw },
+        )
+        val docDao = InMemoryReaderDocumentDao()
+        val acc = InMemoryAccountStore.readwiseLegacyRecord()
+        val laterBackend = FakeLaterBackend(
+            docById = mutableMapOf(
+                "xkcd_3338" to com.epod.reader.testutil.testNormalizedDocument(
+                    remoteId = "xkcd_3338",
+                    tabSlot = TabSlot.LATER,
+                    sourceUrl = "https://xkcd.com/3338/",
+                    htmlContent = """
+                        <img src="//imgs.xkcd.com/comics/internet_friends.png" alt="Internet Friends">
+                        <img src="/comics/bonus_panel.png" alt="Bonus">
+                    """.trimIndent(),
+                ),
+            ),
+        )
+        val dm = ContentDownloadManager(
+            filesRootDir = filesDir,
+            cacheRootDir = cacheDir,
+            assetDownloader = assetDownloader,
+            resolveBackend = { tab, _ ->
+                com.epod.reader.data.ResolvedTabBackend(
+                    account = acc,
+                    laterBackend = if (tab == TabSlot.LATER) laterBackend else null,
+                )
+            },
+            documentDao = docDao,
+            artworkRepository = artworkRepo,
+            ioDispatcher = ioDispatcher,
+            nowMs = { DEFAULT_TEST_NOW_MS },
+        )
+
+        // 1. Legacy .fail marker is ignored on backfill and deleted when download succeeds under .fail2 regime
+        val legacyDoc = ReaderDocumentEntity(
+            id = "legacy_rel",
+            tabSlot = TabSlot.LATER.name,
+            accountId = acc.id.value,
+            remoteId = "legacy_rel",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Legacy Relative Comic",
+            sourceUrl = "https://xkcd.com/3338/",
+            isDownloaded = true,
+            localContentPath = dm.articleHtmlFile("legacy_rel").apply {
+                parentFile?.mkdirs()
+                writeText("""<img src="//imgs.xkcd.com/comics/internet_friends.png"><img src="/comics/bonus_panel.png">""")
+            }.absolutePath,
+        )
+        docDao.upsert(legacyDoc)
+        val legacyFailFile = SafeKey.resolveChildFile(
+            dm.articleImagesDir("legacy_rel"),
+            protoUrl,
+            ContentDownloadManager.LEGACY_INLINE_FAIL_MARKER_SUFFIX,
+        ).apply {
+            parentFile?.mkdirs()
+            SafeKey.writeTextAtomically(this, DEFAULT_TEST_NOW_MS.toString())
+        }
+        assertTrue(dm.backfillMissingInlineImages(legacyDoc))
+        assertFalse("Legacy .fail marker must be cleaned up on successful retry", legacyFailFile.exists())
+        assertTrue(dm.articleInlineImageFile("legacy_rel", protoUrl).exists())
+        assertTrue(dm.articleInlineImageFile("legacy_rel", siteRelUrl).exists())
+
+        // 2. End-to-end downloadDocument resolves protocol-relative + site-relative images using fetched sourceUrl
+        val xkcdDoc = ReaderDocumentEntity(
+            id = "xkcd_3338",
+            tabSlot = TabSlot.LATER.name,
+            accountId = acc.id.value,
+            remoteId = "xkcd_3338",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Internet Friends",
+            sourceUrl = null,
+            isDownloaded = false,
+        )
+        docDao.upsert(xkcdDoc)
+        val downloaded = dm.downloadDocument(xkcdDoc, downloadInlineImages = true)!!
+        assertEquals("https://xkcd.com/3338/", downloaded.sourceUrl)
+        assertTrue(dm.articleInlineImageFile(downloaded.id, protoUrl).exists())
+        assertTrue(dm.articleInlineImageFile(downloaded.id, siteRelUrl).exists())
+
+        val parsed = dm.loadParsedDocument(downloaded)
+        val imgs = parsed.blocks.filterIsInstance<com.epod.reader.engine.DocBlock.ImageBlock>()
+        assertEquals(listOf(protoUrl, siteRelUrl), imgs.map { it.src })
+        assertTrue(imgs.all { !it.localPath.isNullOrBlank() })
     }
 }

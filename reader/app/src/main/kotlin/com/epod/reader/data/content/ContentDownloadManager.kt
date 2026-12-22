@@ -433,7 +433,10 @@ class ContentDownloadManager(
                         return@withTrackedDocEpoch null
                     }
 
-                    val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+                    val parsedPreview = HtmlBlockParser.parseBlocks(
+                        html = htmlContent,
+                        baseUrl = resolvedSourceUrl ?: current.sourceUrl,
+                    )
                     val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
 
                     if (downloadInlineImages) {
@@ -876,7 +879,10 @@ class ContentDownloadManager(
 
                 val destHtmlFile = articleHtmlFile(doc.id)
                 val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
-                val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+                val parsedPreview = HtmlBlockParser.parseBlocks(
+                    html = htmlContent,
+                    baseUrl = doc.sourceUrl,
+                )
                 val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
                 val (targetW, targetH) = targetFullResInlineDims(doc)
                 if (downloadInlineImages) {
@@ -1011,7 +1017,10 @@ class ContentDownloadManager(
 
                 val destHtmlFile = articleHtmlFile(doc.id)
                 val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
-                val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+                val parsedPreview = HtmlBlockParser.parseBlocks(
+                    html = htmlContent,
+                    baseUrl = doc.sourceUrl,
+                )
                 val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
                 if (downloadInlineImages) {
                     val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
@@ -1082,7 +1091,11 @@ class ContentDownloadManager(
             if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
             withTrackedDocEpoch(doc.id) { isEpochValid ->
                 val htmlContent = capHtmlUtf8Bytes(extracted.htmlContent, MAX_HTML_BYTES)
-                val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+                val cleanSourceUrl = extracted.sourceUrl?.let { PlainTextSanitizer.sanitizeHttpUrl(it) }
+                val parsedPreview = HtmlBlockParser.parseBlocks(
+                    html = htmlContent,
+                    baseUrl = cleanSourceUrl ?: doc.sourceUrl,
+                )
                 val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
                 val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
 
@@ -1102,6 +1115,7 @@ class ContentDownloadManager(
                             val candidateCanonical = File(imgDir, stem).canonicalFile
                             if (candidateCanonical.parentFile == imgDirCanonical) {
                                 File(imgDir, "$stem$INLINE_FAIL_MARKER_SUFFIX").delete()
+                                File(imgDir, "$stem$LEGACY_INLINE_FAIL_MARKER_SUFFIX").delete()
                             }
                         }
                     }
@@ -1153,7 +1167,6 @@ class ContentDownloadManager(
                     }
                     val cleanTitle = extracted.title?.let { PlainTextSanitizer.sanitizeTitle(it) }?.takeIf { it.isNotEmpty() }
                     val cleanAuthor = extracted.author?.let { PlainTextSanitizer.sanitizeAuthor(it) }?.takeIf { it.isNotEmpty() }
-                    val cleanSourceUrl = extracted.sourceUrl?.let { PlainTextSanitizer.sanitizeHttpUrl(it) }
 
                     documentDao.updateFullTextState(
                         id = doc.id,
@@ -1287,7 +1300,8 @@ class ContentDownloadManager(
         internal const val ANIMATED_MEDIA_ACCEPT_HEADER =
             "image/webp,image/gif,*/*;q=0.8"
         internal const val ANIMATED_MARKER_SUFFIX = ".anim"
-        internal const val INLINE_FAIL_MARKER_SUFFIX = ".fail"
+        internal const val LEGACY_INLINE_FAIL_MARKER_SUFFIX = ".fail"
+        internal const val INLINE_FAIL_MARKER_SUFFIX = ".fail2"
         internal const val ANIMATED_MEDIA_SUFFIX = ".animbin"
         internal const val ANIMATED_MEDIA_PART_SUFFIX = ".animbin.part"
         internal const val LEGACY_ANIMATED_FAIL_MARKER_SUFFIX = ".animfail"

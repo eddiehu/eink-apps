@@ -271,9 +271,14 @@ internal class ReaderDocumentOpenHelper(
                     } else {
                         null
                     }
+                    val entityForImageBackfill = if (latestEntity.sourceUrl.isNullOrBlank() && backfilledSourceUrl != null) {
+                        latestEntity.copy(sourceUrl = backfilledSourceUrl)
+                    } else {
+                        latestEntity
+                    }
                     val backfilledImages = try {
                         downloadManager.backfillMissingInlineImages(
-                            doc = latestEntity,
+                            doc = entityForImageBackfill,
                             forceAllowMissingDownload = !hasLocal,
                         )
                     } catch (e: CancellationException) {

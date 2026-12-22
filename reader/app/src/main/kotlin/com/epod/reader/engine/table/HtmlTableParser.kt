@@ -35,6 +35,8 @@ internal class CellParseSnapshot(
     val preBuffer: String,
     val figureDepth: Int,
     val figcaptionDepth: Int,
+    val pictureDepth: Int = 0,
+    val pendingPictureSrc: String? = null,
     val captionTagStack: List<Pair<String, Boolean>>,
     val captionTagCounts: Map<String, Int>,
     val footnoteContainerStack: List<Pair<String, Boolean>>,

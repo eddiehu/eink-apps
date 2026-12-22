@@ -1308,4 +1308,67 @@ class HtmlInlineAndMediaParserTest {
         assertEquals("https://example.com/in-table", cellLink.url)
         assertEquals("https://example.com/in-table", tableCellText.plainText.substring(cellLink.start, cellLink.end))
     }
+
+    @Test
+    fun htmlBlockParser_resolvesProtocolRelativeSiteRelativePictureSourcesAndVideoPostersSafely() {
+        val htmlWithBase = """
+            <img src="//imgs.xkcd.com/comics/internet_friends.png"
+                 srcset="//imgs.xkcd.com/comics/internet_friends_2x.png 2x"
+                 alt="Internet Friends" title="Hover alt">
+            <img src="/comics/site_rel.png" alt="Site Rel">
+            <img src="comics/page_rel.png" alt="Page Rel">
+            <img src="javascript:alert(1)" alt="Unsafe JS">
+            <picture>
+              <source type="image/svg+xml" srcset="/comics/vector.svg">
+              <source srcset="//imgs.xkcd.com/comics/pic_1x.png 1x, //imgs.xkcd.com/comics/pic_2x.png 2x">
+              <img alt="Picture Fallback">
+            </picture>
+            <picture>
+              <source srcset="//imgs.xkcd.com/comics/source_ignored.png">
+              <img src="/comics/img_wins.png" alt="Img Wins">
+            </picture>
+            <video poster="//cdn.example.com/poster_proto.jpg" width="320" height="180"></video>
+            <table><tr><td>
+              <img src="//imgs.xkcd.com/comics/in_table.png" alt="Table Proto">
+              <video poster="/posters/in_table.jpg"></video>
+            </td></tr></table>
+        """.trimIndent()
+
+        val parsedWithBase = HtmlBlockParser.parseBlocks(
+            html = htmlWithBase,
+            baseUrl = "https://xkcd.com/3338/",
+        )
+        val imgsWithBase = parsedWithBase.blocks.filterIsInstance<DocBlock.ImageBlock>()
+        assertEquals(
+            listOf(
+                "https://imgs.xkcd.com/comics/internet_friends.png",
+                "https://xkcd.com/comics/site_rel.png",
+                "https://xkcd.com/3338/comics/page_rel.png",
+                "https://imgs.xkcd.com/comics/pic_2x.png",
+                "https://xkcd.com/comics/img_wins.png",
+                "https://cdn.example.com/poster_proto.jpg",
+                "https://imgs.xkcd.com/comics/in_table.png",
+                "https://xkcd.com/posters/in_table.jpg",
+            ),
+            imgsWithBase.map { it.src },
+        )
+        assertEquals("Picture Fallback", imgsWithBase[3].alt)
+
+        // Without baseUrl: protocol-relative // still upgrades to https:, while EPUB relative paths stay intact
+        val epubOrNoBaseHtml = """
+            <img src="//imgs.xkcd.com/comics/internet_friends.png" alt="Proto No Base">
+            <img src="images/fig1.png" alt="EPUB Fig">
+            <video poster="//cdn.example.com/poster_no_base.jpg"></video>
+        """.trimIndent()
+        val parsedNoBase = HtmlBlockParser.parseBlocks(epubOrNoBaseHtml, baseUrl = null)
+        val imgsNoBase = parsedNoBase.blocks.filterIsInstance<DocBlock.ImageBlock>()
+        assertEquals(
+            listOf(
+                "https://imgs.xkcd.com/comics/internet_friends.png",
+                "images/fig1.png",
+                "https://cdn.example.com/poster_no_base.jpg",
+            ),
+            imgsNoBase.map { it.src },
+        )
+    }
 }

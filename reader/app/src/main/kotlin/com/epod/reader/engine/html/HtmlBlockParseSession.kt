@@ -32,6 +32,7 @@ import com.epod.reader.engine.HtmlBlockParser.hasCaptionClassToken
 import com.epod.reader.engine.HtmlBlockParser.isHiddenOrTrackingPixelImage
 import com.epod.reader.engine.HtmlBlockParser.isInlineGlyphImage
 import com.epod.reader.engine.HtmlBlockParser.isTrimWhitespace
+import com.epod.reader.engine.HtmlBlockParser.selectBestSrcsetUrl
 import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.MAX_SOCIAL_BODY_CHARS
 import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.MAX_SOCIAL_PARAGRAPHS_HARD
 import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.MAX_SOCIAL_PARAGRAPHS_WITHOUT_PERMALINK
@@ -95,6 +96,8 @@ internal class HtmlBlockParseSession(
     private val listStack = ArrayList<ListContext>()
     private var figureDepth = 0
     private var figcaptionDepth = 0
+    private var pictureDepth = 0
+    private var pendingPictureSrc: String? = null
     private val captionTagStack = ArrayList<Pair<String, Boolean>>()
     private val captionTagCounts = HashMap<String, Int>()
 
@@ -749,6 +752,8 @@ internal class HtmlBlockParseSession(
             preBuffer = preBuffer.toString(),
             figureDepth = figureDepth,
             figcaptionDepth = figcaptionDepth,
+            pictureDepth = pictureDepth,
+            pendingPictureSrc = pendingPictureSrc,
             captionTagStack = ArrayList(captionTagStack),
             captionTagCounts = HashMap(captionTagCounts),
             footnoteContainerStack = ArrayList(footnoteContainerStack),
@@ -775,6 +780,8 @@ internal class HtmlBlockParseSession(
         preBuffer.setLength(0)
         figureDepth = 0
         figcaptionDepth = 0
+        pictureDepth = 0
+        pendingPictureSrc = null
         captionTagStack.clear()
         captionTagCounts.clear()
         footnoteContainerStack.clear()
@@ -811,6 +818,8 @@ internal class HtmlBlockParseSession(
         preBuffer.append(snap.preBuffer)
         figureDepth = snap.figureDepth
         figcaptionDepth = snap.figcaptionDepth
+        pictureDepth = snap.pictureDepth
+        pendingPictureSrc = snap.pendingPictureSrc
         captionTagStack.clear()
         captionTagStack.addAll(snap.captionTagStack)
         captionTagCounts.clear()
@@ -1197,6 +1206,8 @@ internal class HtmlBlockParseSession(
             -> handleOpenBlockTag(token, tag)
 
             "img", "image" -> handleOpenImageTag(token)
+            "picture" -> handleOpenPictureTag(token)
+            "source" -> handleOpenSourceTag(token)
             "video" -> handleOpenVideoTag(token)
             "audio" -> handleOpenAudioTag(token)
 
@@ -1632,8 +1643,31 @@ internal class HtmlBlockParseSession(
         }
     }
 
+    private fun resolveMediaSourceUrl(rawSrc: String): String? = when {
+        rawSrc.startsWith("//") -> resolveExternalHttpUrl(rawSrc, baseUrl)
+        !baseUrl.isNullOrBlank() -> resolveExternalHttpUrl(rawSrc, baseUrl)
+        else -> rawSrc
+    }
+
+    private fun handleOpenPictureTag(token: MarkupToken.Tag) {
+        pendingPictureSrc = null
+        if (!token.isSelfClosing) {
+            pictureDepth++
+        }
+    }
+
+    private fun handleOpenSourceTag(token: MarkupToken.Tag) {
+        if (pictureDepth <= 0 || pendingPictureSrc != null) return
+        val mimeType = token.attrs["type"]?.substringBefore(';')?.trim()
+        if (mimeType.equals("image/svg+xml", ignoreCase = true)) return
+        pendingPictureSrc = selectBestSrcsetUrl(token.attrs["srcset"])
+            ?: selectBestSrcsetUrl(token.attrs["data-srcset"])
+            ?: decodeUsableAttr(token.attrs["src"])
+    }
+
     private fun handleOpenImageTag(token: MarkupToken.Tag) {
-        val decodedSrc = extractBestImageUrl(token.attrs)
+        val rawSrc = extractBestImageUrl(token.attrs) ?: pendingPictureSrc
+        pendingPictureSrc = null
         val attrW = token.attrs["width"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
         val attrH = token.attrs["height"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
         val altText = token.attrs["alt"]?.let(HtmlEntities::decode)?.trim()?.takeIf { it.isNotEmpty() }
@@ -1642,8 +1676,8 @@ internal class HtmlBlockParseSession(
             return
         }
         val inTextRun = preDepth == 0 && activeText.isNotBlank()
-        val inlineGlyph = decodedSrc != null &&
-            isInlineGlyphImage(token.attrs, decodedSrc, attrW, attrH, inTextRun)
+        val inlineGlyph = rawSrc != null &&
+            isInlineGlyphImage(token.attrs, rawSrc, attrW, attrH, inTextRun)
         val inlineAltText = altText?.takeIf { inlineGlyph && it.length <= MAX_INLINE_GLYPH_ALT_CHARS }
         val activeSocial = socialCapture
         val activeSubstack = substackTweetCapture
@@ -1651,11 +1685,11 @@ internal class HtmlBlockParseSession(
             // Emoji/glyph images (™, ®, 🙂 …) flow with the text as their alt glyph.
             appendDecodedText(inlineAltText)
         } else if (activeSocial != null || activeSubstack != null) {
-            if (decodedSrc != null &&
+            if (rawSrc != null &&
                 !inlineGlyph &&
-                !isSocialAvatarOrIconImage(token.attrs, decodedSrc, attrW, attrH)
+                !isSocialAvatarOrIconImage(token.attrs, rawSrc, attrW, attrH)
             ) {
-                val resolvedHttp = resolveExternalHttpUrl(decodedSrc, baseUrl)
+                val resolvedHttp = resolveExternalHttpUrl(rawSrc, baseUrl)
                 if (resolvedHttp != null) {
                     if (activeSocial != null && activeSocial.thumbnailSrc == null) {
                         activeSocial.thumbnailSrc = resolvedHttp
@@ -1664,7 +1698,8 @@ internal class HtmlBlockParseSession(
                     }
                 }
             }
-        } else if (decodedSrc != null && !decodedSrc.startsWith("data:", ignoreCase = true)) {
+        } else if (rawSrc != null && !rawSrc.startsWith("data:", ignoreCase = true)) {
+            val decodedSrc = resolveMediaSourceUrl(rawSrc) ?: return
             if (!tableParser.isInsideNonCellTableGap && preDepth == 0) {
                 flushActiveBlock()
             }
@@ -1749,8 +1784,11 @@ internal class HtmlBlockParseSession(
             if (!token.isSelfClosing) pushIgnoredTag("video")
             return
         }
-        val posterSrc = decodeUsableAttr(token.attrs["poster"])
-        if (posterSrc != null && !posterSrc.startsWith("data:", ignoreCase = true)) {
+        val rawPosterSrc = decodeUsableAttr(token.attrs["poster"])
+        val posterSrc = rawPosterSrc
+            ?.takeUnless { it.startsWith("data:", ignoreCase = true) }
+            ?.let(::resolveMediaSourceUrl)
+        if (posterSrc != null) {
             val resolved = if (tableParser.hasActiveCell) null else imageResolver?.invoke(posterSrc)
             val finalSrc = resolved?.resolvedSrc ?: posterSrc
             val attrW = token.attrs["width"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
@@ -2143,6 +2181,15 @@ internal class HtmlBlockParseSession(
 
             "th", "td", "caption", "tr", "thead", "tbody", "tfoot", "colgroup", "table" ->
                 handleCloseTableTag(tag)
+
+            "picture" -> {
+                if (pictureDepth > 0) {
+                    pictureDepth--
+                }
+                if (pictureDepth == 0) {
+                    pendingPictureSrc = null
+                }
+            }
 
             "a", "b", "strong", "i", "em", "cite", "dfn", "u", "ins", "s", "del", "strike",
             "sup", "sub", "small", "code", "kbd", "samp", "tt", "span", "abbr", "q", "mark", "font",
