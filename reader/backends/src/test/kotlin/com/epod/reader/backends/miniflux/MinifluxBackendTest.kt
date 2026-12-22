@@ -12,6 +12,7 @@ import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.reader.backends.api.StrictTransportGuardInterceptor
 import com.epod.reader.backends.auth.AccountExtrasReader
 import com.epod.reader.backends.common.IsoTimestamps
+import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.inMemoryJsonResponse
 import com.epod.reader.backends.model.AccountId
@@ -1342,13 +1343,14 @@ class MinifluxBackendTest {
 
         val err429Backend = MinifluxBackend(
             MinifluxApiClient(
-                InMemoryCallFactory { req ->
+                callFactory = InMemoryCallFactory { req ->
                     if (req.url.encodedPath == "/v1/entries/1") {
                         inMemoryJsonResponse(req, 200, """{"id":1,"feed_id":10,"status":"unread","title":"A","content":"<p>A</p>"}""")
                     } else {
                         inMemoryJsonResponse(req, 429, "limit", Headers.headersOf("Retry-After", "10"))
                     }
                 },
+                rateLimitExecutor = RateLimitExecutor(sleepFn = {}, maxRateLimitRetries = 0),
             ),
             InMemoryAccountExtrasStore(),
         )
