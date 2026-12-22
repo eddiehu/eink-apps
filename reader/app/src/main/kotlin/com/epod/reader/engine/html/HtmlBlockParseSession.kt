@@ -20,6 +20,7 @@ import com.epod.reader.engine.HtmlBlockParser.OpenLinkSpan
 import com.epod.reader.engine.HtmlBlockParser.PendingInternalLink
 import com.epod.reader.engine.HtmlBlockParser.PendingMedia
 import com.epod.reader.engine.HtmlBlockParser.SCOPE_TRACKED_TAGS
+import com.epod.reader.engine.HtmlBlockParser.SCHEME_PREFIX_REGEX
 import com.epod.reader.engine.HtmlBlockParser.SMALL_TAG_SIZE_SCALE
 import com.epod.reader.engine.HtmlBlockParser.STANDALONE_WRAPPER_EMBED_KINDS
 import com.epod.reader.engine.HtmlBlockParser.TABLE_STRUCTURE_TAGS
@@ -1643,10 +1644,15 @@ internal class HtmlBlockParseSession(
         }
     }
 
-    private fun resolveMediaSourceUrl(rawSrc: String): String? = when {
-        rawSrc.startsWith("//") -> resolveExternalHttpUrl(rawSrc, baseUrl)
-        !baseUrl.isNullOrBlank() -> resolveExternalHttpUrl(rawSrc, baseUrl)
-        else -> rawSrc
+    private fun resolveMediaSourceUrl(rawSrc: String): String? {
+        val trimmed = rawSrc.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.code <= 0x1F || it.code == 0x7F }) return null
+        return when {
+            trimmed.startsWith("//") -> resolveExternalHttpUrl(trimmed, baseUrl)
+            !baseUrl.isNullOrBlank() -> resolveExternalHttpUrl(trimmed, baseUrl)
+            SCHEME_PREFIX_REGEX.containsMatchIn(trimmed) -> resolveExternalHttpUrl(trimmed, baseUrl)
+            else -> trimmed
+        }
     }
 
     private fun handleOpenPictureTag(token: MarkupToken.Tag) {
@@ -1660,9 +1666,18 @@ internal class HtmlBlockParseSession(
         if (pictureDepth <= 0 || pendingPictureSrc != null) return
         val mimeType = token.attrs["type"]?.substringBefore(';')?.trim()
         if (mimeType.equals("image/svg+xml", ignoreCase = true)) return
-        pendingPictureSrc = selectBestSrcsetUrl(token.attrs["srcset"])
-            ?: selectBestSrcsetUrl(token.attrs["data-srcset"])
-            ?: decodeUsableAttr(token.attrs["src"])
+        val candidates = listOfNotNull(
+            selectBestSrcsetUrl(token.attrs["srcset"]),
+            selectBestSrcsetUrl(token.attrs["data-srcset"]),
+            decodeUsableAttr(token.attrs["src"]),
+        )
+        for (candidate in candidates) {
+            val resolved = resolveMediaSourceUrl(candidate)
+            if (resolved != null) {
+                pendingPictureSrc = resolved
+                break
+            }
+        }
     }
 
     private fun handleOpenImageTag(token: MarkupToken.Tag) {
@@ -2186,9 +2201,7 @@ internal class HtmlBlockParseSession(
                 if (pictureDepth > 0) {
                     pictureDepth--
                 }
-                if (pictureDepth == 0) {
-                    pendingPictureSrc = null
-                }
+                pendingPictureSrc = null
             }
 
             "a", "b", "strong", "i", "em", "cite", "dfn", "u", "ins", "s", "del", "strike",

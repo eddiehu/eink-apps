@@ -468,7 +468,7 @@ object HtmlBlockParser {
         val startTocSize: Int,
     )
 
-    private val SCHEME_PREFIX_REGEX = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
+    internal val SCHEME_PREFIX_REGEX = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
     private const val TARGET_SRCSET_MIN_WIDTH_PX = 720
     private const val MAX_INLINE_GLYPH_PX = 32
     private const val MAX_INLINE_GLYPH_DECLARED_PX = 96

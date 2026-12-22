@@ -1354,11 +1354,28 @@ class HtmlInlineAndMediaParserTest {
         )
         assertEquals("Picture Fallback", imgsWithBase[3].alt)
 
-        // Without baseUrl: protocol-relative // still upgrades to https:, while EPUB relative paths stay intact
+        // Without baseUrl: protocol-relative // still upgrades to https:, EPUB relative paths stay intact,
+        // and unsafe scheme-prefixed URIs are rejected in both <img> and <video poster>.
         val epubOrNoBaseHtml = """
             <img src="//imgs.xkcd.com/comics/internet_friends.png" alt="Proto No Base">
             <img src="images/fig1.png" alt="EPUB Fig">
+            <img src="javascript:alert(1)" alt="Unsafe JS">
+            <img src="file:///etc/passwd" alt="Unsafe File">
             <video poster="//cdn.example.com/poster_no_base.jpg"></video>
+            <video poster="javascript:alert(2)"></video>
+            <video poster="file:///etc/shadow"></video>
+            <picture>
+              <source srcset="javascript:alert(1)">
+              <source srcset="https://example.com/ok.png">
+              <img alt="Valid After Unsafe Source">
+            </picture>
+            <picture>
+              <source srcset="https://example.com/outer.png">
+              <picture>
+                <source srcset="https://example.com/inner.png">
+              </picture>
+              <img alt="Outer Should Not Leak Inner">
+            </picture>
         """.trimIndent()
         val parsedNoBase = HtmlBlockParser.parseBlocks(epubOrNoBaseHtml, baseUrl = null)
         val imgsNoBase = parsedNoBase.blocks.filterIsInstance<DocBlock.ImageBlock>()
@@ -1367,6 +1384,7 @@ class HtmlInlineAndMediaParserTest {
                 "https://imgs.xkcd.com/comics/internet_friends.png",
                 "images/fig1.png",
                 "https://cdn.example.com/poster_no_base.jpg",
+                "https://example.com/ok.png",
             ),
             imgsNoBase.map { it.src },
         )
