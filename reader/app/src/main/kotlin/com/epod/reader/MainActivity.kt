@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -690,154 +691,15 @@ private fun ReaderAppShell(
                     }
 
                     is AppRoute.Reader -> {
-                        var retainedReaderSnapshot by remember(route.docId) {
-                            mutableStateOf<RetainedReaderRouteSnapshot?>(null)
-                        }
-                        val isLiveReaderForDoc = (state.route is AppRoute.Reader && (state.route as AppRoute.Reader).docId == route.docId) ||
-                            (state.route is AppRoute.Toc && (state.route as AppRoute.Toc).docId == route.docId) ||
-                            (state.route is AppRoute.XRay && (state.route as AppRoute.XRay).docId == route.docId)
-                        if (isLiveReaderForDoc && state.activeDoc != null) {
-                            retainedReaderSnapshot = RetainedReaderRouteSnapshot(
-                                doc = state.activeDoc,
-                                parsedDocument = state.parsedDocument,
-                                paginatedDocument = state.paginatedDocument,
-                                currentPage = state.currentReaderPage,
-                            )
-                        }
-                        val effectiveDoc = if (isLiveReaderForDoc) state.activeDoc else retainedReaderSnapshot?.doc
-                        val effectiveParsed = if (isLiveReaderForDoc) state.parsedDocument else retainedReaderSnapshot?.parsedDocument
-                        val effectivePaginated = if (isLiveReaderForDoc) state.paginatedDocument else retainedReaderSnapshot?.paginatedDocument
-                        val effectivePage = if (isLiveReaderForDoc) state.currentReaderPage else (retainedReaderSnapshot?.currentPage ?: state.currentReaderPage)
-                        ReaderScreen(
-                            doc = effectiveDoc,
-                            parsedDocument = effectiveParsed,
-                            paginatedDocument = effectivePaginated,
-                            currentPage = effectivePage,
-                            formatting = state.formatting,
-                            footerMetricMode = state.footerMetricMode,
-                            compactBookFooterShowClock = state.compactBookFooterShowClock,
-                            readingCharsPerMinute = state.readingCharsPerMinute,
-                            nightModeSetting = state.nightModeSetting,
-                            nonEInkMode = state.nonEInkMode,
-                            paginationEnabled = state.readerPaginationEnabled,
-                            isScreenInteractive = state.isScreenInteractive,
-                            isDownloading = state.isDownloadingDocument,
-                            isLoading = state.isLoadingDocument,
-                            loadError = state.documentLoadError,
-                            showOverlay = effectiveOverlaySnapshot.showOverlay,
-                            showFormattingSheet = effectiveOverlaySnapshot.showFormattingSheet,
-                            confirmAction = effectiveOverlaySnapshot.confirmAction,
-                            selectedLinkUrl = effectiveOverlaySnapshot.selectedLinkUrl,
-                            activeFootnote = effectiveOverlaySnapshot.activeFootnote,
-                            activeFootnotePage = state.activeFootnotePage,
-                            activeTableBlockIndex = effectiveOverlaySnapshot.activeTableBlockIndex,
-                            activeTableTitle = state.activeTableTitle,
-                            activeTableColPage = state.activeTableColPage,
-                            activeTableRowPage = state.activeTableRowPage,
-                            activeTablePinFirstColumn = state.activeTablePinFirstColumn,
-                            activeImageBlockIndex = effectiveOverlaySnapshot.activeImageBlockIndex,
-                            activeImageTitle = state.activeImageTitle,
-                            activeImageColPage = state.activeImageColPage,
-                            activeImageRowPage = state.activeImageRowPage,
-                            activeImageAlt = effectiveOverlaySnapshot.activeImageAlt,
-                            wordLookupSheet = effectiveOverlaySnapshot.wordLookupSheet,
-                            footnoteReturnAnchor = state.footnoteReturnAnchor,
-                            readerJumpSeq = state.readerJumpSeq,
-                            cutoutInsets = rawCutoutInsets,
-                            supportsDualPane = state.activeConfigBucket.supportsDualPane,
-                            isDualPane = state.isEffectiveDualPane,
-                            onViewportMeasured = viewModel::paginateReaderViewport,
-                            onPrevPage = viewModel::prevReaderPage,
-                            onNextPage = viewModel::nextReaderPage,
-                            onPrevChapter = viewModel::prevChapter,
-                            onNextChapter = viewModel::nextChapter,
-                            onGoToPage = viewModel::goToReaderPage,
-                            onScrollPageChanged = viewModel::onScrollReaderPageVisible,
-                            onToggleOverlay = viewModel::toggleReaderOverlay,
-                            onSetOverlayVisible = viewModel::setReaderOverlayVisible,
-                            onBack = viewModel::closeReaderToHome,
-                            onOpenToc = viewModel::openToc,
-                            onOpenXRay = viewModel::openXRay,
-                            onToggleFormattingSheet = viewModel::toggleFormattingSheet,
-                            onOpenLinkActionSheet = viewModel::openLinkActionSheet,
-                            onDismissLinkActionSheet = viewModel::dismissLinkActionSheet,
-                            onOpenFootnote = viewModel::openFootnote,
-                            onDismissFootnote = viewModel::dismissFootnote,
-                            onSetFootnotePage = viewModel::setActiveFootnotePage,
-                            onSetFootnoteTotalPages = viewModel::setActiveFootnoteTotalPages,
-                            onJumpToActiveFootnote = viewModel::jumpToActiveFootnote,
-                            onOpenTableViewer = viewModel::openTableViewer,
-                            onDismissTableViewer = viewModel::dismissTableViewer,
-                            onSetTableColPage = viewModel::setActiveTableColPage,
-                            onSetTableRowPage = viewModel::setActiveTableRowPage,
-                            onToggleTablePinFirstColumn = viewModel::toggleTablePinFirstColumn,
-                            onSetTableViewerPageBounds = viewModel::setTableViewerPageBounds,
-                            onOpenImageViewer = viewModel::openImageViewer,
-                            onDismissImageViewer = viewModel::dismissImageViewer,
-                            onSetImageColPage = viewModel::setActiveImageColPage,
-                            onSetImageRowPage = viewModel::setActiveImageRowPage,
-                            onSetImageViewerPageBounds = viewModel::setImageViewerPageBounds,
-                            onOpenImageAlt = viewModel::openImageAlt,
-                            onDismissImageAlt = viewModel::dismissImageAlt,
-                            onBookWordLongPressed = viewModel::onBookWordLongPressed,
-                            onExplainWordOnline = viewModel::explainWordOnline,
-                            onDismissWordLookup = viewModel::dismissWordLookupSheet,
-                            onReturnFromFootnoteJump = viewModel::returnFromFootnoteJump,
-                            onDismissFootnoteReturnAnchor = viewModel::dismissFootnoteReturnAnchor,
-                            onJumpToBacklink = viewModel::jumpToBacklink,
-                            onSaveLinkToLater = viewModel::saveLinkUrlToLater,
-                            onRequestConfirmAction = viewModel::requestConfirmAction,
-                            onConfirmPendingAction = viewModel::confirmPendingAction,
-                            onCancelConfirmAction = viewModel::cancelConfirmAction,
-                            onSaveFeedToLater = viewModel::saveActiveFeedArticleToLater,
-                            onMarkFeedUnseen = viewModel::markActiveFeedArticleUnseen,
-                            onToggleFavorite = viewModel::toggleActiveDocumentFavorite,
-                            onSetBookStatus = { status ->
-                                state.activeDoc?.let { doc ->
-                                    viewModel.setBookStatus(doc.id, status)
-                                }
-                            },
-                            onRetryLoad = viewModel::retryOpenActiveDocument,
-                            readingFontSelection = state.activeReadingFontSelection,
-                            userFonts = state.userFonts,
-                            readingTabDisplayName = when (state.activeReadingTabKey) {
-                                HomeTabKey.FEED -> "Feed"
-                                HomeTabKey.LATER -> "Saved"
-                                HomeTabKey.BOOKS -> "Books"
-                            },
-                            onSetReadingFontSelection = viewModel::setReadingFontSelection,
-                            onSetFontSizeSp = viewModel::setFontSizeSp,
-                            onSetLineHeightMultiplier = viewModel::setLineHeightMultiplier,
-                            onSetHorizontalMarginDp = viewModel::setHorizontalMarginDp,
-                            onSetVerticalMarginDp = viewModel::setVerticalMarginDp,
-                            onSetJustified = viewModel::setJustified,
-                            onSetDualPane = viewModel::setDualPane,
-                            onSetNightModeSetting = viewModel::setNightModeSetting,
-                            onSetPaginationEnabled = viewModel::setReaderPaginationEnabled,
-                            muditaDisplayMode = state.activeReaderMuditaDisplayMode.takeIf { showMuditaDisplayMode },
-                            onSetMuditaDisplayMode = viewModel::setActiveReaderMuditaDisplayMode,
-                            hasBookStyleOverride = state.hasActiveBookStyleOverride,
-                            onSetPublisherStyles = viewModel::setActiveBookPublisherStyles,
-                            onResetPublisherStyles = viewModel::resetActiveBookPublisherStyles,
-                            onCycleFooterMetricMode = viewModel::cycleFooterMetricMode,
-                            onToggleCompactBookFooterShowClock = viewModel::toggleCompactBookFooterShowClock,
-                            peekInlineImageBitmap = viewModel::peekLocalFileBitmap,
-                            loadInlineImageBitmap = viewModel::loadInlineImageBitmap,
-                            peekInlineImageRegionBitmap = viewModel::peekLocalFileRegionBitmap,
-                            loadInlineImageRegionBitmap = viewModel::loadInlineImageRegionBitmap,
-                            loadAnimatedMediaFile = viewModel::loadAnimatedMediaFile,
-                            showFetchFullArticle = state.activeDoc?.let { active ->
-                                shouldShowFetchFullArticle(
-                                    doc = active,
-                                    capabilities = state.capabilitiesFor(active.resolvedTabSlot),
-                                )
-                            } == true,
-                            isFetchingFullArticle = state.isFetchingFullArticle,
-                            onFetchFullArticle = viewModel::fetchFullArticleForActiveDoc,
-                            toastMessage = state.readerToastMessage,
-                            onDismissToast = viewModel::dismissReaderToast,
+                        ReaderRouteHost(
+                            route = route,
+                            state = state,
+                            effectiveOverlaySnapshot = effectiveOverlaySnapshot,
+                            rawCutoutInsets = rawCutoutInsets,
+                            showMuditaDisplayMode = showMuditaDisplayMode,
+                            readerOverlayTopInset = readerOverlayTopInset,
+                            viewModel = viewModel,
                             onTopBarVisibleChanged = { readerTopBarVisible = it },
-                            overlayTopInset = readerOverlayTopInset,
                         )
                     }
 
@@ -1070,6 +932,173 @@ private fun ReaderAppShell(
             }
         }
     }
+}
+
+@Composable
+private fun ReaderRouteHost(
+    route: AppRoute.Reader,
+    state: ReaderUiState,
+    effectiveOverlaySnapshot: ReaderOverlayRenderSnapshot,
+    rawCutoutInsets: DisplayCutoutInsets,
+    showMuditaDisplayMode: Boolean,
+    readerOverlayTopInset: Dp,
+    viewModel: ReaderViewModel,
+    onTopBarVisibleChanged: (Boolean) -> Unit,
+) {
+    var retainedReaderSnapshot by remember(route.docId) {
+        mutableStateOf<RetainedReaderRouteSnapshot?>(null)
+    }
+    val isLiveReaderForDoc = (state.route is AppRoute.Reader && (state.route as AppRoute.Reader).docId == route.docId) ||
+        (state.route is AppRoute.Toc && (state.route as AppRoute.Toc).docId == route.docId) ||
+        (state.route is AppRoute.XRay && (state.route as AppRoute.XRay).docId == route.docId)
+    if (isLiveReaderForDoc && state.activeDoc != null) {
+        retainedReaderSnapshot = RetainedReaderRouteSnapshot(
+            doc = state.activeDoc,
+            parsedDocument = state.parsedDocument,
+            paginatedDocument = state.paginatedDocument,
+            currentPage = state.currentReaderPage,
+        )
+    }
+    val effectiveDoc = if (isLiveReaderForDoc) state.activeDoc else retainedReaderSnapshot?.doc
+    val effectiveParsed = if (isLiveReaderForDoc) state.parsedDocument else retainedReaderSnapshot?.parsedDocument
+    val effectivePaginated = if (isLiveReaderForDoc) state.paginatedDocument else retainedReaderSnapshot?.paginatedDocument
+    val effectivePage = if (isLiveReaderForDoc) state.currentReaderPage else (retainedReaderSnapshot?.currentPage ?: state.currentReaderPage)
+    ReaderScreen(
+        doc = effectiveDoc,
+        parsedDocument = effectiveParsed,
+        paginatedDocument = effectivePaginated,
+        currentPage = effectivePage,
+        formatting = state.formatting,
+        footerMetricMode = state.footerMetricMode,
+        compactBookFooterShowClock = state.compactBookFooterShowClock,
+        readingCharsPerMinute = state.readingCharsPerMinute,
+        nightModeSetting = state.nightModeSetting,
+        nonEInkMode = state.nonEInkMode,
+        paginationEnabled = state.readerPaginationEnabled,
+        isScreenInteractive = state.isScreenInteractive,
+        isDownloading = state.isDownloadingDocument,
+        isLoading = state.isLoadingDocument,
+        loadError = state.documentLoadError,
+        showOverlay = effectiveOverlaySnapshot.showOverlay,
+        showFormattingSheet = effectiveOverlaySnapshot.showFormattingSheet,
+        confirmAction = effectiveOverlaySnapshot.confirmAction,
+        selectedLinkUrl = effectiveOverlaySnapshot.selectedLinkUrl,
+        activeFootnote = effectiveOverlaySnapshot.activeFootnote,
+        activeFootnotePage = state.activeFootnotePage,
+        activeTableBlockIndex = effectiveOverlaySnapshot.activeTableBlockIndex,
+        activeTableTitle = state.activeTableTitle,
+        activeTableColPage = state.activeTableColPage,
+        activeTableRowPage = state.activeTableRowPage,
+        activeTablePinFirstColumn = state.activeTablePinFirstColumn,
+        activeImageBlockIndex = effectiveOverlaySnapshot.activeImageBlockIndex,
+        activeImageTitle = state.activeImageTitle,
+        activeImageColPage = state.activeImageColPage,
+        activeImageRowPage = state.activeImageRowPage,
+        activeImageAlt = effectiveOverlaySnapshot.activeImageAlt,
+        wordLookupSheet = effectiveOverlaySnapshot.wordLookupSheet,
+        footnoteReturnAnchor = state.footnoteReturnAnchor,
+        readerJumpSeq = state.readerJumpSeq,
+        cutoutInsets = rawCutoutInsets,
+        supportsDualPane = state.activeConfigBucket.supportsDualPane,
+        isDualPane = state.isEffectiveDualPane,
+        onViewportMeasured = viewModel::paginateReaderViewport,
+        onPrevPage = viewModel::prevReaderPage,
+        onNextPage = viewModel::nextReaderPage,
+        onPrevChapter = viewModel::prevChapter,
+        onNextChapter = viewModel::nextChapter,
+        onGoToPage = viewModel::goToReaderPage,
+        onScrollPageChanged = viewModel::onScrollReaderPageVisible,
+        onToggleOverlay = viewModel::toggleReaderOverlay,
+        onSetOverlayVisible = viewModel::setReaderOverlayVisible,
+        onBack = viewModel::closeReaderToHome,
+        onOpenToc = viewModel::openToc,
+        onOpenXRay = viewModel::openXRay,
+        onToggleFormattingSheet = viewModel::toggleFormattingSheet,
+        onOpenLinkActionSheet = viewModel::openLinkActionSheet,
+        onDismissLinkActionSheet = viewModel::dismissLinkActionSheet,
+        onOpenFootnote = viewModel::openFootnote,
+        onDismissFootnote = viewModel::dismissFootnote,
+        onSetFootnotePage = viewModel::setActiveFootnotePage,
+        onSetFootnoteTotalPages = viewModel::setActiveFootnoteTotalPages,
+        onJumpToActiveFootnote = viewModel::jumpToActiveFootnote,
+        onOpenTableViewer = viewModel::openTableViewer,
+        onDismissTableViewer = viewModel::dismissTableViewer,
+        onSetTableColPage = viewModel::setActiveTableColPage,
+        onSetTableRowPage = viewModel::setActiveTableRowPage,
+        onToggleTablePinFirstColumn = viewModel::toggleTablePinFirstColumn,
+        onSetTableViewerPageBounds = viewModel::setTableViewerPageBounds,
+        onOpenImageViewer = viewModel::openImageViewer,
+        onDismissImageViewer = viewModel::dismissImageViewer,
+        onSetImageColPage = viewModel::setActiveImageColPage,
+        onSetImageRowPage = viewModel::setActiveImageRowPage,
+        onSetImageViewerPageBounds = viewModel::setImageViewerPageBounds,
+        onOpenImageAlt = viewModel::openImageAlt,
+        onDismissImageAlt = viewModel::dismissImageAlt,
+        onBookWordLongPressed = viewModel::onBookWordLongPressed,
+        onExplainWordOnline = viewModel::explainWordOnline,
+        onDismissWordLookup = viewModel::dismissWordLookupSheet,
+        onReturnFromFootnoteJump = viewModel::returnFromFootnoteJump,
+        onDismissFootnoteReturnAnchor = viewModel::dismissFootnoteReturnAnchor,
+        onJumpToBacklink = viewModel::jumpToBacklink,
+        onSaveLinkToLater = viewModel::saveLinkUrlToLater,
+        onRequestConfirmAction = viewModel::requestConfirmAction,
+        onConfirmPendingAction = viewModel::confirmPendingAction,
+        onCancelConfirmAction = viewModel::cancelConfirmAction,
+        onSaveFeedToLater = viewModel::saveActiveFeedArticleToLater,
+        onMarkFeedUnseen = viewModel::markActiveFeedArticleUnseen,
+        onToggleFavorite = viewModel::toggleActiveDocumentFavorite,
+        onSetBookStatus = { status ->
+            state.activeDoc?.let { doc ->
+                viewModel.setBookStatus(doc.id, status)
+            }
+        },
+        onRetryLoad = viewModel::retryOpenActiveDocument,
+        readingFontSelection = state.activeReadingFontSelection,
+        userFonts = state.userFonts,
+        readingTabDisplayName = when (state.activeReadingTabKey) {
+            HomeTabKey.FEED -> "Feed"
+            HomeTabKey.LATER -> "Saved"
+            HomeTabKey.BOOKS -> "Books"
+        },
+        onSetReadingFontSelection = viewModel::setReadingFontSelection,
+        onSetFontSizeSp = viewModel::setFontSizeSp,
+        onSetLineHeightMultiplier = viewModel::setLineHeightMultiplier,
+        onSetHorizontalMarginDp = viewModel::setHorizontalMarginDp,
+        onSetVerticalMarginDp = viewModel::setVerticalMarginDp,
+        onSetJustified = viewModel::setJustified,
+        onSetDualPane = viewModel::setDualPane,
+        onSetNightModeSetting = viewModel::setNightModeSetting,
+        onSetPaginationEnabled = viewModel::setReaderPaginationEnabled,
+        muditaDisplayMode = state.activeReaderMuditaDisplayMode.takeIf { showMuditaDisplayMode },
+        onSetMuditaDisplayMode = viewModel::setActiveReaderMuditaDisplayMode,
+        hasBookStyleOverride = state.hasActiveBookStyleOverride,
+        onSetPublisherStyles = viewModel::setActiveBookPublisherStyles,
+        onResetPublisherStyles = viewModel::resetActiveBookPublisherStyles,
+        onCycleFooterMetricMode = viewModel::cycleFooterMetricMode,
+        onToggleCompactBookFooterShowClock = viewModel::toggleCompactBookFooterShowClock,
+        peekInlineImageBitmap = viewModel::peekLocalFileBitmap,
+        loadInlineImageBitmap = viewModel::loadInlineImageBitmap,
+        peekInlineImageRegionBitmap = viewModel::peekLocalFileRegionBitmap,
+        loadInlineImageRegionBitmap = viewModel::loadInlineImageRegionBitmap,
+        loadAnimatedMediaFile = viewModel::loadAnimatedMediaFile,
+        showFetchFullArticle = state.activeDoc?.let { active ->
+            shouldShowFetchFullArticle(
+                doc = active,
+                capabilities = state.capabilitiesFor(active.resolvedTabSlot),
+            )
+        } == true,
+        isFetchingFullArticle = state.isFetchingFullArticle,
+        onFetchFullArticle = viewModel::fetchFullArticleForActiveDoc,
+        showFeedAutoFullText = state.canToggleFeedAutoFullText,
+        feedAutoFullTextEnabled = state.isActiveFeedAutoFullText,
+        feedAutoFullTextBusy = state.isUpdatingFeedAutoFullText,
+        feedAutoFullTextSourceName = state.activeDoc?.sourceName.orEmpty(),
+        onSetFeedAutoFullText = viewModel::setActiveFeedAutoFullText,
+        toastMessage = state.readerToastMessage,
+        onDismissToast = viewModel::dismissReaderToast,
+        onTopBarVisibleChanged = onTopBarVisibleChanged,
+        overlayTopInset = readerOverlayTopInset,
+    )
 }
 
 private const val READER_OVERLAY_DISPLAY_MODE_GATE_TIMEOUT_MS = 50L

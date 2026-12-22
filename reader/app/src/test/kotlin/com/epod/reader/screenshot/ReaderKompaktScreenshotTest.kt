@@ -54,6 +54,8 @@ import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.AuthSpec
+import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.BookLibraryOrganizer
@@ -103,10 +105,13 @@ import com.epod.reader.ui.screens.BooksListContinueReadingKompaktPreview
 import com.epod.reader.ui.screens.BooksSixRowListPageKompaktPreview
 import com.epod.reader.ui.screens.BooksSortAndViewSheetKompaktPreview
 import com.epod.reader.ui.screens.BooksTwoByTwoGridPageKompaktPreview
+import com.epod.reader.ui.ConnectSourceUiState
 import com.epod.reader.ui.screens.ConnectFeedbinKompaktPreview
 import com.epod.reader.ui.screens.ConnectGReaderKompaktPreview
+import com.epod.reader.ui.screens.ConnectMinifluxKompaktPreview
 import com.epod.reader.ui.screens.ConnectReadwiseKompaktPreview
 import com.epod.reader.ui.screens.ConnectReadwiseMismatchKompaktPreview
+import com.epod.reader.ui.screens.ConnectSourceScreen
 import com.epod.reader.ui.screens.FinalPageInlineActionBarKompaktPreview
 import com.epod.reader.ui.screens.FormattingSheet
 import com.epod.reader.ui.screens.HomeArchiveInlineActionsLargeUiFontKompaktPreview
@@ -351,6 +356,16 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun connectReadwiseMismatchKompakt() = captureFullScreen {
         ConnectReadwiseMismatchKompaktPreview()
+    }
+
+    @Test
+    fun connectMiniflux_einkDay() = captureFullScreen {
+        ConnectMinifluxKompaktPreview()
+    }
+
+    @Test
+    fun connectMiniflux_140Scale_einkDay() = captureFullScreen {
+        RenderConnectMinifluxSample(uiFontScalePercent = 140)
     }
 
     @Test
@@ -645,6 +660,30 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun formattingSheet_140Scale_einkDay() = captureFullScreen {
         RenderFormattingSheetSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
+    }
+
+    @Test
+    fun formattingSheetFeedAutoFullText_einkDay() = captureFullScreen {
+        RenderFormattingSheetSample(
+            nightMode = false,
+            nonEInkMode = false,
+            uiFontScalePercent = 100,
+            showFeedAutoFullText = true,
+            feedAutoFullTextEnabled = true,
+            feedAutoFullTextSourceName = "Lobsters",
+        )
+    }
+
+    @Test
+    fun formattingSheetFeedAutoFullText_140Scale_einkDay() = captureFullScreen {
+        RenderFormattingSheetSample(
+            nightMode = false,
+            nonEInkMode = false,
+            uiFontScalePercent = 140,
+            showFeedAutoFullText = true,
+            feedAutoFullTextEnabled = true,
+            feedAutoFullTextSourceName = "Lobsters",
+        )
     }
 
     private fun captureTocScreen(
@@ -1188,10 +1227,53 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Composable
+    private fun RenderConnectMinifluxSample(uiFontScalePercent: Int) {
+        EInkTheme(
+            nightMode = false,
+            nonEInkMode = false,
+            uiFontScalePercent = uiFontScalePercent,
+        ) {
+            ConnectSourceScreen(
+                state = ConnectSourceUiState(
+                    provider = ProviderType.MINIFLUX,
+                    targetTab = TabSlot.FEED,
+                    serverUrl = "https://reader.miniflux.app",
+                ),
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.MINIFLUX,
+                    displayName = "Miniflux",
+                    supportedTabs = ProviderType.MINIFLUX.supportedTabs,
+                    authSpec = AuthSpec.ServerTokenAuth(
+                        defaultServerUrl = "https://reader.miniflux.app",
+                        serverLabel = "SERVER URL",
+                        tokenLabel = "API KEY",
+                        helperText = "Create an API key in Miniflux: Settings \u2192 API Keys",
+                        allowPasteButton = true,
+                    ),
+                    capabilitiesByTab = emptyMap(),
+                ),
+                onTokenChanged = {},
+                onEmailChanged = {},
+                onUsernameChanged = {},
+                onPasswordChanged = {},
+                onSelectGReaderPreset = {},
+                onServerUrlChanged = {},
+                onSubmit = {},
+                onConfirmReadwiseRotatedToken = {},
+                onConfirmReadwiseDifferentAccount = {},
+                onBack = {},
+            )
+        }
+    }
+
+    @Composable
     private fun RenderFormattingSheetSample(
         nightMode: Boolean,
         nonEInkMode: Boolean,
         uiFontScalePercent: Int,
+        showFeedAutoFullText: Boolean = false,
+        feedAutoFullTextEnabled: Boolean = false,
+        feedAutoFullTextSourceName: String = "",
     ) {
         EInkTheme(
             nightMode = nightMode,
@@ -1203,6 +1285,9 @@ class ReaderKompaktScreenshotTest {
                 formatting = ReaderFormatting(),
                 nightModeSetting = if (nightMode) NightModeSetting.ON else NightModeSetting.OFF,
                 nonEInkMode = nonEInkMode,
+                showFeedAutoFullText = showFeedAutoFullText,
+                feedAutoFullTextEnabled = feedAutoFullTextEnabled,
+                feedAutoFullTextSourceName = feedAutoFullTextSourceName,
                 onSetFontSizeSp = {},
                 onSetLineHeightMultiplier = {},
                 onSetHorizontalMarginDp = {},

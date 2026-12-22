@@ -65,6 +65,20 @@ class ReaderAccountsUiTest {
         capabilitiesByTab = emptyMap(),
     )
 
+    private val minifluxDescriptor = BackendDescriptor(
+        provider = ProviderType.MINIFLUX,
+        displayName = "Miniflux",
+        supportedTabs = ProviderType.MINIFLUX.supportedTabs,
+        authSpec = AuthSpec.ServerTokenAuth(
+            defaultServerUrl = "https://reader.miniflux.app",
+            serverLabel = "SERVER URL",
+            tokenLabel = "API KEY",
+            helperText = "Create an API key in Miniflux: Settings \u2192 API Keys",
+            allowPasteButton = true,
+        ),
+        capabilitiesByTab = emptyMap(),
+    )
+
     @Test
     fun `AccountsScreen confirms disconnect and sign out in two steps and binds tabs via picker`() {
         val rwAccount = AccountRecord(
@@ -253,5 +267,124 @@ class ReaderAccountsUiTest {
         composeRule.waitForIdle()
         assertEquals(1, rotatedConfirmed)
         assertEquals(1, differentConfirmed)
+    }
+
+    @Test
+    fun `ConnectSourceScreen renders Miniflux ServerTokenAuth form, locks server URL on reauth, and hides GReader Miniflux preset for new logins`() {
+        var screenState by mutableStateOf(
+            ConnectSourceUiState(
+                provider = ProviderType.MINIFLUX,
+                targetTab = TabSlot.FEED,
+                serverUrl = "https://reader.miniflux.app",
+            ),
+        )
+        var descriptor by mutableStateOf(minifluxDescriptor)
+        var submitted = 0
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+                ConnectSourceScreen(
+                    state = screenState,
+                    descriptor = descriptor,
+                    onTokenChanged = { screenState = screenState.copy(token = it) },
+                    onEmailChanged = {},
+                    onUsernameChanged = {},
+                    onPasswordChanged = {},
+                    onSelectGReaderPreset = { preset ->
+                        screenState = screenState.copy(gReaderPreset = preset)
+                    },
+                    onServerUrlChanged = { screenState = screenState.copy(serverUrl = it) },
+                    onSubmit = { submitted++ },
+                    onConfirmReadwiseRotatedToken = {},
+                    onConfirmReadwiseDifferentAccount = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Miniflux form shows editable SERVER URL, API KEY (password row), Paste buttons, and helper text
+        composeRule.onNodeWithText("SERVER URL").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Server URL").assertIsDisplayed()
+        composeRule.onNodeWithText("API KEY").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Miniflux API KEY").performTextInput("mf_key_999")
+        composeRule.waitForIdle()
+        assertEquals("mf_key_999", screenState.token)
+        composeRule.onNodeWithContentDescription("Paste server URL from clipboard").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Paste Miniflux API key from clipboard").assertIsDisplayed()
+        composeRule.onNodeWithText("Create an API key in Miniflux: Settings \u2192 API Keys").assertIsDisplayed()
+        composeRule.onNodeWithText("Sign In").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, submitted)
+
+        // Re-auth locks SERVER URL in LockedIdentityValueBox (no editable Server URL input)
+        screenState = ConnectSourceUiState(
+            provider = ProviderType.MINIFLUX,
+            targetTab = TabSlot.FEED,
+            reauthAccountId = AccountId("mf_1"),
+            isIdentityLocked = true,
+            serverUrl = "https://rss.example.com",
+        )
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("Paste server URL from clipboard").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("https://rss.example.com").assertIsDisplayed()
+        composeRule.onNodeWithText("Re-sign In").assertIsDisplayed()
+
+        // GReader preset picker hides GReaderPreset.MINIFLUX for new GReader logins
+        descriptor = gReaderDescriptor
+        screenState = ConnectSourceUiState(
+            provider = ProviderType.GREADER,
+            targetTab = TabSlot.FEED,
+            gReaderPreset = GReaderPreset.FRESHRSS,
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Service: FreshRSS").performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("Miniflux").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `AccountsScreen displays Miniflux in Feed provider list and connected account rows`() {
+        val mfAccount = AccountRecord(
+            id = AccountId("mf_1"),
+            provider = ProviderType.MINIFLUX,
+            displayLabel = "alice",
+            serverHost = "reader.miniflux.app",
+            credentials = AuthCredentials.MinifluxAuth(
+                serverBaseUrl = "https://reader.miniflux.app",
+                username = "alice",
+                apiToken = "mf_tok",
+            ),
+        )
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+                AccountsScreen(
+                    accountSnapshot = AccountStoreSnapshot(
+                        legacyMigrationDone = true,
+                        accounts = listOf(mfAccount),
+                        tabBindings = mapOf(
+                            TabSlot.FEED to null,
+                            TabSlot.LATER to null,
+                            TabSlot.BOOKS to null,
+                        ),
+                    ),
+                    tabStatusBySlot = emptyMap(),
+                    pendingOutboxCountByTab = emptyMap(),
+                    allDescriptors = listOf(readwiseDescriptor, feedbinDescriptor, gReaderDescriptor, minifluxDescriptor),
+                    onUseAccountForTab = { _, _ -> },
+                    onConnectSource = { _, _, _, _ -> },
+                    onDisconnectTab = {},
+                    onSignOutAccount = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Miniflux \u00B7 reader.miniflux.app").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("alice \u00B7 Not bound to any tab").performScrollTo().assertIsDisplayed()
+        composeRule.onAllNodesWithText("Connect")[0].performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Login to another Miniflux account").assertIsDisplayed()
     }
 }

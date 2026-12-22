@@ -94,7 +94,7 @@ internal class AccountConnectionController(
         val defaultServerTokenUrl = (
             runCatching { backendRegistry.providerFor(resolvedProvider).descriptor.authSpec }.getOrNull()
                 as? AuthSpec.ServerTokenAuth
-            )?.defaultServerUrl.orEmpty()
+            )?.defaultServerUrl?.takeIf { it.isNotBlank() } ?: "https://reader.miniflux.app"
         val initialServerUrl = existingGReader?.serverBaseUrl
             ?: existingMiniflux?.serverBaseUrl
             ?: if (resolvedProvider == ProviderType.MINIFLUX) {

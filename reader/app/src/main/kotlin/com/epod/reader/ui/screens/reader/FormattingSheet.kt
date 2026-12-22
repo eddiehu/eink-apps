@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.system.MuditaDisplayMode
@@ -111,6 +112,11 @@ fun FormattingSheet(
     hasBookStyleOverride: Boolean = false,
     onSetPublisherStyles: (PublisherStyleOptions) -> Unit = {},
     onResetPublisherStyles: () -> Unit = {},
+    showFeedAutoFullText: Boolean = false,
+    feedAutoFullTextEnabled: Boolean = false,
+    feedAutoFullTextBusy: Boolean = false,
+    feedAutoFullTextSourceName: String = "",
+    onSetFeedAutoFullText: (Boolean) -> Unit = {},
     fontPickerMaxSheetHeight: Dp? = null,
     modifier: Modifier = Modifier,
     hostedInSheet: Boolean = false,
@@ -542,6 +548,15 @@ fun FormattingSheet(
                                 }
                             }
                         }
+                        if (showFeedAutoFullText && !isBook) {
+                            FeedAutoFullTextRow(
+                                sourceName = feedAutoFullTextSourceName,
+                                checked = feedAutoFullTextEnabled,
+                                busy = feedAutoFullTextBusy,
+                                minHeight = rowMinHeight,
+                                onCheckedChange = onSetFeedAutoFullText,
+                            )
+                        }
                     }
                 } else {
                     Column(
@@ -558,6 +573,15 @@ fun FormattingSheet(
                                 labelWidth = uniformLabelWidth,
                                 stackVertically = stackRows,
                                 control = control,
+                            )
+                        }
+                        if (showFeedAutoFullText && !isBook) {
+                            FeedAutoFullTextRow(
+                                sourceName = feedAutoFullTextSourceName,
+                                checked = feedAutoFullTextEnabled,
+                                busy = feedAutoFullTextBusy,
+                                minHeight = rowMinHeight,
+                                onCheckedChange = onSetFeedAutoFullText,
                             )
                         }
                     }
@@ -666,6 +690,55 @@ private fun FormattingRow(
                 control(false)
             }
         }
+    }
+}
+
+@Composable
+private fun FeedAutoFullTextRow(
+    sourceName: String,
+    checked: Boolean,
+    busy: Boolean,
+    minHeight: Dp,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = EInkTheme.colors
+    val trimmedSource = sourceName.trim()
+    val sourceLabel = trimmedSource.ifBlank { "this source" }
+    val labelColor = if (busy) colors.inkDisabled else colors.ink
+    val captionColor = if (busy) colors.inkDisabled else colors.inkSecondary
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = minHeight),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            BasicText(
+                text = "Auto Full Text",
+                style = EInkTypography.sectionLabel.copy(color = labelColor),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (trimmedSource.isNotEmpty()) {
+                BasicText(
+                    text = trimmedSource,
+                    style = EInkTypography.caption.copy(color = captionColor),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        EInkSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = !busy,
+            minHeight = minHeight,
+            contentDescription = "Always fetch full text for $sourceLabel",
+        )
     }
 }
 

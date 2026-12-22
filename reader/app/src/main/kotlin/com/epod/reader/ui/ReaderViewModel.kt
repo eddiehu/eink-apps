@@ -554,13 +554,22 @@ class ReaderViewModel(
         } else {
             "Accounts (${snapshot.accounts.size})"
         }
-        return state.copy(
+        val next = state.copy(
             accountSnapshot = snapshot,
             feedCapabilities = feedCaps,
             laterCapabilities = laterCaps,
             booksCapabilities = booksCaps,
             accountsButtonLabel = label,
         )
+        return if (next.activeDoc == null) {
+            next.copy(
+                canToggleFeedAutoFullText = false,
+                isActiveFeedAutoFullText = false,
+                isUpdatingFeedAutoFullText = false,
+            )
+        } else {
+            documentOpenHelper.withFeedAutoFullTextFlags(next)
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -807,14 +816,17 @@ class ReaderViewModel(
             lastReadLaterArticleId = cur.lastReadLaterArticleId,
         )
         val orderedLater = HomePaginationHelper.orderLaterArticles(nextLater, nextContinueLater)
-        return cur.copy(
-            activeDoc = updatedActiveDoc,
-            feedUnseenArticles = nextFeedUnseen,
-            feedSeenArticles = nextFeedSeen,
-            laterArticles = orderedLater,
-            archiveArticles = nextArchive,
-            continueReadingLaterArticle = nextContinueLater,
-        ).withResolvedReaderModes()
+        return documentOpenHelper.withFeedAutoFullTextFlags(
+            state = cur.copy(
+                activeDoc = updatedActiveDoc,
+                feedUnseenArticles = nextFeedUnseen,
+                feedSeenArticles = nextFeedSeen,
+                laterArticles = orderedLater,
+                archiveArticles = nextArchive,
+                continueReadingLaterArticle = nextContinueLater,
+            ).withResolvedReaderModes(),
+            doc = updatedActiveDoc,
+        )
     }
 
     private fun applyLibrarySnapshot(
@@ -856,7 +868,7 @@ class ReaderViewModel(
         } else {
             updated.withOrganizedBooks(effectiveBooks).withResolvedReaderModes()
         }
-        return HomePaginationHelper.clampAllPages(
+        val paginatedClamped = HomePaginationHelper.clampAllPages(
             state = withOrganized,
             feedUnseenCount = resolvedFeed.feedUnseen.size,
             feedSeenCount = resolvedFeed.feedSeen.size,
@@ -864,6 +876,15 @@ class ReaderViewModel(
             archiveCount = effectiveArchive.size,
             booksCount = withOrganized.organizedBooks.size,
         )
+        return if (updatedActiveDoc != null) {
+            documentOpenHelper.withFeedAutoFullTextFlags(paginatedClamped, doc = updatedActiveDoc)
+        } else {
+            paginatedClamped.copy(
+                canToggleFeedAutoFullText = false,
+                isActiveFeedAutoFullText = false,
+                isUpdatingFeedAutoFullText = false,
+            )
+        }
     }
 
     private fun isOnlyShelfProgressTimestampUpdate(
@@ -1094,6 +1115,9 @@ class ReaderViewModel(
                     cur.clearReaderOverlays().copy(
                         route = targetRoute,
                         activeDoc = null,
+                        canToggleFeedAutoFullText = false,
+                        isActiveFeedAutoFullText = false,
+                        isUpdatingFeedAutoFullText = false,
                         parsedDocument = null,
                         paginatedDocument = null,
                         isLoadingDocument = false,
@@ -1826,6 +1850,9 @@ class ReaderViewModel(
 
     fun fetchFullArticleForActiveDoc() =
         documentOpenHelper.fetchFullArticleForActiveDoc()
+
+    fun setActiveFeedAutoFullText(enabled: Boolean) =
+        documentOpenHelper.setActiveFeedAutoFullText(enabled)
 
     fun markActiveFeedArticleUnseen() =
         documentOpenHelper.markActiveFeedArticleUnseen()

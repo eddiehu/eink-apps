@@ -189,7 +189,10 @@ fun ConnectSourceScreen(
                                         authSpec = authSpec,
                                         state = state,
                                         onOpenPresetPicker = {
-                                            val presets = authSpec.presets
+                                            val presets = authSpec.presets.filter { preset ->
+                                                preset != GReaderPreset.MINIFLUX ||
+                                                    state.gReaderPreset == GReaderPreset.MINIFLUX
+                                            }
                                             pickerState.toggle(
                                                 EInkActivePicker(
                                                     id = "greader_preset",
@@ -221,14 +224,13 @@ fun ConnectSourceScreen(
                                 }
 
                                 is AuthSpec.ServerTokenAuth -> {
-                                    TokenAuthFormSection(
-                                        authSpec = AuthSpec.TokenAuth(
-                                            tokenLabel = authSpec.tokenLabel,
-                                            helperText = authSpec.helperText,
-                                            allowPasteButton = authSpec.allowPasteButton,
-                                        ),
+                                    ServerTokenAuthFormSection(
+                                        authSpec = authSpec,
                                         providerDisplayName = descriptor.displayName,
+                                        initialServerUrl = state.serverUrl,
                                         initialToken = state.token,
+                                        isIdentityLocked = state.isIdentityLocked,
+                                        onServerUrlChanged = onServerUrlChanged,
                                         onTokenChanged = onTokenChanged,
                                         onPaste = {
                                             clipboardManager.getText()?.text?.trim().orEmpty()
@@ -356,6 +358,109 @@ private fun TokenAuthFormSection(
             )
         }
     }
+    Spacer(modifier = Modifier.height(8.dp))
+    BasicText(
+        text = authSpec.helperText,
+        style = EInkTypography.caption.copy(color = colors.inkSecondary),
+    )
+}
+
+@Composable
+private fun ServerTokenAuthFormSection(
+    authSpec: AuthSpec.ServerTokenAuth,
+    providerDisplayName: String,
+    initialServerUrl: String,
+    initialToken: String,
+    isIdentityLocked: Boolean,
+    onServerUrlChanged: (String) -> Unit,
+    onTokenChanged: (String) -> Unit,
+    onPaste: () -> String,
+    onSubmit: () -> Unit,
+) {
+    val colors = EInkTheme.colors
+    val serverUrlState = rememberTextFieldState(initialText = initialServerUrl)
+    val tokenState = rememberTextFieldState(initialText = initialToken)
+    val latestOnServerUrlChanged by rememberUpdatedState(onServerUrlChanged)
+    val latestOnTokenChanged by rememberUpdatedState(onTokenChanged)
+
+    LaunchedEffect(serverUrlState) {
+        snapshotFlow { serverUrlState.text.toString() }
+            .drop(1)
+            .collect { latestOnServerUrlChanged(it) }
+    }
+    LaunchedEffect(tokenState) {
+        snapshotFlow { tokenState.text.toString() }
+            .drop(1)
+            .collect { latestOnTokenChanged(it) }
+    }
+
+    FieldLabel(authSpec.serverLabel)
+    Spacer(modifier = Modifier.height(6.dp))
+    if (isIdentityLocked) {
+        LockedIdentityValueBox(value = initialServerUrl)
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            EInkTextField(
+                state = serverUrlState,
+                contentDescription = "Server URL",
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Next,
+                ),
+                modifier = Modifier.weight(1f),
+            )
+            EInkButton(
+                text = "Paste",
+                onClick = {
+                    val clip = onPaste()
+                    if (clip.isNotEmpty()) {
+                        serverUrlState.setTextAndPlaceCursorAtEnd(clip)
+                    }
+                },
+                minHeight = 48.dp,
+                contentDescription = "Paste server URL from clipboard",
+                modifier = Modifier.defaultMinSize(minWidth = 68.dp),
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(12.dp))
+
+    FieldLabel(authSpec.tokenLabel)
+    Spacer(modifier = Modifier.height(6.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        EInkPasswordFieldRow(
+            state = tokenState,
+            contentDescription = "$providerDisplayName ${authSpec.tokenLabel}",
+            onSubmit = onSubmit,
+            imeAction = ImeAction.Done,
+            modifier = Modifier.weight(1f),
+        )
+        if (authSpec.allowPasteButton) {
+            EInkButton(
+                text = "Paste",
+                onClick = {
+                    val clip = onPaste()
+                    if (clip.isNotEmpty()) {
+                        tokenState.setTextAndPlaceCursorAtEnd(clip)
+                    }
+                },
+                minHeight = 48.dp,
+                contentDescription = "Paste $providerDisplayName API key from clipboard",
+                modifier = Modifier.defaultMinSize(minWidth = 68.dp),
+            )
+        }
+    }
+
     Spacer(modifier = Modifier.height(8.dp))
     BasicText(
         text = authSpec.helperText,
@@ -761,6 +866,45 @@ internal fun ConnectReadwiseMismatchKompaktPreview() {
                     supportedTabs = ProviderType.READWISE.supportedTabs,
                     authSpec = AuthSpec.TokenAuth(
                         helperText = "Get your token at readwise.io/access_token",
+                    ),
+                    capabilitiesByTab = emptyMap(),
+                ),
+                onTokenChanged = {},
+                onEmailChanged = {},
+                onUsernameChanged = {},
+                onPasswordChanged = {},
+                onSelectGReaderPreset = {},
+                onServerUrlChanged = {},
+                onSubmit = {},
+                onConfirmReadwiseRotatedToken = {},
+                onConfirmReadwiseDifferentAccount = {},
+                onBack = {},
+            )
+        }
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+internal fun ConnectMinifluxKompaktPreview() {
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        KompaktPreviewContainer(mode = KompaktPreviewMode.OFF, onExitPreview = {}) {
+            ConnectSourceScreen(
+                state = ConnectSourceUiState(
+                    provider = ProviderType.MINIFLUX,
+                    targetTab = TabSlot.FEED,
+                    serverUrl = "https://reader.miniflux.app",
+                ),
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.MINIFLUX,
+                    displayName = "Miniflux",
+                    supportedTabs = ProviderType.MINIFLUX.supportedTabs,
+                    authSpec = AuthSpec.ServerTokenAuth(
+                        defaultServerUrl = "https://reader.miniflux.app",
+                        serverLabel = "SERVER URL",
+                        tokenLabel = "API KEY",
+                        helperText = "Create an API key in Miniflux: Settings \u2192 API Keys",
+                        allowPasteButton = true,
                     ),
                     capabilitiesByTab = emptyMap(),
                 ),

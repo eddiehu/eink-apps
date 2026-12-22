@@ -1,0 +1,452 @@
+package com.epod.reader.ui
+
+import com.epod.reader.backends.api.AuthSubmission
+import com.epod.reader.backends.api.AuthVerificationResult
+import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.AuthSpec
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.BackendDescriptor
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.ExtractedArticleContent
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.backends.model.buildLocalDocId
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.testutil.FakeBackendProvider
+import com.epod.reader.testutil.FakeBackendRegistry
+import com.epod.reader.testutil.FakeFeedBackend
+import com.epod.reader.testutil.InMemoryAccountStore
+import com.epod.reader.testutil.testMinifluxAccount
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
+
+    private fun minifluxCapabilities(supportsPerFeedAutoFullText: Boolean = true) = BackendCapabilities(
+        supportsManualFullTextFetch = true,
+        supportsPerFeedAutoFullText = supportsPerFeedAutoFullText,
+        supportsLoadMoreHistory = true,
+        supportsFavorites = true,
+        supportsFavicons = true,
+    )
+
+    private fun createMinifluxDescriptor(capabilities: BackendCapabilities = minifluxCapabilities()) =
+        BackendDescriptor(
+            provider = ProviderType.MINIFLUX,
+            displayName = ProviderType.MINIFLUX.displayName,
+            supportedTabs = ProviderType.MINIFLUX.supportedTabs,
+            authSpec = AuthSpec.ServerTokenAuth(
+                defaultServerUrl = "https://reader.miniflux.app",
+                serverLabel = "SERVER URL",
+                tokenLabel = "API KEY",
+                helperText = "Create an API key in Miniflux: Settings \u2192 API Keys",
+                allowPasteButton = true,
+            ),
+            capabilitiesByTab = mapOf(TabSlot.FEED to capabilities),
+        )
+
+    private fun createMinifluxFeedDoc(
+        account: AccountRecord,
+        remoteId: String,
+        feedId: String? = "42",
+        sourceName: String = "Lobsters",
+        isFullTextFetched: Boolean = false,
+        htmlFileName: String = "article_$remoteId.html",
+        htmlBody: String = "<p>Saved excerpt for $remoteId</p>",
+    ): ReaderDocumentEntity {
+        val htmlFile = tempDir.resolve(htmlFileName).apply { writeText(htmlBody) }
+        return ReaderDocumentEntity(
+            id = buildLocalDocId(account, remoteId),
+            tabSlot = TabSlot.FEED.name,
+            providerId = ProviderType.MINIFLUX.id,
+            accountId = account.id.value,
+            remoteId = remoteId,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Miniflux Story $remoteId",
+            sourceName = sourceName,
+            sourceUrl = "https://blog.example.com/$remoteId",
+            feedId = feedId,
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+            isFullTextFetched = isFullTextFetched,
+        )
+    }
+
+    @Test
+    fun openConnectSource_miniflux_defaultsServerUrl_submitsServerToken_andLocksUrlOnReauth() = runTest(testDispatcher) {
+        val recordedSubmissions = mutableListOf<AuthSubmission>()
+        val existingAccount = testMinifluxAccount(
+            id = "mf_existing",
+            serverBaseUrl = "https://rss.example.com",
+            username = "alice",
+            apiToken = "old_key",
+            needsReauth = true,
+        )
+        val accountStore = InMemoryAccountStore(
+            AccountStoreSnapshot(
+                legacyMigrationDone = true,
+                accounts = listOf(existingAccount),
+                tabBindings = mapOf(
+                    TabSlot.FEED to existingAccount.id,
+                    TabSlot.LATER to null,
+                    TabSlot.BOOKS to null,
+                ),
+            ),
+        )
+        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities())
+        val minifluxProvider = FakeBackendProvider(
+            descriptor = createMinifluxDescriptor(feedBackend.capabilities),
+            feed = feedBackend,
+            authHandler = { submission ->
+                recordedSubmissions += submission
+                val serverToken = submission as AuthSubmission.ServerToken
+                AuthVerificationResult.Success(
+                    displayLabel = "alice",
+                    serverHost = "reader.miniflux.app",
+                    credentials = AuthCredentials.MinifluxAuth(
+                        serverBaseUrl = serverToken.serverUrl.trim().trimEnd('/'),
+                        username = "alice",
+                        apiToken = serverToken.rawToken.trim(),
+                    ),
+                )
+            },
+        )
+        val harness = createHarness(
+            accountStore = accountStore,
+            feedBackend = feedBackend,
+            backendRegistry = FakeBackendRegistry(listOf(minifluxProvider)),
+        )
+        advanceUntilIdle()
+
+        // 1. New connection defaults serverUrl to https://reader.miniflux.app and submits ServerToken
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.MINIFLUX,
+            targetTab = TabSlot.FEED,
+            returnToAccounts = true,
+        )
+        val newConnect = harness.viewModel.uiState.value.connectSourceState!!
+        assertEquals("https://reader.miniflux.app", newConnect.serverUrl)
+        assertEquals("", newConnect.token)
+        assertFalse(newConnect.isIdentityLocked)
+
+        harness.viewModel.updateConnectSourceServerUrl("https://miniflux.custom.org/")
+        harness.viewModel.updateConnectSourceToken("mf_secret_key_123")
+        harness.viewModel.submitConnectSource()
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(AuthSubmission.ServerToken("https://miniflux.custom.org/", "mf_secret_key_123")),
+            recordedSubmissions,
+        )
+        assertEquals(AppRoute.Accounts, harness.viewModel.uiState.value.route)
+
+        // 2. Re-auth populates existing serverBaseUrl, clears token, and locks serverUrl edits
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.MINIFLUX,
+            targetTab = TabSlot.FEED,
+            reauthAccountId = existingAccount.id,
+            returnToAccounts = true,
+        )
+        val reauthConnect = harness.viewModel.uiState.value.connectSourceState!!
+        assertTrue(reauthConnect.isIdentityLocked)
+        assertEquals("https://rss.example.com", reauthConnect.serverUrl)
+        assertEquals("", reauthConnect.token)
+
+        harness.viewModel.updateConnectSourceServerUrl("https://attacker.example.com")
+        assertEquals("https://rss.example.com", harness.viewModel.uiState.value.connectSourceState!!.serverUrl)
+
+        harness.viewModel.updateConnectSourceToken("rotated_key_456")
+        harness.viewModel.submitConnectSource()
+        advanceUntilIdle()
+
+        assertEquals(
+            AuthSubmission.ServerToken("https://rss.example.com", "rotated_key_456"),
+            recordedSubmissions.last(),
+        )
+        val updated = harness.accountStore.accountFor(existingAccount.id)!!
+        assertFalse(updated.needsReauth)
+        assertEquals("rotated_key_456", (updated.credentials as AuthCredentials.MinifluxAuth).apiToken)
+    }
+
+    @Test
+    fun openingMinifluxFeedDoc_setsAutoFullTextCapabilitiesAndInitialFlag_andResetsOnClose() = runTest(testDispatcher) {
+        val account = testMinifluxAccount()
+        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+            autoFullTextByFeedId["42"] = true
+            autoFullTextByFeedId["43"] = false
+        }
+        val docEnabled = createMinifluxFeedDoc(account, remoteId = "101", feedId = "42")
+        val docDisabled = createMinifluxFeedDoc(account, remoteId = "102", feedId = "43")
+        val docNoFeedId = createMinifluxFeedDoc(account, remoteId = "103", feedId = null)
+        val registry = FakeBackendRegistry(
+            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+        )
+        val harness = createHarness(
+            accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            initialDocs = listOf(docEnabled, docDisabled, docNoFeedId),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(docEnabled)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.canToggleFeedAutoFullText)
+        assertTrue(harness.viewModel.uiState.value.isActiveFeedAutoFullText)
+
+        harness.viewModel.openDocument(docDisabled)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.canToggleFeedAutoFullText)
+        assertFalse(harness.viewModel.uiState.value.isActiveFeedAutoFullText)
+
+        harness.viewModel.openDocument(docNoFeedId)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.canToggleFeedAutoFullText)
+        assertFalse(harness.viewModel.uiState.value.isActiveFeedAutoFullText)
+
+        harness.viewModel.openDocument(docEnabled)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.canToggleFeedAutoFullText)
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.canToggleFeedAutoFullText)
+        assertFalse(harness.viewModel.uiState.value.isActiveFeedAutoFullText)
+        assertFalse(harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
+    }
+
+    @Test
+    fun setActiveFeedAutoFullText_offline_showsToastAndDoesNotMutate() = runTest(testDispatcher) {
+        val account = testMinifluxAccount()
+        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+            autoFullTextByFeedId["42"] = false
+        }
+        val doc = createMinifluxFeedDoc(account, remoteId = "201", feedId = "42", isFullTextFetched = false)
+        val registry = FakeBackendRegistry(
+            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+        )
+        val harness = createHarness(
+            accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            initialDocs = listOf(doc),
+            networkOnline = false,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+
+        harness.viewModel.setActiveFeedAutoFullText(true)
+        runCurrent()
+
+        val state = harness.viewModel.uiState.value
+        assertEquals("Offline — connect to update source setting", state.readerToastMessage)
+        assertFalse(state.isActiveFeedAutoFullText)
+        assertFalse(state.isUpdatingFeedAutoFullText)
+        assertTrue(feedBackend.setAutoFullTextCalls.isEmpty())
+        assertTrue(feedBackend.fetchFullArticleCalls.isEmpty())
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun setActiveFeedAutoFullText_online_onExcerpt_enablesAndFetchesFullArticle() = runTest(testDispatcher) {
+        val account = testMinifluxAccount()
+        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+            autoFullTextByFeedId["42"] = false
+            fullArticleById["301"] = ExtractedArticleContent(
+                htmlContent = "<article><p>Complete Miniflux article body from crawler.</p></article>",
+            )
+        }
+        val doc = createMinifluxFeedDoc(
+            account = account,
+            remoteId = "301",
+            feedId = "42",
+            isFullTextFetched = false,
+        )
+        val registry = FakeBackendRegistry(
+            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+        )
+        val harness = createHarness(
+            accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            initialDocs = listOf(doc),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isActiveFeedAutoFullText)
+        assertFalse(harness.viewModel.uiState.value.activeDoc!!.isFullTextFetched)
+
+        harness.viewModel.setActiveFeedAutoFullText(true)
+        advanceTimeBy(100L)
+        runCurrent()
+
+        val state = harness.viewModel.uiState.value
+        assertTrue(state.isActiveFeedAutoFullText)
+        assertFalse(state.isUpdatingFeedAutoFullText)
+        assertEquals(listOf("42" to true), feedBackend.setAutoFullTextCalls)
+        assertEquals(listOf("301" to null), feedBackend.fetchFullArticleCalls)
+        assertTrue(state.activeDoc!!.isFullTextFetched)
+        assertEquals("Full article loaded", state.readerToastMessage)
+        assertTrue(
+            state.parsedDocument!!.blocks.any {
+                it.toString().contains("Complete Miniflux article body from crawler.")
+            },
+        )
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun setActiveFeedAutoFullText_online_onAlreadyFullText_andTurnOff_behavesCorrectly() = runTest(testDispatcher) {
+        val account = testMinifluxAccount()
+        val fullHtml = "<article><p>Already full text body.</p></article>"
+        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+            autoFullTextByFeedId["42"] = false
+        }
+        val doc = createMinifluxFeedDoc(
+            account = account,
+            remoteId = "401",
+            feedId = "42",
+            sourceName = "Example Blog",
+            isFullTextFetched = true,
+            htmlBody = fullHtml,
+        )
+        val registry = FakeBackendRegistry(
+            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+        )
+        val harness = createHarness(
+            accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            initialDocs = listOf(doc),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+
+        // Enable on already-full-text doc -> updates state without redundant fetch
+        harness.viewModel.setActiveFeedAutoFullText(true)
+        advanceTimeBy(100L)
+        runCurrent()
+
+        var state = harness.viewModel.uiState.value
+        assertTrue(state.isActiveFeedAutoFullText)
+        assertEquals("Auto full text on for Example Blog", state.readerToastMessage)
+        assertTrue(feedBackend.fetchFullArticleCalls.isEmpty())
+        advanceUntilIdle()
+
+        // Turn off -> updates state to false and preserves local full-text HTML
+        harness.viewModel.setActiveFeedAutoFullText(false)
+        advanceTimeBy(100L)
+        runCurrent()
+
+        state = harness.viewModel.uiState.value
+        assertFalse(state.isActiveFeedAutoFullText)
+        assertTrue(state.activeDoc!!.isFullTextFetched)
+        assertEquals("Auto full text off for Example Blog", state.readerToastMessage)
+        assertEquals(fullHtml, java.io.File(state.activeDoc!!.localContentPath!!).readText())
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun setActiveFeedAutoFullText_failureAnd401_keepsPriorStateAndShowsToast() = runTest(testDispatcher) {
+        val account = testMinifluxAccount()
+        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+            autoFullTextByFeedId["42"] = false
+            setAutoFullTextHandler = { _, _, _ ->
+                throw BackendException.Unauthorized(401, "API key revoked")
+            }
+        }
+        val docA = createMinifluxFeedDoc(account, remoteId = "501", feedId = "42", sourceName = "Feed A")
+        val registry = FakeBackendRegistry(
+            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+        )
+        val harness = createHarness(
+            accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            initialDocs = listOf(docA),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(docA)
+        advanceUntilIdle()
+        harness.viewModel.setActiveFeedAutoFullText(true)
+        advanceTimeBy(100L)
+        runCurrent()
+
+        val afterFail = harness.viewModel.uiState.value
+        assertFalse(afterFail.isActiveFeedAutoFullText)
+        assertFalse(afterFail.isUpdatingFeedAutoFullText)
+        assertEquals("Couldn't update source setting", afterFail.readerToastMessage)
+        assertTrue(harness.accountStore.accountFor(account.id)!!.needsReauth)
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun setActiveFeedAutoFullText_docSwitchMidFlight_ignoresStaleResult() = runTest(testDispatcher) {
+        val account = testMinifluxAccount()
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+            autoFullTextByFeedId["42"] = false
+            autoFullTextByFeedId["99"] = false
+            setAutoFullTextHandler = { _, feedId, enabled ->
+                started.complete(Unit)
+                gate.await()
+                autoFullTextByFeedId[feedId] = enabled
+                enabled
+            }
+        }
+        val docA = createMinifluxFeedDoc(account, remoteId = "501", feedId = "42", sourceName = "Feed A")
+        val docB = createMinifluxFeedDoc(account, remoteId = "502", feedId = "99", sourceName = "Feed B")
+        val registry = FakeBackendRegistry(
+            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+        )
+        val harness = createHarness(
+            accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            initialDocs = listOf(docA, docB),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(docA)
+        advanceUntilIdle()
+        harness.viewModel.setActiveFeedAutoFullText(true)
+        runCurrent()
+        started.await()
+        assertTrue(harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
+
+        harness.viewModel.openDocument(docB)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        val stateOnB = harness.viewModel.uiState.value
+        assertEquals(docB.id, stateOnB.activeDoc?.id)
+        assertTrue(stateOnB.canToggleFeedAutoFullText)
+        assertFalse(stateOnB.isActiveFeedAutoFullText)
+        assertFalse(stateOnB.isUpdatingFeedAutoFullText)
+        assertNull(stateOnB.readerToastMessage)
+        assertTrue(feedBackend.fetchFullArticleCalls.isEmpty())
+    }
+}

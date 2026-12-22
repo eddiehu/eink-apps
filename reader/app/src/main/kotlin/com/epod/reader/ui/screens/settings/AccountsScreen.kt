@@ -374,10 +374,14 @@ fun AccountsScreen(
                                         }
                                         val gReaderPresetLabel =
                                             (account.credentials as? AuthCredentials.GReaderAuth)?.preset?.label
-                                        val primaryTitle = if (gReaderPresetLabel != null) {
-                                            "${account.provider.displayName} \u00B7 $gReaderPresetLabel"
-                                        } else {
-                                            account.provider.displayName
+                                        val minifluxHost = (account.credentials as? AuthCredentials.MinifluxAuth)
+                                            ?.let { account.serverHost?.takeIf(String::isNotBlank) }
+                                        val primaryTitle = when {
+                                            gReaderPresetLabel != null ->
+                                                "${account.provider.displayName} \u00B7 $gReaderPresetLabel"
+                                            minifluxHost != null ->
+                                                "${account.provider.displayName} \u00B7 $minifluxHost"
+                                            else -> account.provider.displayName
                                         }
                                         val usageLabel = if (boundTabs.isEmpty()) {
                                             "Not bound to any tab"
@@ -600,6 +604,56 @@ internal fun AccountsKompaktPreview() {
                         displayName = "Readwise",
                         supportedTabs = ProviderType.READWISE.supportedTabs,
                         authSpec = AuthSpec.TokenAuth(helperText = "readwise.io/access_token"),
+                        capabilitiesByTab = emptyMap(),
+                    ),
+                ),
+                onUseAccountForTab = { _, _ -> },
+                onConnectSource = { _, _, _, _ -> },
+                onDisconnectTab = {},
+                onSignOutAccount = {},
+                onBack = {},
+            )
+        }
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+internal fun AccountsMinifluxKompaktPreview() {
+    val mfAcc = AccountRecord(
+        id = AccountId("miniflux_1"),
+        provider = ProviderType.MINIFLUX,
+        displayLabel = "alice",
+        serverHost = "reader.miniflux.app",
+        credentials = AuthCredentials.MinifluxAuth(
+            serverBaseUrl = "https://reader.miniflux.app",
+            username = "alice",
+            apiToken = "mf_tok",
+        ),
+    )
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        KompaktPreviewContainer(mode = KompaktPreviewMode.OFF, onExitPreview = {}) {
+            AccountsScreen(
+                accountSnapshot = AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(mfAcc),
+                    tabBindings = mapOf(
+                        TabSlot.FEED to mfAcc.id,
+                        TabSlot.LATER to null,
+                        TabSlot.BOOKS to null,
+                    ),
+                ),
+                tabStatusBySlot = emptyMap(),
+                pendingOutboxCountByTab = emptyMap(),
+                allDescriptors = listOf(
+                    BackendDescriptor(
+                        provider = ProviderType.MINIFLUX,
+                        displayName = "Miniflux",
+                        supportedTabs = ProviderType.MINIFLUX.supportedTabs,
+                        authSpec = AuthSpec.ServerTokenAuth(
+                            defaultServerUrl = "https://reader.miniflux.app",
+                            helperText = "Settings \u2192 API Keys",
+                        ),
                         capabilitiesByTab = emptyMap(),
                     ),
                 ),

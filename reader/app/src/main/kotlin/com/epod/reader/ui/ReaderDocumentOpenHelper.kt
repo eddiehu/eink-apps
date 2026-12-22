@@ -73,6 +73,7 @@ internal class ReaderDocumentOpenHelper(
     private var reloadImagesJob: Job? = null
     private var paginateJob: Job? = null
     private var fetchFullArticleJob: Job? = null
+    private var feedAutoFullTextJob: Job? = null
     private var lastViewportSpec: ViewportSpec? = null
     private var lastPaginationRequestKey: PaginationRequestKey? = null
     private var anchoredCharOffset: Int? = null
@@ -126,6 +127,8 @@ internal class ReaderDocumentOpenHelper(
         loadDocumentJob?.cancel()
         reloadImagesJob?.cancel()
         paginateJob?.cancel()
+        feedAutoFullTextJob?.cancel()
+        feedAutoFullTextJob = null
         cancelActiveBookXRayJobs()
         lastViewportSpec = null
         lastPaginationRequestKey = null
@@ -167,24 +170,28 @@ internal class ReaderDocumentOpenHelper(
             } else {
                 it.laterArticles
             }
-            val updated = it.clearReaderOverlays(clearFootnoteReturnAnchor = true).copy(
-                route = AppRoute.Reader(doc.id),
-                activeDoc = initialActiveDoc,
-                homeToastMessage = null,
-                lastReadBookId = if (isActiveBook) doc.id else it.lastReadBookId,
-                lastReadLaterArticleId = if (isActiveLater) doc.id else it.lastReadLaterArticleId,
-                laterArticles = nextLaterArticles,
-                continueReadingLaterArticle = nextContinueLater,
-                isDownloadingDocument = !initialActiveDoc.isDownloaded,
-                isLoadingDocument = true,
-                documentLoadError = null,
-                parsedDocument = null,
-                paginatedDocument = null,
-                currentReaderPage = 0,
-                anchoredProgress = initialActiveDoc.readingProgress.coerceIn(0f, 1f),
-                tocPage = 0,
-                sessionSeenIds = sessionSeen,
-                xrayState = it.xrayState.withoutActiveBookTransientState(),
+            val updated = withFeedAutoFullTextFlags(
+                state = it.clearReaderOverlays(clearFootnoteReturnAnchor = true).copy(
+                    route = AppRoute.Reader(doc.id),
+                    activeDoc = initialActiveDoc,
+                    homeToastMessage = null,
+                    lastReadBookId = if (isActiveBook) doc.id else it.lastReadBookId,
+                    lastReadLaterArticleId = if (isActiveLater) doc.id else it.lastReadLaterArticleId,
+                    laterArticles = nextLaterArticles,
+                    continueReadingLaterArticle = nextContinueLater,
+                    isDownloadingDocument = !initialActiveDoc.isDownloaded,
+                    isLoadingDocument = true,
+                    documentLoadError = null,
+                    parsedDocument = null,
+                    paginatedDocument = null,
+                    currentReaderPage = 0,
+                    anchoredProgress = initialActiveDoc.readingProgress.coerceIn(0f, 1f),
+                    tocPage = 0,
+                    sessionSeenIds = sessionSeen,
+                    xrayState = it.xrayState.withoutActiveBookTransientState(),
+                ),
+                doc = initialActiveDoc,
+                clearUpdating = true,
             )
             val organized = if (isActiveBook) updated.withOrganizedBooks() else updated
             resolveReaderModes(organized)
@@ -202,9 +209,13 @@ internal class ReaderDocumentOpenHelper(
                         if (cur.activeDoc?.id != doc.id) {
                             cur
                         } else {
-                            cur.copy(
-                                activeDoc = mergeLoadedActiveDoc(cur.activeDoc, freshDoc),
-                                isDownloadingDocument = false,
+                            val merged = mergeLoadedActiveDoc(cur.activeDoc, freshDoc)
+                            withFeedAutoFullTextFlags(
+                                state = cur.copy(
+                                    activeDoc = merged,
+                                    isDownloadingDocument = false,
+                                ),
+                                doc = merged,
                             )
                         }
                     }
@@ -214,9 +225,13 @@ internal class ReaderDocumentOpenHelper(
                         if (cur.activeDoc?.id != doc.id) {
                             cur
                         } else {
-                            cur.copy(
-                                activeDoc = mergeLoadedActiveDoc(cur.activeDoc, freshDoc),
-                                isDownloadingDocument = true,
+                            val merged = mergeLoadedActiveDoc(cur.activeDoc, freshDoc)
+                            withFeedAutoFullTextFlags(
+                                state = cur.copy(
+                                    activeDoc = merged,
+                                    isDownloadingDocument = true,
+                                ),
+                                doc = merged,
                             )
                         }
                     }
@@ -229,9 +244,13 @@ internal class ReaderDocumentOpenHelper(
                         if (cur.activeDoc?.id != doc.id) {
                             cur
                         } else {
-                            cur.copy(
-                                activeDoc = mergeLoadedActiveDoc(cur.activeDoc, downloaded),
-                                isDownloadingDocument = false,
+                            val merged = mergeLoadedActiveDoc(cur.activeDoc, downloaded)
+                            withFeedAutoFullTextFlags(
+                                state = cur.copy(
+                                    activeDoc = merged,
+                                    isDownloadingDocument = false,
+                                ),
+                                doc = merged,
                             )
                         }
                     }
@@ -247,12 +266,16 @@ internal class ReaderDocumentOpenHelper(
                     if (cur.activeDoc?.id != doc.id) {
                         cur
                     } else {
-                        cur.copy(
-                            activeDoc = mergeLoadedActiveDoc(cur.activeDoc, latestEntity),
-                            parsedDocument = parsed,
-                            isDownloadingDocument = false,
-                            isLoadingDocument = false,
-                            documentLoadError = null,
+                        val merged = mergeLoadedActiveDoc(cur.activeDoc, latestEntity)
+                        withFeedAutoFullTextFlags(
+                            state = cur.copy(
+                                activeDoc = merged,
+                                parsedDocument = parsed,
+                                isDownloadingDocument = false,
+                                isLoadingDocument = false,
+                                documentLoadError = null,
+                            ),
+                            doc = merged,
                         )
                     }
                 }
@@ -313,9 +336,13 @@ internal class ReaderDocumentOpenHelper(
                                 if (cur.activeDoc?.id != doc.id) {
                                     cur
                                 } else {
-                                    cur.copy(
-                                        activeDoc = mergeLoadedActiveDoc(cur.activeDoc, refreshedEntity),
-                                        parsedDocument = refreshedParsed,
+                                    val merged = mergeLoadedActiveDoc(cur.activeDoc, refreshedEntity)
+                                    withFeedAutoFullTextFlags(
+                                        state = cur.copy(
+                                            activeDoc = merged,
+                                            parsedDocument = refreshedParsed,
+                                        ),
+                                        doc = merged,
                                     )
                                 }
                             }
@@ -1591,6 +1618,8 @@ internal class ReaderDocumentOpenHelper(
                 showReaderToast(ReaderViewModel.UNCONFIGURED_LATER_TOAST)
             }
             is FeedToLaterPlan.SameAccountInPlace -> {
+                feedAutoFullTextJob?.cancel()
+                feedAutoFullTextJob = null
                 preferences.setLastReadLaterArticleId(doc.id)
                 val sessionSeen = feedSeenController.removeFromSessionSeen(doc.id, alsoUnsuppress = false)
                 uiState.update { cur ->
@@ -1608,10 +1637,14 @@ internal class ReaderDocumentOpenHelper(
                             isSeen = true,
                         )
                         resolveReaderModes(
-                            cur.clearReaderOverlays().copy(
-                                activeDoc = updatedDoc,
-                                lastReadLaterArticleId = doc.id,
-                                sessionSeenIds = sessionSeen,
+                            withFeedAutoFullTextFlags(
+                                state = cur.clearReaderOverlays().copy(
+                                    activeDoc = updatedDoc,
+                                    lastReadLaterArticleId = doc.id,
+                                    sessionSeenIds = sessionSeen,
+                                ),
+                                doc = updatedDoc,
+                                clearUpdating = true,
                             ),
                         )
                     }
@@ -1702,29 +1735,33 @@ internal class ReaderDocumentOpenHelper(
                             if (cur.activeDoc?.id != doc.id) {
                                 cur
                             } else {
-                                cur.copy(
-                                    activeDoc = mergeLoadedActiveDoc(cur.activeDoc, updatedEntity),
-                                    parsedDocument = parsed,
-                                    anchoredProgress = 0f,
-                                    currentReaderPage = 0,
-                                    isFetchingFullArticle = false,
-                                    activeFootnoteId = null,
-                                    activeFootnotePage = 0,
-                                    activeFootnoteTotalPages = 1,
-                                    activeTableBlockIndex = null,
-                                    activeTableColPage = 0,
-                                    activeTableTotalColPages = 1,
-                                    activeTableRowPage = 0,
-                                    activeTableTotalRowPages = 1,
-                                    activeTableTitle = null,
-                                    activeImageBlockIndex = null,
-                                    activeImageColPage = 0,
-                                    activeImageTotalColPages = 1,
-                                    activeImageRowPage = 0,
-                                    activeImageTotalRowPages = 1,
-                                    activeImageTitle = null,
-                                    activeImageAlt = null,
-                                    footnoteReturnAnchor = null,
+                                val merged = mergeLoadedActiveDoc(cur.activeDoc, updatedEntity)
+                                withFeedAutoFullTextFlags(
+                                    state = cur.copy(
+                                        activeDoc = merged,
+                                        parsedDocument = parsed,
+                                        anchoredProgress = 0f,
+                                        currentReaderPage = 0,
+                                        isFetchingFullArticle = false,
+                                        activeFootnoteId = null,
+                                        activeFootnotePage = 0,
+                                        activeFootnoteTotalPages = 1,
+                                        activeTableBlockIndex = null,
+                                        activeTableColPage = 0,
+                                        activeTableTotalColPages = 1,
+                                        activeTableRowPage = 0,
+                                        activeTableTotalRowPages = 1,
+                                        activeTableTitle = null,
+                                        activeImageBlockIndex = null,
+                                        activeImageColPage = 0,
+                                        activeImageTotalColPages = 1,
+                                        activeImageRowPage = 0,
+                                        activeImageTotalRowPages = 1,
+                                        activeImageTitle = null,
+                                        activeImageAlt = null,
+                                        footnoteReturnAnchor = null,
+                                    ),
+                                    doc = merged,
                                 )
                             }
                         }
@@ -1740,6 +1777,101 @@ internal class ReaderDocumentOpenHelper(
                 uiState.update { it.copy(isFetchingFullArticle = false) }
             }
         }
+    }
+
+    fun setActiveFeedAutoFullText(enabled: Boolean) {
+        val state = uiState.value
+        val doc = state.activeDoc ?: return
+        if (doc.isBook ||
+            !doc.isFeed ||
+            doc.feedId.isNullOrBlank() ||
+            !state.canToggleFeedAutoFullText ||
+            state.isUpdatingFeedAutoFullText
+        ) {
+            return
+        }
+        if (!isNetworkOnline()) {
+            showReaderToast("Offline — connect to update source setting")
+            return
+        }
+        feedAutoFullTextJob?.cancel()
+        feedAutoFullTextJob = scope.launch {
+            uiState.update { cur ->
+                if (cur.activeDoc?.id != doc.id) {
+                    cur
+                } else {
+                    cur.copy(isUpdatingFeedAutoFullText = true)
+                }
+            }
+            try {
+                val confirmed = try {
+                    syncCoordinator.setFeedAutoFullText(doc.id, enabled)
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (_: Throwable) {
+                    null
+                }
+                val activeDocNow = uiState.value.activeDoc
+                if (activeDocNow?.id != doc.id || !activeDocNow.isFeed) return@launch
+                if (confirmed != null) {
+                    uiState.update { cur ->
+                        if (cur.activeDoc?.id != doc.id) {
+                            cur
+                        } else {
+                            cur.copy(
+                                isActiveFeedAutoFullText = confirmed,
+                                isUpdatingFeedAutoFullText = false,
+                            )
+                        }
+                    }
+                    val sourceLabel = activeDocNow.sourceName.ifBlank { "this source" }
+                    if (confirmed && !activeDocNow.isFullTextFetched) {
+                        if (!uiState.value.isFetchingFullArticle) {
+                            fetchFullArticleForActiveDoc()
+                        } else {
+                            showReaderToast("Auto full text on for $sourceLabel")
+                        }
+                    } else if (confirmed) {
+                        showReaderToast("Auto full text on for $sourceLabel")
+                    } else {
+                        showReaderToast("Auto full text off for $sourceLabel")
+                    }
+                } else {
+                    showReaderToast("Couldn't update source setting")
+                }
+            } finally {
+                uiState.update { cur ->
+                    if (cur.activeDoc?.id == doc.id && cur.isUpdatingFeedAutoFullText) {
+                        cur.copy(isUpdatingFeedAutoFullText = false)
+                    } else {
+                        cur
+                    }
+                }
+            }
+        }
+    }
+
+    fun withFeedAutoFullTextFlags(
+        state: ReaderUiState,
+        doc: ReaderDocumentEntity? = state.activeDoc,
+        clearUpdating: Boolean = false,
+    ): ReaderUiState {
+        val (canToggle, isEnabled) = if (
+            doc != null &&
+            !doc.isBook &&
+            doc.isFeed &&
+            !doc.feedId.isNullOrBlank() &&
+            state.capabilitiesFor(doc.resolvedTabSlot).supportsPerFeedAutoFullText
+        ) {
+            true to (syncCoordinator.isFeedAutoFullTextEnabled(doc) == true)
+        } else {
+            false to false
+        }
+        return state.copy(
+            canToggleFeedAutoFullText = canToggle,
+            isActiveFeedAutoFullText = isEnabled,
+            isUpdatingFeedAutoFullText = if (clearUpdating) false else state.isUpdatingFeedAutoFullText,
+        )
     }
 
     fun markActiveFeedArticleUnseen() {
@@ -1828,6 +1960,9 @@ internal class ReaderDocumentOpenHelper(
                 cur.clearReaderOverlays(clearFootnoteReturnAnchor = true).copy(
                     route = AppRoute.Home,
                     activeDoc = null,
+                    canToggleFeedAutoFullText = false,
+                    isActiveFeedAutoFullText = false,
+                    isUpdatingFeedAutoFullText = false,
                     parsedDocument = null,
                     paginatedDocument = null,
                     isLoadingDocument = false,
@@ -1852,6 +1987,8 @@ internal class ReaderDocumentOpenHelper(
         paginateJob?.cancel()
         fetchFullArticleJob?.cancel()
         fetchFullArticleJob = null
+        feedAutoFullTextJob?.cancel()
+        feedAutoFullTextJob = null
         lastViewportSpec = null
         lastPaginationRequestKey = null
         anchoredCharOffset = null
