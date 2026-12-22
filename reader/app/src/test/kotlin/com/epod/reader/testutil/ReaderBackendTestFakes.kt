@@ -144,8 +144,12 @@ open class InMemoryAccountStore(
         val normalizedHost = host.trim().trimStart('[').trimEnd(']').lowercase()
         if (!isLocalOrPrivateHost(normalizedHost)) return false
         return _stateFlow.value.accounts.any { record ->
-            val creds = record.credentials as? AuthCredentials.GReaderAuth ?: return@any false
-            val url = creds.serverBaseUrl.toHttpUrlOrNull() ?: return@any false
+            val serverBaseUrl = when (val creds = record.credentials) {
+                is AuthCredentials.GReaderAuth -> creds.serverBaseUrl
+                is AuthCredentials.MinifluxAuth -> creds.serverBaseUrl
+                else -> return@any false
+            }
+            val url = serverBaseUrl.toHttpUrlOrNull() ?: return@any false
             url.scheme.equals(normalizedScheme, ignoreCase = true) &&
                 url.host.equals(normalizedHost, ignoreCase = true) &&
                 url.port == port
@@ -412,6 +416,11 @@ open class InMemoryAccountStore(
                     tokenSha256 = creds.tokenSha256.ifBlank { sha256Hex(clean) },
                 )
             }
+            is AuthCredentials.MinifluxAuth -> creds.copy(
+                serverBaseUrl = creds.serverBaseUrl.trim().trimEnd('/'),
+                username = creds.username.trim(),
+                apiToken = sanitizeToken(creds.apiToken),
+            )
             else -> creds
         }
 
@@ -447,6 +456,26 @@ fun testGReaderAccount(
         username = username,
         password = "secret",
         authToken = authToken,
+    ),
+    needsReauth = needsReauth,
+    useBareLocalIds = false,
+)
+
+fun testMinifluxAccount(
+    id: String = "miniflux_1",
+    needsReauth: Boolean = false,
+    serverBaseUrl: String = "https://reader.miniflux.app",
+    username: String = "alice",
+    apiToken: String = "mf_secret_token",
+): AccountRecord = AccountRecord(
+    id = AccountId(id),
+    provider = ProviderType.MINIFLUX,
+    displayLabel = username,
+    serverHost = serverBaseUrl.toHttpUrlOrNull()?.host ?: "reader.miniflux.app",
+    credentials = AuthCredentials.MinifluxAuth(
+        serverBaseUrl = serverBaseUrl,
+        username = username,
+        apiToken = apiToken,
     ),
     needsReauth = needsReauth,
     useBareLocalIds = false,
@@ -966,6 +995,26 @@ open class FakeFeedBackend(
         }
         return fullArticleById[remoteId]
     }
+
+    val autoFullTextByFeedId: MutableMap<String, Boolean> = mutableMapOf()
+    val setAutoFullTextCalls = ArrayList<Pair<String, Boolean>>()
+    var setAutoFullTextHandler: (suspend (AccountRecord, String, Boolean) -> Boolean)? = null
+
+    override fun isFeedAutoFullTextEnabled(
+        account: AccountRecord,
+        feedId: String,
+    ): Boolean? = autoFullTextByFeedId[feedId]
+
+    override suspend fun setFeedAutoFullText(
+        account: AccountRecord,
+        feedId: String,
+        enabled: Boolean,
+    ): Boolean {
+        setAutoFullTextCalls.add(feedId to enabled)
+        setAutoFullTextHandler?.let { return it(account, feedId, enabled) }
+        autoFullTextByFeedId[feedId] = enabled
+        return enabled
+    }
 }
 
 open class FakeLaterBackend(
@@ -1421,6 +1470,19 @@ class FakeBackendProvider(
                     authToken = "auth_tok",
                 ),
             )
+            is AuthSubmission.ServerToken -> {
+                val clean = sanitizeToken(sub.rawToken)
+                val host = sub.serverUrl.toHttpUrlOrNull()?.host
+                AuthVerificationResult.Success(
+                    displayLabel = host ?: "miniflux",
+                    serverHost = host,
+                    credentials = AuthCredentials.MinifluxAuth(
+                        serverBaseUrl = sub.serverUrl.trim().trimEnd('/'),
+                        username = "alice",
+                        apiToken = clean,
+                    ),
+                )
+            }
         }
     },
 ) : ReaderBackendProvider {

@@ -700,6 +700,67 @@ internal class SyncMutationDelegate(
         }
     }
 
+    fun isFeedAutoFullTextEnabled(doc: ReaderDocumentEntity): Boolean? {
+        if (doc.resolvedTabSlot != TabSlot.FEED) return null
+        val feedId = doc.feedId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val accountId = doc.accountId.trim().takeIf { it.isNotEmpty() }?.let(::AccountId) ?: return null
+        val account = accountStore.accountFor(accountId) ?: return null
+        val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
+            ?: return null
+        val caps = provider.descriptor.capabilitiesByTab[TabSlot.FEED] ?: return null
+        if (!caps.supportsPerFeedAutoFullText) return null
+        return provider.feedBackend()?.isFeedAutoFullTextEnabled(account, feedId)
+    }
+
+    suspend fun setFeedAutoFullText(
+        docId: String,
+        enabled: Boolean,
+    ): Boolean? {
+        val cleanId = docId.trim()
+        if (cleanId.isEmpty() || !networkMonitor.isOnline) return null
+        return withContext(ioDispatcher) {
+            val existing = documentDao.getById(cleanId) ?: return@withContext null
+            val tabSlot = existing.resolvedTabSlot
+            if (tabSlot != TabSlot.FEED) return@withContext null
+            val feedId = existing.feedId?.trim()?.takeIf { it.isNotEmpty() } ?: return@withContext null
+            val accountId = existing.accountId.trim().takeIf { it.isNotEmpty() }?.let(::AccountId)
+                ?: return@withContext null
+            val callerEpoch = tabEpochs.getValue(tabSlot).get()
+            if (!isTabValid(tabSlot, callerEpoch, accountId)) return@withContext null
+            val account = accountStore.accountFor(accountId) ?: return@withContext null
+            val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
+                ?: return@withContext null
+            val caps = provider.descriptor.capabilitiesByTab[tabSlot] ?: return@withContext null
+            if (!caps.supportsPerFeedAutoFullText) return@withContext null
+            val feedBackend = provider.feedBackend() ?: return@withContext null
+
+            val updated = try {
+                feedBackend.setFeedAutoFullText(
+                    account = account,
+                    feedId = feedId,
+                    enabled = enabled,
+                )
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: BackendException.Unauthorized) {
+                if (markNeedsReauthIfCurrent(tabSlot, callerEpoch, account)) {
+                    updateTabStatus(tabSlot) { st ->
+                        st.copy(
+                            needsReauth = true,
+                            errorMessage = err.message ?: "${account.provider.displayName} sign-in required",
+                        )
+                    }
+                }
+                null
+            } catch (_: Throwable) {
+                null
+            } ?: return@withContext null
+
+            if (!isTabValid(tabSlot, callerEpoch, accountId)) return@withContext null
+            updated
+        }
+    }
+
     suspend fun setBookStatus(
         docId: String,
         status: BookStatus,

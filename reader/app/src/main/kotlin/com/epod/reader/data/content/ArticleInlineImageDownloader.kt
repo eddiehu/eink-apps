@@ -277,7 +277,9 @@ internal class ArticleInlineImageDownloader(
         val colorMode = artworkRepository.isColorMode
         val targetSuffix = artworkRepository.pngSuffixFor(colorMode)
         val previewSuffix = artworkRepository.previewSuffixFor(colorMode)
-        val gReaderAccount = docAccount?.takeIf { it.provider == ProviderType.GREADER }
+        val localOriginAccount = docAccount?.takeIf {
+            it.provider == ProviderType.GREADER || it.provider == ProviderType.MINIFLUX
+        }
         val newlyCached = AtomicInteger(0)
         val aborted = AtomicBoolean(false)
         val semaphore = Semaphore(concurrency.coerceAtLeast(1))
@@ -323,7 +325,7 @@ internal class ArticleInlineImageDownloader(
                         val extracted = try {
                             assetDownloader.streamRemoteAsset(
                                 url = imgUrl,
-                                account = gReaderAccount,
+                                account = localOriginAccount,
                                 includeAccountAuthIfSameOrigin = false,
                                 acceptHeader = ContentDownloadManager.INLINE_IMAGE_ACCEPT_HEADER,
                             ) { stream ->
@@ -662,12 +664,14 @@ internal class ArticleInlineImageDownloader(
                                 if (remainingRawBytes.get() <= 0L) return@withPermit
 
                                 var hitBudget = false
-                                val gReaderAccount = resolveAccountForDoc(doc)?.takeIf { it.provider == ProviderType.GREADER }
+                                val localOriginAccount = resolveAccountForDoc(doc)?.takeIf {
+                                    it.provider == ProviderType.GREADER || it.provider == ProviderType.MINIFLUX
+                                }
                                 val extracted: ExtractedInlineMedia? = try {
                                     val maxBounded = boundedMaxRawBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                                     assetDownloader.streamRemoteAsset(
                                         url = imgUrl,
-                                        account = gReaderAccount,
+                                        account = localOriginAccount,
                                         includeAccountAuthIfSameOrigin = false,
                                         acceptHeader = ContentDownloadManager.INLINE_IMAGE_ACCEPT_HEADER,
                                     ) { rawStream ->
@@ -988,14 +992,16 @@ internal class ArticleInlineImageDownloader(
                         if (currentDownloadGeneration() != expectedGen) return@withLock null
                         val hadExistingPart = candidatePart.exists() && candidatePart.length() > 0L
                         var errorForCandidate: Throwable? = null
-                        val gReaderAccount = docAccount?.takeIf { it.provider == ProviderType.GREADER }
+                        val localOriginAccount = docAccount?.takeIf {
+                            it.provider == ProviderType.GREADER || it.provider == ProviderType.MINIFLUX
+                        }
                         val downloaded = try {
                             assetDownloader.downloadToFile(
                                 url = candidateUrl,
                                 destFile = dest,
                                 resumePartFile = candidatePart,
                                 maxBytes = ContentDownloadManager.MAX_ANIMATED_MEDIA_BYTES,
-                                account = gReaderAccount,
+                                account = localOriginAccount,
                                 includeAccountAuthIfSameOrigin = false,
                                 acceptHeader = ContentDownloadManager.ANIMATED_MEDIA_ACCEPT_HEADER,
                             )

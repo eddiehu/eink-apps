@@ -572,4 +572,73 @@ class AssetDownloaderAndCommonTest {
         val rawErr401 = runCatching { downloader.fetchRawBytes(cdnUrl) }.exceptionOrNull()
         assertTrue(rawErr401 is BackendException.Unauthorized && rawErr401.statusCode == 401)
     }
+
+    @Test
+    fun `OkHttpAssetDownloader attaches X-Auth-Token and AuthorizedLocalOriginTag for MinifluxAuth strictly same-origin`() = runTest {
+        val baseOrigin = sameOriginServer.url("").toString().trimEnd('/')
+        val downloader = OkHttpAssetDownloader(callFactory = okHttp)
+        val mfAccount = AccountRecord(
+            id = AccountId("mf_1"),
+            provider = ProviderType.MINIFLUX,
+            displayLabel = "alice",
+            serverHost = sameOriginServer.hostName,
+            credentials = AuthCredentials.MinifluxAuth(
+                serverBaseUrl = baseOrigin,
+                username = "alice",
+                apiToken = "mf_secret_xyz",
+            ),
+        )
+
+        // Same-origin gets X-Auth-Token
+        sameOriginServer.enqueue(MockResponse().setResponseCode(200).setBody("proxy-img"))
+        val bytes = downloader.fetchRawBytes(
+            url = "$baseOrigin/proxy/abc",
+            account = mfAccount,
+            includeAccountAuthIfSameOrigin = true,
+        )
+        assertArrayEquals("proxy-img".toByteArray(), bytes)
+        val sameReq = sameOriginServer.takeRequest()
+        assertEquals("mf_secret_xyz", sameReq.getHeader("X-Auth-Token"))
+
+        // Off-origin NEVER gets X-Auth-Token
+        s3CdnServer.enqueue(MockResponse().setResponseCode(200).setBody("ext-img"))
+        val extBytes = downloader.fetchRawBytes(
+            url = s3CdnServer.url("/img.png").toString(),
+            account = mfAccount,
+            includeAccountAuthIfSameOrigin = true,
+        )
+        assertArrayEquals("ext-img".toByteArray(), extBytes)
+        assertNull(s3CdnServer.takeRequest().getHeader("X-Auth-Token"))
+
+        // Local origin tag attached strictly on same-origin local/private Miniflux host
+        val captured = ArrayList<okhttp3.Request>()
+        val tagDownloader = OkHttpAssetDownloader(
+            callFactory = com.epod.reader.backends.InMemoryCallFactory { req ->
+                captured.add(req)
+                com.epod.reader.backends.inMemoryJsonResponse(req, 200, "ok")
+            },
+        )
+        val lanAccount = mfAccount.copy(
+            serverHost = "miniflux.lan",
+            credentials = AuthCredentials.MinifluxAuth("http://miniflux.lan:8080", "alice", "mf_tok"),
+        )
+        tagDownloader.fetchRawBytes(
+            url = "http://miniflux.lan:8080/proxy/123",
+            account = lanAccount,
+            includeAccountAuthIfSameOrigin = false,
+        )
+        assertEquals(
+            AuthorizedLocalOriginTag("http", "miniflux.lan", 8080),
+            captured.last().tag(AuthorizedLocalOriginTag::class.java),
+        )
+        assertNull(captured.last().header("X-Auth-Token"))
+
+        tagDownloader.fetchRawBytes(
+            url = "http://other.lan:8080/proxy/123",
+            account = lanAccount,
+            includeAccountAuthIfSameOrigin = true,
+        )
+        assertNull(captured.last().tag(AuthorizedLocalOriginTag::class.java))
+        assertNull(captured.last().header("X-Auth-Token"))
+    }
 }

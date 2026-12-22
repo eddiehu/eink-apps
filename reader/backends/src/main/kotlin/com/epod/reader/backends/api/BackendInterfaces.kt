@@ -88,6 +88,17 @@ interface FeedBackend {
         remoteId: String,
         cachedExtractedUrl: String?,
     ): ExtractedArticleContent? = null
+
+    fun isFeedAutoFullTextEnabled(
+        account: AccountRecord,
+        feedId: String,
+    ): Boolean? = null
+
+    suspend fun setFeedAutoFullText(
+        account: AccountRecord,
+        feedId: String,
+        enabled: Boolean,
+    ): Boolean = false
 }
 
 interface LaterBackend {
@@ -277,6 +288,25 @@ sealed interface AuthSubmission {
             val norm = normalized()
             return if (norm.serverUrl.isBlank() || norm.username.isBlank() || norm.password.isEmpty()) {
                 "Enter server URL, username, and password."
+            } else {
+                null
+            }
+        }
+    }
+
+    data class ServerToken(
+        val serverUrl: String,
+        val rawToken: String,
+    ) : AuthSubmission {
+        override fun normalized(): ServerToken = ServerToken(
+            serverUrl = serverUrl.trim(),
+            rawToken = sanitizeToken(rawToken),
+        )
+
+        override fun validationErrorOrNull(): String? {
+            val norm = normalized()
+            return if (norm.serverUrl.isBlank() || norm.rawToken.isBlank()) {
+                "Enter a server URL and API key."
             } else {
                 null
             }

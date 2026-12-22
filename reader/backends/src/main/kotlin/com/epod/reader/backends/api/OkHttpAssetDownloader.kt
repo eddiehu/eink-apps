@@ -346,6 +346,7 @@ class OkHttpAssetDownloader internal constructor(
             is AuthCredentials.ReadwiseToken -> parsedReadwiseBaseUrl
             is AuthCredentials.FeedbinBasic -> parsedFeedbinBaseUrl
             is AuthCredentials.GReaderAuth -> creds.serverBaseUrl.toHttpUrlOrNull()
+            is AuthCredentials.MinifluxAuth -> creds.serverBaseUrl.toHttpUrlOrNull()
         }
 
     private fun isSameOrigin(targetUrl: HttpUrl, baseOrigin: HttpUrl?): Boolean =
@@ -367,7 +368,7 @@ class OkHttpAssetDownloader internal constructor(
         targetUrl: HttpUrl,
         account: AccountRecord?,
     ) {
-        if (account == null || account.provider != ProviderType.GREADER) return
+        if (account == null || (account.provider != ProviderType.GREADER && account.provider != ProviderType.MINIFLUX)) return
         if (!isLocalOrPrivateHost(targetUrl.host)) return
         val baseOrigin = baseOriginForAccount(account) ?: return
         if (!isSameOrigin(targetUrl, baseOrigin)) return
@@ -401,6 +402,11 @@ class OkHttpAssetDownloader internal constructor(
             is AuthCredentials.GReaderAuth -> {
                 if (creds.authToken.isNotBlank()) {
                     builder.header("Authorization", "GoogleLogin auth=${creds.authToken}")
+                }
+            }
+            is AuthCredentials.MinifluxAuth -> {
+                if (creds.apiToken.isNotBlank()) {
+                    builder.header("X-Auth-Token", creds.apiToken)
                 }
             }
         }

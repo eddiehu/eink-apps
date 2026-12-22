@@ -219,6 +219,23 @@ fun ConnectSourceScreen(
                                         onSubmit = submitForm,
                                     )
                                 }
+
+                                is AuthSpec.ServerTokenAuth -> {
+                                    TokenAuthFormSection(
+                                        authSpec = AuthSpec.TokenAuth(
+                                            tokenLabel = authSpec.tokenLabel,
+                                            helperText = authSpec.helperText,
+                                            allowPasteButton = authSpec.allowPasteButton,
+                                        ),
+                                        providerDisplayName = descriptor.displayName,
+                                        initialToken = state.token,
+                                        onTokenChanged = onTokenChanged,
+                                        onPaste = {
+                                            clipboardManager.getText()?.text?.trim().orEmpty()
+                                        },
+                                        onSubmit = submitForm,
+                                    )
+                                }
                             }
                         }
 

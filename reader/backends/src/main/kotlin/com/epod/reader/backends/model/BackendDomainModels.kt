@@ -20,6 +20,7 @@ enum class ProviderType(
     READWISE("readwise", "Readwise", setOf(TabSlot.FEED, TabSlot.LATER, TabSlot.BOOKS)),
     FEEDBIN("feedbin", "Feedbin", setOf(TabSlot.FEED, TabSlot.LATER)),
     GREADER("greader", "Google Reader", setOf(TabSlot.FEED)),
+    MINIFLUX("miniflux", "Miniflux", setOf(TabSlot.FEED)),
 }
 
 @JvmInline
@@ -95,6 +96,18 @@ sealed interface AuthCredentials {
                 serverBaseUrl.trim().trimEnd('/').equals(other.serverBaseUrl.trim().trimEnd('/'), ignoreCase = true) &&
                 username.trim() == other.username.trim()
     }
+
+    @Serializable
+    data class MinifluxAuth(
+        val serverBaseUrl: String,
+        val username: String,
+        val apiToken: String,
+    ) : AuthCredentials {
+        override fun matchesAccountIdentity(other: AuthCredentials): Boolean =
+            other is MinifluxAuth &&
+                serverBaseUrl.trim().trimEnd('/').equals(other.serverBaseUrl.trim().trimEnd('/'), ignoreCase = true) &&
+                username.trim() == other.username.trim()
+    }
 }
 
 @Serializable
@@ -126,12 +139,21 @@ sealed interface AuthSpec {
         val presets: List<GReaderPreset> = GReaderPreset.entries,
         val helperText: String,
     ) : AuthSpec
+
+    data class ServerTokenAuth(
+        val defaultServerUrl: String,
+        val serverLabel: String = "SERVER URL",
+        val tokenLabel: String = "API KEY",
+        val helperText: String,
+        val allowPasteButton: Boolean = true,
+    ) : AuthSpec
 }
 
 data class BackendCapabilities(
     val supportsRemoteProgressSync: Boolean = false,
     val canMoveFromFeedInPlace: Boolean = false,
     val supportsManualFullTextFetch: Boolean = false,
+    val supportsPerFeedAutoFullText: Boolean = false,
     val supportsReadingSessions: Boolean = false,
     val supportsLoadMoreHistory: Boolean = false,
     val supportsArchive: Boolean = false,

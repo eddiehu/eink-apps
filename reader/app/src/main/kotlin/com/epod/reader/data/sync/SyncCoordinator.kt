@@ -1636,6 +1636,12 @@ class SyncCoordinator internal constructor(
     suspend fun fetchAndStoreFullArticle(docId: String): ReaderDocumentEntity? =
         mutationDelegate.fetchAndStoreFullArticle(docId)
 
+    fun isFeedAutoFullTextEnabled(doc: ReaderDocumentEntity): Boolean? =
+        mutationDelegate.isFeedAutoFullTextEnabled(doc)
+
+    suspend fun setFeedAutoFullText(docId: String, enabled: Boolean): Boolean? =
+        mutationDelegate.setFeedAutoFullText(docId, enabled)
+
     suspend fun setBookStatus(
         docId: String,
         status: BookStatus,

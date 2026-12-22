@@ -549,6 +549,64 @@ class AccountStoreTest {
     }
 
     @Test
+    fun `isLocalOriginAllowed covers MinifluxAuth for exact scheme, host, and port and rejects public HTTP`() = runTest {
+        val kv = InMemoryCredentialKeyValueStore()
+        val store = DefaultAccountStore(kv)
+        store.initializeAndMigrate(null)
+
+        val lanHttpAcc = AccountRecord(
+            id = AccountId("mf_lan_http"),
+            provider = ProviderType.MINIFLUX,
+            displayLabel = "alice",
+            serverHost = "miniflux.lan",
+            credentials = AuthCredentials.MinifluxAuth(
+                serverBaseUrl = "http://miniflux.lan:8080/",
+                username = "alice",
+                apiToken = "  key_1  ",
+            ),
+        )
+        store.upsertAndBindAccount(lanHttpAcc, TabSlot.FEED)
+
+        assertTrue(store.isLocalOriginAllowed("http", "miniflux.lan", 8080))
+        assertTrue(store.isLocalCleartextOriginAllowed("http", "miniflux.lan", 8080))
+        assertFalse(store.isLocalOriginAllowed("https", "miniflux.lan", 8080))
+        assertFalse(store.isLocalOriginAllowed("http", "miniflux.lan", 8081))
+        assertFalse(store.isLocalOriginAllowed("http", "reader.miniflux.app", 80))
+
+        val lanHttpsAcc = AccountRecord(
+            id = AccountId("mf_lan_https"),
+            provider = ProviderType.MINIFLUX,
+            displayLabel = "bob",
+            serverHost = "192.168.1.50",
+            credentials = AuthCredentials.MinifluxAuth(
+                serverBaseUrl = "https://192.168.1.50:8443",
+                username = "bob",
+                apiToken = "key_2",
+            ),
+        )
+        store.upsertAndBindAccount(lanHttpsAcc, null)
+
+        assertTrue(store.isLocalOriginAllowed("https", "192.168.1.50", 8443))
+        assertFalse(store.isLocalOriginAllowed("http", "192.168.1.50", 8443))
+
+        // Verify credential normalization + identity matching
+        val stored = store.accountFor(AccountId("mf_lan_http"))!!
+        val creds = stored.credentials as AuthCredentials.MinifluxAuth
+        assertEquals("http://miniflux.lan:8080", creds.serverBaseUrl)
+        assertEquals("key_1", creds.apiToken)
+        assertTrue(
+            creds.matchesAccountIdentity(
+                AuthCredentials.MinifluxAuth("HTTP://MINIFLUX.LAN:8080/", " alice ", "different_key"),
+            ),
+        )
+        assertFalse(
+            creds.matchesAccountIdentity(
+                AuthCredentials.MinifluxAuth("http://miniflux.lan:8080", "bob", "key_1"),
+            ),
+        )
+    }
+
+    @Test
     fun `updateExistingAccountIfPresent updates existing account atomically and never resurrects removed account`() = runTest {
         val kv = InMemoryCredentialKeyValueStore()
         val store = DefaultAccountStore(kv)

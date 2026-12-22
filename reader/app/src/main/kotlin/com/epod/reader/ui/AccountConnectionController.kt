@@ -8,6 +8,7 @@ import com.epod.reader.backends.auth.AccountStore
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
@@ -88,7 +89,19 @@ internal class AccountConnectionController(
         val resolvedProvider = existing?.provider ?: provider
         val existingBasic = existing?.credentials as? AuthCredentials.FeedbinBasic
         val existingGReader = existing?.credentials as? AuthCredentials.GReaderAuth
+        val existingMiniflux = existing?.credentials as? AuthCredentials.MinifluxAuth
         val defaultPreset = existingGReader?.preset ?: GReaderPreset.FRESHRSS
+        val defaultServerTokenUrl = (
+            runCatching { backendRegistry.providerFor(resolvedProvider).descriptor.authSpec }.getOrNull()
+                as? AuthSpec.ServerTokenAuth
+            )?.defaultServerUrl.orEmpty()
+        val initialServerUrl = existingGReader?.serverBaseUrl
+            ?: existingMiniflux?.serverBaseUrl
+            ?: if (resolvedProvider == ProviderType.MINIFLUX) {
+                defaultServerTokenUrl
+            } else {
+                defaultPreset.defaultBaseUrl.orEmpty()
+            }
         val initialConnectState = ConnectSourceUiState(
             provider = resolvedProvider,
             targetTab = targetTab,
@@ -97,10 +110,10 @@ internal class AccountConnectionController(
             isIdentityLocked = existing != null,
             token = "",
             email = existingBasic?.email.orEmpty(),
-            username = existingGReader?.username.orEmpty(),
+            username = existingGReader?.username ?: existingMiniflux?.username.orEmpty(),
             password = "",
             gReaderPreset = defaultPreset,
-            serverUrl = existingGReader?.serverBaseUrl ?: defaultPreset.defaultBaseUrl.orEmpty(),
+            serverUrl = initialServerUrl,
         )
         updateState {
             it.copy(
@@ -199,6 +212,10 @@ internal class AccountConnectionController(
                 serverUrl = connectState.serverUrl,
                 username = connectState.username,
                 password = connectState.password,
+            )
+            ProviderType.MINIFLUX -> AuthSubmission.ServerToken(
+                serverUrl = connectState.serverUrl,
+                rawToken = connectState.token,
             )
         }
         val validationError = rawSubmission.validationErrorOrNull()

@@ -4,6 +4,7 @@ import com.epod.reader.backends.auth.AccountExtrasReader
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.feedbin.createFeedbinProviderInternal
 import com.epod.reader.backends.greader.createGReaderProviderInternal
+import com.epod.reader.backends.miniflux.createMinifluxProviderInternal
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
@@ -52,6 +53,15 @@ class DefaultBackendRegistry(
                 callFactory = callFactory,
                 credentialsUpdater = credentialsUpdater,
                 rateLimitExecutor = sharedRateLimitExecutor,
+            ),
+        )
+        put(
+            ProviderType.MINIFLUX,
+            createMinifluxProviderInternal(
+                callFactory = callFactory,
+                accountExtrasStore = accountExtrasStore,
+                rateLimitExecutor = sharedRateLimitExecutor,
+                nowMs = nowMs,
             ),
         )
     }

@@ -68,8 +68,12 @@ class DefaultAccountStore(
         }
         if (!hostAllowed) return false
         return currentSnapshot.accounts.any { record ->
-            val creds = record.credentials as? AuthCredentials.GReaderAuth ?: return@any false
-            val baseUrl = creds.serverBaseUrl.toHttpUrlOrNull() ?: return@any false
+            val serverBaseUrl = when (val creds = record.credentials) {
+                is AuthCredentials.GReaderAuth -> creds.serverBaseUrl
+                is AuthCredentials.MinifluxAuth -> creds.serverBaseUrl
+                else -> return@any false
+            }
+            val baseUrl = serverBaseUrl.toHttpUrlOrNull() ?: return@any false
             baseUrl.scheme.equals(normalizedScheme, ignoreCase = true) &&
                 baseUrl.host.equals(normalizedHost, ignoreCase = true) &&
                 baseUrl.port == port
@@ -346,11 +350,14 @@ class DefaultAccountStore(
             is AuthCredentials.ReadwiseToken -> maskReadwiseToken(normalized.token)
             is AuthCredentials.FeedbinBasic -> normalized.email.trim().ifEmpty { existing.displayLabel }
             is AuthCredentials.GReaderAuth -> normalized.username.trim().ifEmpty { existing.displayLabel }
+            is AuthCredentials.MinifluxAuth -> normalized.username.trim().ifEmpty { existing.displayLabel }
         }
         val updatedHost = when (normalized) {
             is AuthCredentials.ReadwiseToken -> existing.serverHost ?: READWISE_DEFAULT_HOST
             is AuthCredentials.FeedbinBasic -> existing.serverHost ?: "api.feedbin.com"
             is AuthCredentials.GReaderAuth ->
+                normalized.serverBaseUrl.toHttpUrlOrNull()?.host ?: existing.serverHost
+            is AuthCredentials.MinifluxAuth ->
                 normalized.serverBaseUrl.toHttpUrlOrNull()?.host ?: existing.serverHost
         }
         val nextAccounts = currentSnapshot.accounts.map { record ->
@@ -412,6 +419,10 @@ class DefaultAccountStore(
                     ?.serverBaseUrl
                     ?.toHttpUrlOrNull()
                     ?.host
+                ProviderType.MINIFLUX -> (fixedCreds as? AuthCredentials.MinifluxAuth)
+                    ?.serverBaseUrl
+                    ?.toHttpUrlOrNull()
+                    ?.host
             }
             record.copy(credentials = fixedCreds, serverHost = fixedHost)
         }
@@ -443,6 +454,11 @@ class DefaultAccountStore(
             is AuthCredentials.GReaderAuth -> credentials.copy(
                 username = credentials.username.trim(),
                 serverBaseUrl = credentials.serverBaseUrl.trim().trimEnd('/'),
+            )
+            is AuthCredentials.MinifluxAuth -> credentials.copy(
+                serverBaseUrl = credentials.serverBaseUrl.trim().trimEnd('/'),
+                username = credentials.username.trim(),
+                apiToken = sanitizeToken(credentials.apiToken),
             )
         }
 

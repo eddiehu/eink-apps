@@ -132,14 +132,15 @@ class ReadwiseBackendTest {
         )
 
         assertEquals(
-            listOf(ProviderType.READWISE, ProviderType.FEEDBIN, ProviderType.GREADER),
+            listOf(ProviderType.READWISE, ProviderType.FEEDBIN, ProviderType.GREADER, ProviderType.MINIFLUX),
             registry.allDescriptors().map { it.provider },
         )
-        assertEquals(3, registry.descriptorsForTab(TabSlot.FEED).size)
+        assertEquals(4, registry.descriptorsForTab(TabSlot.FEED).size)
         assertEquals(2, registry.descriptorsForTab(TabSlot.LATER).size)
         assertEquals(1, registry.descriptorsForTab(TabSlot.BOOKS).size)
         assertEquals(ProviderType.FEEDBIN, registry.providerFor(ProviderType.FEEDBIN).descriptor.provider)
         assertEquals(ProviderType.GREADER, registry.providerFor(ProviderType.GREADER).descriptor.provider)
+        assertEquals(ProviderType.MINIFLUX, registry.providerFor(ProviderType.MINIFLUX).descriptor.provider)
 
         val provider = registry.providerFor(ProviderType.READWISE)
         assertTrue(provider.descriptor.capabilitiesByTab[TabSlot.FEED]!!.canMoveFromFeedInPlace)
