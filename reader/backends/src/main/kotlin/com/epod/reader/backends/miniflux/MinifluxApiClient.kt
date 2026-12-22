@@ -78,9 +78,16 @@ internal class MinifluxApiClient(
             if (body.isBlank()) {
                 throw BackendException.PermanentProtocol(500, "Empty Miniflux /v1/me response")
             }
-            decodeJsonOrThrow("Miniflux /v1/me") {
+            val user = decodeJsonOrThrow("Miniflux /v1/me") {
                 SharedJson.json.decodeFromString(MinifluxUserDto.serializer(), body)
             }
+            if (user.id <= 0L || user.username.isBlank()) {
+                throw BackendException.PermanentProtocol(
+                    500,
+                    "Invalid Miniflux /v1/me response: missing user identity",
+                )
+            }
+            user
         }
     }
 
@@ -118,6 +125,7 @@ internal class MinifluxApiClient(
         publishedAfterSec: Long? = null,
         publishedBeforeSec: Long? = null,
         changedAfterSec: Long? = null,
+        changedBeforeSec: Long? = null,
         afterEntryId: Long? = null,
         beforeEntryId: Long? = null,
         order: String? = null,
@@ -144,6 +152,9 @@ internal class MinifluxApiClient(
         }
         if (changedAfterSec != null && changedAfterSec >= 0L) {
             urlBuilder.addQueryParameter("changed_after", changedAfterSec.toString())
+        }
+        if (changedBeforeSec != null && changedBeforeSec > 0L) {
+            urlBuilder.addQueryParameter("changed_before", changedBeforeSec.toString())
         }
         if (afterEntryId != null && afterEntryId > 0L) {
             urlBuilder.addQueryParameter("after_entry_id", afterEntryId.toString())

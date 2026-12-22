@@ -18,8 +18,6 @@ internal data class MinifluxFeedDto(
     @SerialName("feed_url")
     val feedUrl: String? = null,
     val crawler: Boolean = false,
-    @SerialName("hide_globally")
-    val hideGlobally: Boolean = false,
 )
 
 @Serializable
@@ -79,8 +77,8 @@ internal data class MinifluxTabSyncExtras(
     val lastStarredIds: Set<Long> = emptySet(),
     val unreadIdsComplete: Boolean = false,
     val starredIdsComplete: Boolean = false,
-    val crawlerFeedIds: Set<String> = emptySet(),
-    val feedCrawlerKnown: Boolean = false,
+    val needsFullResync: Boolean = false,
+    val minChangedAfterSec: Long = 0L,
 )
 
 @Serializable

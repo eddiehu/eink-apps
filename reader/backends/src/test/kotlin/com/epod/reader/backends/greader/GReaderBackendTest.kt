@@ -160,6 +160,14 @@ class GReaderBackendTest {
             GReaderUrlNormalizer.Result.Valid("http://nas.home.arpa:8080"),
             GReaderUrlNormalizer.validateAndNormalize(GReaderPreset.CUSTOM, "http://nas.home.arpa:8080"),
         )
+        // GReader preserves legacy stripping of embedded creds, query, and fragment via ServerUrlNormalizer
+        assertEquals(
+            GReaderUrlNormalizer.Result.Valid("https://rss.example.com/api/greader.php"),
+            GReaderUrlNormalizer.validateAndNormalize(
+                GReaderPreset.FRESHRSS,
+                "https://user:pass@rss.example.com/api/greader.php?foo=bar#frag",
+            ),
+        )
 
         // Public http:// and unspecified 0.0.0.0 / :: are rejected
         assertTrue(
