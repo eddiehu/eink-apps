@@ -5,9 +5,6 @@ import com.epod.reader.backends.api.AuthVerificationResult
 import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
-import com.epod.reader.backends.model.AuthSpec
-import com.epod.reader.backends.model.BackendCapabilities
-import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.ProviderType
@@ -21,6 +18,8 @@ import com.epod.reader.testutil.FakeBackendRegistry
 import com.epod.reader.testutil.FakeFeedBackend
 import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.testMinifluxAccount
+import com.epod.reader.testutil.testMinifluxDescriptor
+import com.epod.reader.testutil.testMinifluxFeedCapabilities
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -38,29 +37,6 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
-
-    private fun minifluxCapabilities(supportsPerFeedAutoFullText: Boolean = true) = BackendCapabilities(
-        supportsManualFullTextFetch = true,
-        supportsPerFeedAutoFullText = supportsPerFeedAutoFullText,
-        supportsLoadMoreHistory = true,
-        supportsFavorites = true,
-        supportsFavicons = true,
-    )
-
-    private fun createMinifluxDescriptor(capabilities: BackendCapabilities = minifluxCapabilities()) =
-        BackendDescriptor(
-            provider = ProviderType.MINIFLUX,
-            displayName = ProviderType.MINIFLUX.displayName,
-            supportedTabs = ProviderType.MINIFLUX.supportedTabs,
-            authSpec = AuthSpec.ServerTokenAuth(
-                defaultServerUrl = "https://reader.miniflux.app",
-                serverLabel = "SERVER URL",
-                tokenLabel = "API KEY",
-                helperText = "Create an API key in Miniflux: Settings \u2192 API Keys",
-                allowPasteButton = true,
-            ),
-            capabilitiesByTab = mapOf(TabSlot.FEED to capabilities),
-        )
 
     private fun createMinifluxFeedDoc(
         account: AccountRecord,
@@ -111,9 +87,9 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
                 ),
             ),
         )
-        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities())
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities())
         val minifluxProvider = FakeBackendProvider(
-            descriptor = createMinifluxDescriptor(feedBackend.capabilities),
+            descriptor = testMinifluxDescriptor(feedBackend.capabilities),
             feed = feedBackend,
             authHandler = { submission ->
                 recordedSubmissions += submission
@@ -189,7 +165,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
     @Test
     fun openingMinifluxFeedDoc_setsAutoFullTextCapabilitiesAndInitialFlag_andResetsOnClose() = runTest(testDispatcher) {
         val account = testMinifluxAccount()
-        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
             autoFullTextByFeedId["42"] = true
             autoFullTextByFeedId["43"] = false
         }
@@ -197,7 +173,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         val docDisabled = createMinifluxFeedDoc(account, remoteId = "102", feedId = "43")
         val docNoFeedId = createMinifluxFeedDoc(account, remoteId = "103", feedId = null)
         val registry = FakeBackendRegistry(
-            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+            listOf(FakeBackendProvider(descriptor = testMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
         )
         val harness = createHarness(
             accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
@@ -235,12 +211,12 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
     @Test
     fun setActiveFeedAutoFullText_offline_showsToastAndDoesNotMutate() = runTest(testDispatcher) {
         val account = testMinifluxAccount()
-        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
             autoFullTextByFeedId["42"] = false
         }
         val doc = createMinifluxFeedDoc(account, remoteId = "201", feedId = "42", isFullTextFetched = false)
         val registry = FakeBackendRegistry(
-            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+            listOf(FakeBackendProvider(descriptor = testMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
         )
         val harness = createHarness(
             accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
@@ -269,7 +245,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
     @Test
     fun setActiveFeedAutoFullText_online_onExcerpt_enablesAndFetchesFullArticle() = runTest(testDispatcher) {
         val account = testMinifluxAccount()
-        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
             autoFullTextByFeedId["42"] = false
             fullArticleById["301"] = ExtractedArticleContent(
                 htmlContent = "<article><p>Complete Miniflux article body from crawler.</p></article>",
@@ -282,7 +258,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
             isFullTextFetched = false,
         )
         val registry = FakeBackendRegistry(
-            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+            listOf(FakeBackendProvider(descriptor = testMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
         )
         val harness = createHarness(
             accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
@@ -320,7 +296,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
     fun setActiveFeedAutoFullText_online_onAlreadyFullText_andTurnOff_behavesCorrectly() = runTest(testDispatcher) {
         val account = testMinifluxAccount()
         val fullHtml = "<article><p>Already full text body.</p></article>"
-        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
             autoFullTextByFeedId["42"] = false
         }
         val doc = createMinifluxFeedDoc(
@@ -332,7 +308,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
             htmlBody = fullHtml,
         )
         val registry = FakeBackendRegistry(
-            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+            listOf(FakeBackendProvider(descriptor = testMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
         )
         val harness = createHarness(
             accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
@@ -372,7 +348,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
     @Test
     fun setActiveFeedAutoFullText_failureAnd401_keepsPriorStateAndShowsToast() = runTest(testDispatcher) {
         val account = testMinifluxAccount()
-        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
             autoFullTextByFeedId["42"] = false
             setAutoFullTextHandler = { _, _, _ ->
                 throw BackendException.Unauthorized(401, "API key revoked")
@@ -380,7 +356,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         }
         val docA = createMinifluxFeedDoc(account, remoteId = "501", feedId = "42", sourceName = "Feed A")
         val registry = FakeBackendRegistry(
-            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+            listOf(FakeBackendProvider(descriptor = testMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
         )
         val harness = createHarness(
             accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
@@ -409,7 +385,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         val account = testMinifluxAccount()
         val started = CompletableDeferred<Unit>()
         val gate = CompletableDeferred<Unit>()
-        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
             autoFullTextByFeedId["42"] = false
             autoFullTextByFeedId["99"] = false
             setAutoFullTextHandler = { _, feedId, enabled ->
@@ -422,7 +398,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         val docA = createMinifluxFeedDoc(account, remoteId = "501", feedId = "42", sourceName = "Feed A")
         val docB = createMinifluxFeedDoc(account, remoteId = "502", feedId = "99", sourceName = "Feed B")
         val registry = FakeBackendRegistry(
-            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+            listOf(FakeBackendProvider(descriptor = testMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
         )
         val harness = createHarness(
             accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
@@ -462,9 +438,9 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
             needsReauth = true,
         )
         val accountStore = InMemoryAccountStore.singleAccount(existingAccount, TabSlot.FEED)
-        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities())
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities())
         val minifluxProvider = FakeBackendProvider(
-            descriptor = createMinifluxDescriptor(feedBackend.capabilities),
+            descriptor = testMinifluxDescriptor(feedBackend.capabilities),
             feed = feedBackend,
             authHandler = { submission ->
                 val serverToken = submission as AuthSubmission.ServerToken
@@ -535,7 +511,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         val capDropGate = CompletableDeferred<Unit>()
         var callCount = 0
 
-        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
             autoFullTextByFeedId["42"] = false
             setAutoFullTextHandler = { _, feedId, enabled ->
                 callCount += 1
@@ -574,7 +550,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
             isFullTextFetched = true,
         )
         val registry = FakeBackendRegistry(
-            listOf(FakeBackendProvider(descriptor = createMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+            listOf(FakeBackendProvider(descriptor = testMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
         )
         val harness = createHarness(
             accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
@@ -628,5 +604,119 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         capDropGate.complete(Unit)
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
+    }
+
+    @Test
+    fun reauthMiniflux_blankVerifiedOrBlankStoredUsername_failsClosedAndPreservesExistingAccount() = runTest(testDispatcher) {
+        val existingNamed = testMinifluxAccount(
+            id = "mf_named",
+            serverBaseUrl = "https://rss.example.com",
+            username = "alice",
+            apiToken = "alice_old_key",
+            needsReauth = true,
+        )
+        val existingBlank = testMinifluxAccount(
+            id = "mf_blank",
+            serverBaseUrl = "https://rss.example.com",
+            username = "",
+            apiToken = "legacy_old_key",
+            needsReauth = true,
+        )
+        val accountStore = InMemoryAccountStore(
+            AccountStoreSnapshot(
+                legacyMigrationDone = true,
+                accounts = listOf(existingNamed, existingBlank),
+                tabBindings = mapOf(
+                    TabSlot.FEED to existingNamed.id,
+                    TabSlot.LATER to null,
+                    TabSlot.BOOKS to null,
+                ),
+            ),
+        )
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities())
+        val minifluxProvider = FakeBackendProvider(
+            descriptor = testMinifluxDescriptor(feedBackend.capabilities),
+            feed = feedBackend,
+            authHandler = { submission ->
+                val serverToken = submission as AuthSubmission.ServerToken
+                val resolvedUser = when (serverToken.rawToken.trim()) {
+                    "blank_user_key" -> "   "
+                    else -> "bob"
+                }
+                AuthVerificationResult.Success(
+                    displayLabel = resolvedUser.trim().ifEmpty { "rss.example.com" },
+                    serverHost = "rss.example.com",
+                    credentials = AuthCredentials.MinifluxAuth(
+                        serverBaseUrl = serverToken.serverUrl.trim().trimEnd('/'),
+                        username = resolvedUser,
+                        apiToken = serverToken.rawToken.trim(),
+                    ),
+                )
+            },
+        )
+        val harness = createHarness(
+            accountStore = accountStore,
+            feedBackend = feedBackend,
+            backendRegistry = FakeBackendRegistry(listOf(minifluxProvider)),
+        )
+        advanceUntilIdle()
+
+        // 1. Blank verified username fails closed even if stored account also has blank username
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.MINIFLUX,
+            targetTab = TabSlot.FEED,
+            reauthAccountId = existingBlank.id,
+            returnToAccounts = true,
+        )
+        harness.viewModel.updateConnectSourceToken("blank_user_key")
+        harness.viewModel.submitConnectSource()
+        advanceUntilIdle()
+
+        val afterBlankVerified = harness.viewModel.uiState.value
+        assertTrue(afterBlankVerified.route is AppRoute.ConnectSource)
+        assertFalse(afterBlankVerified.connectSourceState!!.isSubmitting)
+        assertTrue(
+            afterBlankVerified.connectSourceState!!.errorMessage.orEmpty()
+                .contains("Could not verify the Miniflux user"),
+        )
+        val untouchedBlank = harness.accountStore.accountFor(existingBlank.id)!!
+        assertTrue(untouchedBlank.needsReauth)
+        assertEquals("legacy_old_key", (untouchedBlank.credentials as AuthCredentials.MinifluxAuth).apiToken)
+
+        // 2. Stored account with blank username also rejects non-blank mismatched verified username
+        harness.viewModel.updateConnectSourceToken("bob_key")
+        harness.viewModel.submitConnectSource()
+        advanceUntilIdle()
+
+        val afterBlankStoredMismatch = harness.viewModel.uiState.value
+        assertTrue(afterBlankStoredMismatch.route is AppRoute.ConnectSource)
+        assertFalse(afterBlankStoredMismatch.connectSourceState!!.isSubmitting)
+        assertTrue(
+            afterBlankStoredMismatch.connectSourceState!!.errorMessage.orEmpty()
+                .contains("does not match the existing Miniflux account"),
+        )
+        assertTrue(harness.accountStore.accountFor(existingBlank.id)!!.needsReauth)
+
+        // 3. Stored account with valid username rejects blank verified username
+        harness.viewModel.openConnectSource(
+            provider = ProviderType.MINIFLUX,
+            targetTab = TabSlot.FEED,
+            reauthAccountId = existingNamed.id,
+            returnToAccounts = true,
+        )
+        harness.viewModel.updateConnectSourceToken("blank_user_key")
+        harness.viewModel.submitConnectSource()
+        advanceUntilIdle()
+
+        val afterNamedBlankVerified = harness.viewModel.uiState.value
+        assertTrue(afterNamedBlankVerified.route is AppRoute.ConnectSource)
+        assertFalse(afterNamedBlankVerified.connectSourceState!!.isSubmitting)
+        assertTrue(
+            afterNamedBlankVerified.connectSourceState!!.errorMessage.orEmpty()
+                .contains("Could not verify the Miniflux user"),
+        )
+        val untouchedNamed = harness.accountStore.accountFor(existingNamed.id)!!
+        assertTrue(untouchedNamed.needsReauth)
+        assertEquals("alice_old_key", (untouchedNamed.credentials as AuthCredentials.MinifluxAuth).apiToken)
     }
 }

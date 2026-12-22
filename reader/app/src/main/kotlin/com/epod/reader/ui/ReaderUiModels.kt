@@ -419,6 +419,12 @@ data class ReaderUiState(
         readingCharsPerMinuteByTab[itemType.readingPaceBucket()]
             ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
 
+    fun clearFeedAutoFullTextFlags(): ReaderUiState = copy(
+        canToggleFeedAutoFullText = false,
+        isActiveFeedAutoFullText = false,
+        isUpdatingFeedAutoFullText = false,
+    )
+
     internal fun clearReaderOverlays(
         showOverlay: Boolean = false,
         showFormattingSheet: Boolean = false,

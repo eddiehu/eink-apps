@@ -562,11 +562,7 @@ class ReaderViewModel(
             accountsButtonLabel = label,
         )
         return if (next.activeDoc == null) {
-            next.copy(
-                canToggleFeedAutoFullText = false,
-                isActiveFeedAutoFullText = false,
-                isUpdatingFeedAutoFullText = false,
-            )
+            next.clearFeedAutoFullTextFlags()
         } else {
             documentOpenHelper.withFeedAutoFullTextFlags(next)
         }
@@ -879,11 +875,7 @@ class ReaderViewModel(
         return if (updatedActiveDoc != null) {
             documentOpenHelper.withFeedAutoFullTextFlags(paginatedClamped, doc = updatedActiveDoc)
         } else {
-            paginatedClamped.copy(
-                canToggleFeedAutoFullText = false,
-                isActiveFeedAutoFullText = false,
-                isUpdatingFeedAutoFullText = false,
-            )
+            paginatedClamped.clearFeedAutoFullTextFlags()
         }
     }
 
@@ -1112,12 +1104,9 @@ class ReaderViewModel(
                     cur.route
                 }
                 clearTabFieldsFromUiState(
-                    cur.clearReaderOverlays().copy(
+                    cur.clearReaderOverlays().clearFeedAutoFullTextFlags().copy(
                         route = targetRoute,
                         activeDoc = null,
-                        canToggleFeedAutoFullText = false,
-                        isActiveFeedAutoFullText = false,
-                        isUpdatingFeedAutoFullText = false,
                         parsedDocument = null,
                         paginatedDocument = null,
                         isLoadingDocument = false,

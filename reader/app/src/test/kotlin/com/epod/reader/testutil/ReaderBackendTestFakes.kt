@@ -481,6 +481,32 @@ fun testMinifluxAccount(
     useBareLocalIds = false,
 )
 
+fun testMinifluxFeedCapabilities(
+    supportsPerFeedAutoFullText: Boolean = true,
+): BackendCapabilities = BackendCapabilities(
+    supportsManualFullTextFetch = true,
+    supportsPerFeedAutoFullText = supportsPerFeedAutoFullText,
+    supportsLoadMoreHistory = true,
+    supportsFavorites = true,
+    supportsFavicons = true,
+)
+
+fun testMinifluxDescriptor(
+    capabilities: BackendCapabilities? = testMinifluxFeedCapabilities(),
+): BackendDescriptor = BackendDescriptor(
+    provider = ProviderType.MINIFLUX,
+    displayName = ProviderType.MINIFLUX.displayName,
+    supportedTabs = ProviderType.MINIFLUX.supportedTabs,
+    authSpec = AuthSpec.ServerTokenAuth(
+        defaultServerUrl = "https://reader.miniflux.app",
+        serverLabel = "SERVER URL",
+        tokenLabel = "API KEY",
+        helperText = "Create an API key in Miniflux: Settings \u2192 API Keys",
+        allowPasteButton = true,
+    ),
+    capabilitiesByTab = if (capabilities != null) mapOf(TabSlot.FEED to capabilities) else emptyMap(),
+)
+
 fun testNormalizedDocument(
     remoteId: String,
     tabSlot: TabSlot = TabSlot.LATER,

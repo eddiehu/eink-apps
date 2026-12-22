@@ -1972,13 +1972,12 @@ internal class ReaderDocumentOpenHelper(
         val pendingSnap = consumeDeferredLibrarySnapshot()
         uiState.update { cur ->
             val reset = resolveReaderModes(
-                cur.clearReaderOverlays(clearFootnoteReturnAnchor = true).copy(
-                    route = AppRoute.Home,
-                    activeDoc = null,
-                    canToggleFeedAutoFullText = false,
-                    isActiveFeedAutoFullText = false,
-                    isUpdatingFeedAutoFullText = false,
-                    parsedDocument = null,
+                cur.clearReaderOverlays(clearFootnoteReturnAnchor = true)
+                    .clearFeedAutoFullTextFlags()
+                    .copy(
+                        route = AppRoute.Home,
+                        activeDoc = null,
+                        parsedDocument = null,
                     paginatedDocument = null,
                     isLoadingDocument = false,
                     isDownloadingDocument = false,

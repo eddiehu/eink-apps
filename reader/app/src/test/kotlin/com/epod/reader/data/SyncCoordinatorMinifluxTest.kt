@@ -1,9 +1,6 @@
 package com.epod.reader.data
 
 import com.epod.reader.backends.auth.AccountStoreSnapshot
-import com.epod.reader.backends.model.AuthSpec
-import com.epod.reader.backends.model.BackendCapabilities
-import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.ProviderType
@@ -16,6 +13,8 @@ import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.InMemoryReaderDocumentDao
 import com.epod.reader.testutil.TestSyncHarness
 import com.epod.reader.testutil.testMinifluxAccount
+import com.epod.reader.testutil.testMinifluxDescriptor
+import com.epod.reader.testutil.testMinifluxFeedCapabilities
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -39,14 +38,6 @@ class SyncCoordinatorMinifluxTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
-    private fun minifluxCapabilities(supportsPerFeedAutoFullText: Boolean = true) = BackendCapabilities(
-        supportsManualFullTextFetch = true,
-        supportsPerFeedAutoFullText = supportsPerFeedAutoFullText,
-        supportsLoadMoreHistory = true,
-        supportsFavorites = true,
-        supportsFavicons = true,
-    )
-
     private fun buildHarness(
         ioDispatcher: TestDispatcher,
         feedBackend: FakeFeedBackend,
@@ -65,16 +56,7 @@ class SyncCoordinatorMinifluxTest {
             ),
         )
         val provider = FakeBackendProvider(
-            descriptor = BackendDescriptor(
-                provider = ProviderType.MINIFLUX,
-                displayName = ProviderType.MINIFLUX.displayName,
-                supportedTabs = ProviderType.MINIFLUX.supportedTabs,
-                authSpec = AuthSpec.ServerTokenAuth(
-                    defaultServerUrl = "https://reader.miniflux.app",
-                    helperText = "API key",
-                ),
-                capabilitiesByTab = mapOf(TabSlot.FEED to feedBackend.capabilities),
-            ),
+            descriptor = testMinifluxDescriptor(feedBackend.capabilities),
             feed = feedBackend,
         )
         return TestSyncHarness(
@@ -105,7 +87,7 @@ class SyncCoordinatorMinifluxTest {
             sourceUrl = "https://blog.example.com/post-1",
             sourceName = "Example Blog",
         )
-        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities())
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities())
         feedBackend.autoFullTextByFeedId["42"] = false
 
         val harness = buildHarness(ioDispatcher, feedBackend, account, listOf(doc))
@@ -145,7 +127,7 @@ class SyncCoordinatorMinifluxTest {
 
         // Backend without supportsPerFeedAutoFullText -> returns null without invoking backend
         val unsupportedBackend = FakeFeedBackend(
-            capabilities = minifluxCapabilities(supportsPerFeedAutoFullText = false),
+            capabilities = testMinifluxFeedCapabilities(supportsPerFeedAutoFullText = false),
         ).apply {
             autoFullTextByFeedId["42"] = true
         }
@@ -174,7 +156,7 @@ class SyncCoordinatorMinifluxTest {
             sourceName = "Example Blog",
             isFullTextFetched = false,
         )
-        val feedBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
             fullArticleById["101"] = ExtractedArticleContent(
                 htmlContent = "<article><p>Fetched full Miniflux text</p></article>",
                 wordCount = 4,
@@ -211,7 +193,7 @@ class SyncCoordinatorMinifluxTest {
         )
 
         // 1. Unauthorized marks account needsReauth + tab status
-        val unauthBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+        val unauthBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
             setAutoFullTextHandler = { _, _, _ ->
                 throw BackendException.Unauthorized(401, "Miniflux API key revoked")
             }
@@ -224,7 +206,7 @@ class SyncCoordinatorMinifluxTest {
         // 2. Tab disconnect mid-flight invalidates epoch -> returns null
         val gate = CompletableDeferred<Unit>()
         val started = CompletableDeferred<Unit>()
-        val slowBackend = FakeFeedBackend(capabilities = minifluxCapabilities()).apply {
+        val slowBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
             setAutoFullTextHandler = { _, _, enabled ->
                 started.complete(Unit)
                 gate.await()

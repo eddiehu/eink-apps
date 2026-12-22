@@ -24,6 +24,7 @@ import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.TabSyncStatus
+import com.epod.reader.testutil.testMinifluxDescriptor
 import com.epod.reader.ui.screens.AccountsScreen
 import com.epod.reader.ui.screens.ConnectSourceScreen
 import org.junit.Assert.assertEquals
@@ -65,19 +66,7 @@ class ReaderAccountsUiTest {
         capabilitiesByTab = emptyMap(),
     )
 
-    private val minifluxDescriptor = BackendDescriptor(
-        provider = ProviderType.MINIFLUX,
-        displayName = "Miniflux",
-        supportedTabs = ProviderType.MINIFLUX.supportedTabs,
-        authSpec = AuthSpec.ServerTokenAuth(
-            defaultServerUrl = "https://reader.miniflux.app",
-            serverLabel = "SERVER URL",
-            tokenLabel = "API KEY",
-            helperText = "Create an API key in Miniflux: Settings \u2192 API Keys",
-            allowPasteButton = true,
-        ),
-        capabilitiesByTab = emptyMap(),
-    )
+    private val minifluxDescriptor = testMinifluxDescriptor(capabilities = null)
 
     @Test
     fun `AccountsScreen confirms disconnect and sign out in two steps and binds tabs via picker`() {

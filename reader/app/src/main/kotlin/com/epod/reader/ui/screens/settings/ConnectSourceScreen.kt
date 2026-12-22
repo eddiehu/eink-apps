@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -275,7 +276,7 @@ fun ConnectSourceScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(errorSlotHeight),
+                                .heightIn(min = errorSlotHeight),
                             contentAlignment = Alignment.TopStart,
                         ) {
                             val err = state.errorMessage
@@ -293,7 +294,7 @@ fun ConnectSourceScreen(
                                     BasicText(
                                         text = err,
                                         style = EInkTypography.caption.copy(color = colors.danger),
-                                        maxLines = 3,
+                                        maxLines = 6,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
@@ -399,34 +400,10 @@ private fun ServerTokenAuthFormSection(
     if (isIdentityLocked) {
         LockedIdentityValueBox(value = initialServerUrl)
     } else {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            EInkTextField(
-                state = serverUrlState,
-                contentDescription = "Server URL",
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Next,
-                ),
-                modifier = Modifier.weight(1f),
-            )
-            EInkButton(
-                text = "Paste",
-                onClick = {
-                    val clip = onPaste()
-                    if (clip.isNotEmpty()) {
-                        serverUrlState.setTextAndPlaceCursorAtEnd(clip)
-                    }
-                },
-                minHeight = 48.dp,
-                contentDescription = "Paste server URL from clipboard",
-                modifier = Modifier.defaultMinSize(minWidth = 68.dp),
-            )
-        }
+        ServerUrlInputRow(
+            serverUrlState = serverUrlState,
+            onPaste = onPaste,
+        )
     }
 
     Spacer(modifier = Modifier.height(12.dp))
@@ -581,34 +558,10 @@ private fun GReaderAuthFormSection(
         if (state.isIdentityLocked || fixedUrl != null) {
             LockedIdentityValueBox(value = fixedUrl ?: state.serverUrl)
         } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                EInkTextField(
-                    state = serverUrlState,
-                    contentDescription = "Server URL",
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Next,
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-                EInkButton(
-                    text = "Paste",
-                    onClick = {
-                        val clip = onPasteUrl()
-                        if (clip.isNotEmpty()) {
-                            serverUrlState.setTextAndPlaceCursorAtEnd(clip)
-                        }
-                    },
-                    minHeight = 48.dp,
-                    contentDescription = "Paste server URL from clipboard",
-                    modifier = Modifier.defaultMinSize(minWidth = 68.dp),
-                )
-            }
+            ServerUrlInputRow(
+                serverUrlState = serverUrlState,
+                onPaste = onPasteUrl,
+            )
         }
     }
 
@@ -685,6 +638,41 @@ private fun ReadwiseMismatchPromptCard(
             enabled = !isSubmitting,
             minHeight = 42.dp,
             modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun ServerUrlInputRow(
+    serverUrlState: TextFieldState,
+    onPaste: () -> String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        EInkTextField(
+            state = serverUrlState,
+            contentDescription = "Server URL",
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Uri,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Next,
+            ),
+            modifier = Modifier.weight(1f),
+        )
+        EInkButton(
+            text = "Paste",
+            onClick = {
+                val clip = onPaste()
+                if (clip.isNotEmpty()) {
+                    serverUrlState.setTextAndPlaceCursorAtEnd(clip)
+                }
+            },
+            minHeight = 48.dp,
+            contentDescription = "Paste server URL from clipboard",
+            modifier = Modifier.defaultMinSize(minWidth = 68.dp),
         )
     }
 }

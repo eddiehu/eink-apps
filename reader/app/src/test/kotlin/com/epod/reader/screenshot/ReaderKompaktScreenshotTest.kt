@@ -58,6 +58,7 @@ import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.testutil.testMinifluxDescriptor
 import com.epod.reader.data.BookLibraryOrganizer
 import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
@@ -1239,19 +1240,7 @@ class ReaderKompaktScreenshotTest {
                     targetTab = TabSlot.FEED,
                     serverUrl = "https://reader.miniflux.app",
                 ),
-                descriptor = BackendDescriptor(
-                    provider = ProviderType.MINIFLUX,
-                    displayName = "Miniflux",
-                    supportedTabs = ProviderType.MINIFLUX.supportedTabs,
-                    authSpec = AuthSpec.ServerTokenAuth(
-                        defaultServerUrl = "https://reader.miniflux.app",
-                        serverLabel = "SERVER URL",
-                        tokenLabel = "API KEY",
-                        helperText = "Create an API key in Miniflux: Settings \u2192 API Keys",
-                        allowPasteButton = true,
-                    ),
-                    capabilitiesByTab = emptyMap(),
-                ),
+                descriptor = testMinifluxDescriptor(capabilities = null),
                 onTokenChanged = {},
                 onEmailChanged = {},
                 onUsernameChanged = {},

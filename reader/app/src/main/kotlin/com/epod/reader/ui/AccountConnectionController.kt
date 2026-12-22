@@ -324,14 +324,25 @@ internal class AccountConnectionController(
             }
             if (existingForReauth.provider == ProviderType.MINIFLUX) {
                 val existingMiniflux = existingForReauth.credentials as? AuthCredentials.MinifluxAuth
+                val verifiedMiniflux = result.credentials as? AuthCredentials.MinifluxAuth
                 if (existingMiniflux != null &&
-                    existingMiniflux.username.isNotBlank() &&
-                    !existingForReauth.credentials.matchesAccountIdentity(result.credentials)
+                    (verifiedMiniflux == null ||
+                        verifiedMiniflux.username.isBlank() ||
+                        !existingForReauth.credentials.matchesAccountIdentity(result.credentials))
                 ) {
+                    val expectedUsername = existingMiniflux.username.trim()
+                    val mismatchMessage = when {
+                        verifiedMiniflux == null || verifiedMiniflux.username.isBlank() ->
+                            "Could not verify the Miniflux user for this API key. Check the API key or add a new account."
+                        expectedUsername.isNotEmpty() ->
+                            "API key belongs to a different Miniflux user. Enter an API key for $expectedUsername or add a new account."
+                        else ->
+                            "API key does not match the existing Miniflux account. Check the API key or add a new account."
+                    }
                     updateConnectSourceState {
                         it.copy(
                             isSubmitting = false,
-                            errorMessage = "API key belongs to a different Miniflux user. Enter an API key for ${existingMiniflux.username} or add a new account.",
+                            errorMessage = mismatchMessage,
                         )
                     }
                     return
