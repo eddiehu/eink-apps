@@ -1,5 +1,6 @@
 package com.epod.reader.backends.miniflux
 
+import com.epod.common.isAllowedLocalCleartextHost
 import com.epod.reader.backends.api.FeedBackend
 import com.epod.reader.backends.auth.AccountExtrasReader
 import com.epod.reader.backends.common.IsoTimestamps
@@ -7,6 +8,7 @@ import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BackendSyncResult
@@ -17,6 +19,7 @@ import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.RemotePageBatch
 import com.epod.reader.backends.model.TabSyncState
 import java.io.IOException
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,6 +34,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal class MinifluxBackend(
     private val apiClient: MinifluxApiClient,
@@ -43,12 +47,14 @@ internal class MinifluxBackend(
     private val maxDeltaPages: Int = MAX_DELTA_PAGES,
     private val maxFeedUnreadIds: Int = MAX_FEED_UNREAD_IDS,
     private val maxStoredExtraIds: Int = MAX_STORED_EXTRA_IDS,
+    private val maxStoredSharedEntryCodes: Int = MAX_STORED_SHARED_ENTRY_CODES,
     private val unreadAscSwitchThreshold: Int = UNREAD_ASC_SWITCH_THRESHOLD,
 ) {
-    private data class CachedCrawlerState(
+    private data class CachedAccountExtrasState(
         val rawJson: String,
         val feedCrawlerKnown: Boolean,
         val crawlerFeedIds: Set<String>,
+        val sharedEntryCodes: Map<String, String>,
     )
 
     private data class PagedFetchSummary(
@@ -63,9 +69,16 @@ internal class MinifluxBackend(
         val overrides: HashMap<String, Pair<Long, Boolean>> = HashMap()
     }
 
-    private val crawlerStateMutex = Mutex()
-    private val crawlerStateCache = ConcurrentHashMap<AccountId, CachedCrawlerState>()
+    private class AccountShareMutationTracker {
+        var version: Long = 0L
+        var activeFetches: Int = 0
+        val overrides: HashMap<String, Pair<Long, String?>> = HashMap()
+    }
+
+    private val accountExtrasMutex = Mutex()
+    private val accountExtrasCache = ConcurrentHashMap<AccountId, CachedAccountExtrasState>()
     private val accountCrawlerMutations = HashMap<AccountId, AccountCrawlerMutationTracker>()
+    private val accountShareMutations = HashMap<AccountId, AccountShareMutationTracker>()
 
     fun feedCapabilities(): BackendCapabilities = FEED_CAPABILITIES
 
@@ -161,6 +174,24 @@ internal class MinifluxBackend(
                 feedId = feedId,
                 enabled = enabled,
             )
+
+        override fun cachedPublicShareLink(
+            account: AccountRecord,
+            remoteId: String,
+        ): String? =
+            this@MinifluxBackend.cachedPublicShareLink(account = account, remoteId = remoteId)
+
+        override suspend fun createPublicShareLink(
+            account: AccountRecord,
+            remoteId: String,
+        ): String =
+            this@MinifluxBackend.createPublicShareLink(account = account, remoteId = remoteId)
+
+        override suspend fun revokePublicShareLink(
+            account: AccountRecord,
+            remoteId: String,
+        ): Boolean =
+            this@MinifluxBackend.revokePublicShareLink(account = account, remoteId = remoteId)
     }
 
     suspend fun syncFeed(
@@ -175,7 +206,7 @@ internal class MinifluxBackend(
         val syncStartedMs = nowMs()
         val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
 
-        val preFetchVersion = crawlerStateMutex.withLock {
+        val preFetchVersion = accountExtrasMutex.withLock {
             val tracker = accountCrawlerMutations.getOrPut(account.id) { AccountCrawlerMutationTracker() }
             tracker.activeFetches += 1
             tracker.version
@@ -194,7 +225,7 @@ internal class MinifluxBackend(
                 }
             }
             feedsById = localFeedsById
-            crawlerStateMutex.withLock {
+            accountExtrasMutex.withLock {
                 fetchAccountedFor = true
                 val merged = LinkedHashSet(fetchedCrawlerFeedIds)
                 val tracker = accountCrawlerMutations[account.id]
@@ -210,12 +241,18 @@ internal class MinifluxBackend(
                         tracker.overrides.entries.removeAll { it.value.first <= preFetchVersion }
                     }
                 }
-                persistCrawlerStateLocked(account.id, merged)
+                val current = readAccountExtrasState(account.id)
+                persistAccountExtrasLocked(
+                    accountId = account.id,
+                    feedCrawlerKnown = true,
+                    crawlerFeedIds = merged,
+                    sharedEntryCodes = current.sharedEntryCodes,
+                )
             }
         } finally {
             if (!fetchAccountedFor) {
                 withContext(NonCancellable) {
-                    crawlerStateMutex.withLock {
+                    accountExtrasMutex.withLock {
                         val tracker = accountCrawlerMutations[account.id]
                         if (tracker != null) {
                             tracker.activeFetches = (tracker.activeFetches - 1).coerceAtLeast(0)
@@ -232,30 +269,58 @@ internal class MinifluxBackend(
             !prevExtras.initialized ||
             prevExtras.needsFullResync
 
-        return if (isFullSync) {
-            runFullFeedSync(
-                account = account,
-                syncState = syncState,
-                prevExtras = prevExtras,
-                syncStartedMs = syncStartedMs,
-                watermarkIso = watermarkIso,
-                feedWindowCutoffMs = feedWindowCutoffMs,
-                feedsById = feedsById,
-                onProgress = onProgress,
-                knownLocalFeedRemoteIds = knownLocalFeedRemoteIds,
-                onHtmlChunk = onHtmlChunk,
-            )
-        } else {
-            runIncrementalFeedSync(
-                account = account,
-                syncState = syncState,
-                prevExtras = prevExtras,
-                watermarkIso = watermarkIso,
-                feedsById = feedsById,
-                onProgress = onProgress,
-                knownLocalFeedRemoteIds = knownLocalFeedRemoteIds,
-                onHtmlChunk = onHtmlChunk,
-            )
+        val preEntrySyncShareVersion = accountExtrasMutex.withLock {
+            val tracker = accountShareMutations.getOrPut(account.id) { AccountShareMutationTracker() }
+            tracker.activeFetches += 1
+            tracker.version
+        }
+        var shareFetchAccountedFor = false
+        val observedShareCodes = LinkedHashMap<String, String?>()
+        return try {
+            val result = if (isFullSync) {
+                runFullFeedSync(
+                    account = account,
+                    syncState = syncState,
+                    prevExtras = prevExtras,
+                    syncStartedMs = syncStartedMs,
+                    watermarkIso = watermarkIso,
+                    feedWindowCutoffMs = feedWindowCutoffMs,
+                    feedsById = feedsById,
+                    onProgress = onProgress,
+                    knownLocalFeedRemoteIds = knownLocalFeedRemoteIds,
+                    onHtmlChunk = onHtmlChunk,
+                    observedShareCodes = observedShareCodes,
+                )
+            } else {
+                runIncrementalFeedSync(
+                    account = account,
+                    syncState = syncState,
+                    prevExtras = prevExtras,
+                    watermarkIso = watermarkIso,
+                    feedsById = feedsById,
+                    onProgress = onProgress,
+                    knownLocalFeedRemoteIds = knownLocalFeedRemoteIds,
+                    onHtmlChunk = onHtmlChunk,
+                    observedShareCodes = observedShareCodes,
+                )
+            }
+            accountExtrasMutex.withLock {
+                shareFetchAccountedFor = true
+                mergeObservedShareCodesLocked(
+                    accountId = account.id,
+                    preFetchVersion = preEntrySyncShareVersion,
+                    observedUpdates = observedShareCodes,
+                )
+            }
+            result
+        } finally {
+            if (!shareFetchAccountedFor) {
+                withContext(NonCancellable) {
+                    accountExtrasMutex.withLock {
+                        releaseShareFetchLocked(account.id)
+                    }
+                }
+            }
         }
     }
 
@@ -270,6 +335,7 @@ internal class MinifluxBackend(
         onProgress: ((loaded: Int, total: Int) -> Unit)?,
         knownLocalFeedRemoteIds: Set<String>,
         onHtmlChunk: (suspend (List<NormalizedDocument>) -> Unit)?,
+        observedShareCodes: MutableMap<String, String?>,
     ): BackendSyncResult<NormalizedDocument> {
         val docsById = LinkedHashMap<Long, NormalizedDocument>()
         val unreadIds = LinkedHashSet<Long>()
@@ -294,8 +360,10 @@ internal class MinifluxBackend(
                     docsById.remove(entry.id)
                     unreadIds.remove(entry.id)
                     starredIds.remove(entry.id)
+                    observedShareCodes[entry.id.toString()] = null
                     continue
                 }
+                observedShareCodes[entry.id.toString()] = sanitizeMinifluxShareCode(entry.shareCode)
                 if (entry.id > maxEntryId) maxEntryId = entry.id
                 val entryChangedSec = resolveEntryChangedSec(entry)
                 if (entryChangedSec > maxChangedAtSec) maxChangedAtSec = entryChangedSec
@@ -560,6 +628,7 @@ internal class MinifluxBackend(
         onProgress: ((loaded: Int, total: Int) -> Unit)?,
         knownLocalFeedRemoteIds: Set<String>,
         onHtmlChunk: (suspend (List<NormalizedDocument>) -> Unit)?,
+        observedShareCodes: MutableMap<String, String?>,
     ): BackendSyncResult<NormalizedDocument> {
         val sinceSec = maxOf(
             (prevExtras.lastChangedAtSec - INCREMENTAL_OVERLAP_SEC).coerceAtLeast(0L),
@@ -611,8 +680,10 @@ internal class MinifluxBackend(
                         nextStarredIds.remove(entry.id)
                         docsById.remove(entry.id)
                         removedRemoteIds.add(entry.id.toString())
+                        observedShareCodes[entry.id.toString()] = null
                     }
                     else -> {
+                        observedShareCodes[entry.id.toString()] = sanitizeMinifluxShareCode(entry.shareCode)
                         if (statusLower == MINIFLUX_STATUS_UNREAD) {
                             nextUnreadIds.add(entry.id)
                         } else {
@@ -796,69 +867,99 @@ internal class MinifluxBackend(
         var pagesWalked = 0
         var reportedTotal = 0
 
-        while (pagesWalked < MAX_HISTORY_CATCHUP_PAGES) {
-            val response = apiClient.fetchEntries(
-                account = account,
-                globallyVisible = true,
-                publishedBeforeSec = cursorSec,
-                order = "published_at",
-                direction = "desc",
-                limit = pageSize,
-                offset = cursorOffset,
-            )
-            pagesWalked++
-            reportedTotal = response.total
+        val preFetchVersion = accountExtrasMutex.withLock {
+            val tracker = accountShareMutations.getOrPut(account.id) { AccountShareMutationTracker() }
+            tracker.activeFetches += 1
+            tracker.version
+        }
+        var shareFetchAccountedFor = false
+        val observedShareCodes = LinkedHashMap<String, String?>()
 
-            if (response.entries.isEmpty()) {
-                cursorSec = null
-                cursorOffset = 0
-                break
-            }
+        try {
+            while (pagesWalked < MAX_HISTORY_CATCHUP_PAGES) {
+                val response = apiClient.fetchEntries(
+                    account = account,
+                    globallyVisible = true,
+                    publishedBeforeSec = cursorSec,
+                    order = "published_at",
+                    direction = "desc",
+                    limit = pageSize,
+                    offset = cursorOffset,
+                )
+                pagesWalked++
+                reportedTotal = response.total
 
-            var pageOldestPublishedSec = Long.MAX_VALUE
-            for (entry in response.entries) {
-                if (entry.id <= 0L) continue
-                val pubSec = resolveEntryPublishedSec(entry)
-                if (pubSec in 1L until pageOldestPublishedSec) {
-                    pageOldestPublishedSec = pubSec
+                if (response.entries.isEmpty()) {
+                    cursorSec = null
+                    cursorOffset = 0
+                    break
                 }
-                if (entry.status.equals(MINIFLUX_STATUS_REMOVED, ignoreCase = true)) continue
-                val remoteId = entry.id.toString()
-                if (seenIds.add(remoteId)) {
-                    collected.add(mapEntryToNormalized(entry, feedsById))
-                }
-            }
 
-            val nextOffset = cursorOffset + response.entries.size
-            val hasMore = response.entries.isNotEmpty() &&
-                if (response.total > 0) {
-                    nextOffset < response.total
+                var pageOldestPublishedSec = Long.MAX_VALUE
+                for (entry in response.entries) {
+                    if (entry.id <= 0L) continue
+                    val pubSec = resolveEntryPublishedSec(entry)
+                    if (pubSec in 1L until pageOldestPublishedSec) {
+                        pageOldestPublishedSec = pubSec
+                    }
+                    if (entry.status.equals(MINIFLUX_STATUS_REMOVED, ignoreCase = true)) {
+                        observedShareCodes[entry.id.toString()] = null
+                        continue
+                    }
+                    observedShareCodes[entry.id.toString()] = sanitizeMinifluxShareCode(entry.shareCode)
+                    val remoteId = entry.id.toString()
+                    if (seenIds.add(remoteId)) {
+                        collected.add(mapEntryToNormalized(entry, feedsById))
+                    }
+                }
+
+                val nextOffset = cursorOffset + response.entries.size
+                val hasMore = response.entries.isNotEmpty() &&
+                    if (response.total > 0) {
+                        nextOffset < response.total
+                    } else {
+                        response.entries.size >= pageSize
+                    }
+                if (!hasMore) {
+                    cursorSec = null
+                    cursorOffset = 0
+                    break
+                }
+
+                val oldestSec = pageOldestPublishedSec.takeIf { it in 1L until Long.MAX_VALUE }
+                if (oldestSec != null && (cursorSec == null || oldestSec + 1L < cursorSec)) {
+                    cursorSec = oldestSec + 1L
+                    cursorOffset = 0
+                } else if (
+                    cursorSec != null &&
+                    (response.total <= 0 || nextOffset < response.total) &&
+                    nextOffset < MAX_HISTORY_SAME_SECOND_OFFSET
+                ) {
+                    cursorOffset = nextOffset
                 } else {
-                    response.entries.size >= pageSize
+                    cursorSec = null
+                    cursorOffset = 0
                 }
-            if (!hasMore) {
-                cursorSec = null
-                cursorOffset = 0
-                break
-            }
 
-            val oldestSec = pageOldestPublishedSec.takeIf { it in 1L until Long.MAX_VALUE }
-            if (oldestSec != null && (cursorSec == null || oldestSec + 1L < cursorSec)) {
-                cursorSec = oldestSec + 1L
-                cursorOffset = 0
-            } else if (
-                cursorSec != null &&
-                (response.total <= 0 || nextOffset < response.total) &&
-                nextOffset < MAX_HISTORY_SAME_SECOND_OFFSET
-            ) {
-                cursorOffset = nextOffset
-            } else {
-                cursorSec = null
-                cursorOffset = 0
+                if (collected.isNotEmpty() || cursorSec == null) {
+                    break
+                }
             }
-
-            if (collected.isNotEmpty() || cursorSec == null) {
-                break
+            accountExtrasMutex.withLock {
+                shareFetchAccountedFor = true
+                mergeObservedShareCodesLocked(
+                    accountId = account.id,
+                    preFetchVersion = preFetchVersion,
+                    observedUpdates = observedShareCodes,
+                )
+            }
+        } finally {
+            if (!shareFetchAccountedFor) {
+                withContext(NonCancellable) {
+                    accountExtrasMutex.withLock {
+                        releaseShareFetchLocked(account.id)
+                    }
+                }
             }
         }
 
@@ -948,7 +1049,42 @@ internal class MinifluxBackend(
         remoteId: String,
     ): NormalizedDocument? {
         val entryId = remoteId.trim().toLongOrNull()?.takeIf { it > 0L } ?: return null
-        val entry = apiClient.fetchEntry(account, entryId) ?: return null
+        val preFetchVersion = accountExtrasMutex.withLock {
+            val tracker = accountShareMutations.getOrPut(account.id) { AccountShareMutationTracker() }
+            tracker.activeFetches += 1
+            tracker.version
+        }
+        var shareFetchAccountedFor = false
+        val entry = try {
+            val fetched = apiClient.fetchEntry(account, entryId)
+            accountExtrasMutex.withLock {
+                shareFetchAccountedFor = true
+                val observed = if (fetched != null) {
+                    val code = if (fetched.status.equals(MINIFLUX_STATUS_REMOVED, ignoreCase = true)) {
+                        null
+                    } else {
+                        sanitizeMinifluxShareCode(fetched.shareCode)
+                    }
+                    mapOf(entryId.toString() to code)
+                } else {
+                    emptyMap()
+                }
+                mergeObservedShareCodesLocked(
+                    accountId = account.id,
+                    preFetchVersion = preFetchVersion,
+                    observedUpdates = observed,
+                )
+            }
+            fetched
+        } finally {
+            if (!shareFetchAccountedFor) {
+                withContext(NonCancellable) {
+                    accountExtrasMutex.withLock {
+                        releaseShareFetchLocked(account.id)
+                    }
+                }
+            }
+        } ?: return null
         if (entry.status.equals(MINIFLUX_STATUS_REMOVED, ignoreCase = true)) return null
         val cachedCrawler = entry.feedId.takeIf { it > 0L }
             ?.let { isFeedAutoFullTextEnabled(account, it.toString()) == true }
@@ -974,45 +1110,78 @@ internal class MinifluxBackend(
         val semaphore = Semaphore(FETCH_ARTICLES_CONCURRENCY)
         val stopFetching = AtomicBoolean(false)
         val firstError = AtomicReference<Throwable?>(null)
+        val observedShareCodes = Collections.synchronizedMap(LinkedHashMap<String, String?>())
+        val preFetchVersion = accountExtrasMutex.withLock {
+            val tracker = accountShareMutations.getOrPut(account.id) { AccountShareMutationTracker() }
+            tracker.activeFetches += 1
+            tracker.version
+        }
+        var shareFetchAccountedFor = false
 
-        val fetchedDocs = coroutineScope {
-            numericIds.map { entryId ->
-                async {
-                    if (stopFetching.get()) return@async null
-                    semaphore.withPermit {
-                        if (stopFetching.get()) return@withPermit null
-                        try {
-                            val entry = apiClient.fetchEntry(account, entryId) ?: return@withPermit null
-                            if (entry.status.equals(MINIFLUX_STATUS_REMOVED, ignoreCase = true)) {
-                                return@withPermit null
+        val fetchedDocs = try {
+            val docs = coroutineScope {
+                numericIds.map { entryId ->
+                    async {
+                        if (stopFetching.get()) return@async null
+                        semaphore.withPermit {
+                            if (stopFetching.get()) return@withPermit null
+                            try {
+                                val entry = apiClient.fetchEntry(account, entryId) ?: return@withPermit null
+                                val observedCode = if (entry.status.equals(MINIFLUX_STATUS_REMOVED, ignoreCase = true)) {
+                                    null
+                                } else {
+                                    sanitizeMinifluxShareCode(entry.shareCode)
+                                }
+                                observedShareCodes[entryId.toString()] = observedCode
+                                if (entry.status.equals(MINIFLUX_STATUS_REMOVED, ignoreCase = true)) {
+                                    return@withPermit null
+                                }
+                                val cachedCrawler = entry.feedId.takeIf { it > 0L }
+                                    ?.let { isFeedAutoFullTextEnabled(account, it.toString()) == true }
+                                    ?: false
+                                val doc = mapEntryToNormalized(
+                                    entry = entry,
+                                    feedsById = emptyMap(),
+                                    crawlerOverride = cachedCrawler,
+                                )
+                                doc.takeIf { !it.htmlContent.isNullOrBlank() }
+                            } catch (err: CancellationException) {
+                                throw err
+                            } catch (err: BackendException.Unauthorized) {
+                                throw err
+                            } catch (err: BackendException.RateLimited) {
+                                throw err
+                            } catch (err: BackendException) {
+                                firstError.compareAndSet(null, err)
+                                stopFetching.set(true)
+                                null
+                            } catch (err: IOException) {
+                                firstError.compareAndSet(null, err)
+                                stopFetching.set(true)
+                                null
                             }
-                            val cachedCrawler = entry.feedId.takeIf { it > 0L }
-                                ?.let { isFeedAutoFullTextEnabled(account, it.toString()) == true }
-                                ?: false
-                            val doc = mapEntryToNormalized(
-                                entry = entry,
-                                feedsById = emptyMap(),
-                                crawlerOverride = cachedCrawler,
-                            )
-                            doc.takeIf { !it.htmlContent.isNullOrBlank() }
-                        } catch (err: CancellationException) {
-                            throw err
-                        } catch (err: BackendException.Unauthorized) {
-                            throw err
-                        } catch (err: BackendException.RateLimited) {
-                            throw err
-                        } catch (err: BackendException) {
-                            firstError.compareAndSet(null, err)
-                            stopFetching.set(true)
-                            null
-                        } catch (err: IOException) {
-                            firstError.compareAndSet(null, err)
-                            stopFetching.set(true)
-                            null
                         }
                     }
+                }.awaitAll().filterNotNull()
+            }
+            val snapshot = synchronized(observedShareCodes) { LinkedHashMap(observedShareCodes) }
+            accountExtrasMutex.withLock {
+                shareFetchAccountedFor = true
+                mergeObservedShareCodesLocked(
+                    accountId = account.id,
+                    preFetchVersion = preFetchVersion,
+                    observedUpdates = snapshot,
+                )
+            }
+            docs
+        } finally {
+            if (!shareFetchAccountedFor) {
+                withContext(NonCancellable) {
+                    accountExtrasMutex.withLock {
+                        releaseShareFetchLocked(account.id)
+                    }
                 }
-            }.awaitAll().filterNotNull()
+            }
         }
 
         if (fetchedDocs.isNotEmpty()) {
@@ -1046,7 +1215,7 @@ internal class MinifluxBackend(
     ): Boolean? {
         val cleanFeedId = feedId.trim()
         if (cleanFeedId.isEmpty()) return null
-        val state = readCrawlerState(account.id)
+        val state = readAccountExtrasState(account.id)
         if (!state.feedCrawlerKnown) return null
         return cleanFeedId in state.crawlerFeedIds
     }
@@ -1064,8 +1233,8 @@ internal class MinifluxBackend(
             crawler = enabled,
         )
         val canonicalId = numericFeedId.toString()
-        crawlerStateMutex.withLock {
-            val current = readCrawlerState(account.id)
+        accountExtrasMutex.withLock {
+            val current = readAccountExtrasState(account.id)
             val nextIds = LinkedHashSet(current.crawlerFeedIds)
             if (updatedFeed.crawler) {
                 nextIds.add(canonicalId)
@@ -1075,9 +1244,112 @@ internal class MinifluxBackend(
             val tracker = accountCrawlerMutations.getOrPut(account.id) { AccountCrawlerMutationTracker() }
             tracker.version += 1L
             tracker.overrides[canonicalId] = tracker.version to updatedFeed.crawler
-            persistCrawlerStateLocked(account.id, nextIds)
+            persistAccountExtrasLocked(
+                accountId = account.id,
+                feedCrawlerKnown = true,
+                crawlerFeedIds = nextIds,
+                sharedEntryCodes = current.sharedEntryCodes,
+            )
         }
         return updatedFeed.crawler
+    }
+
+    fun cachedPublicShareLink(
+        account: AccountRecord,
+        remoteId: String,
+    ): String? {
+        val canonicalId = remoteId.trim().toLongOrNull()?.takeIf { it > 0L }?.toString() ?: return null
+        val state = readAccountExtrasState(account.id)
+        val shareCode = state.sharedEntryCodes[canonicalId] ?: return null
+        return buildPublicShareUrl(account, shareCode)
+    }
+
+    suspend fun createPublicShareLink(
+        account: AccountRecord,
+        remoteId: String,
+    ): String {
+        val entryId = remoteId.trim().toLongOrNull()?.takeIf { it > 0L }
+            ?: throw BackendException.PermanentProtocol(400, "Invalid Miniflux entry id: $remoteId")
+        val shareCode = apiClient.shareEntry(
+            account = account,
+            entryId = entryId,
+        )
+        val publicUrl = buildPublicShareUrl(account, shareCode)
+            ?: throw BackendException.PermanentProtocol(500, "Unable to construct Miniflux public share URL")
+        val canonicalId = entryId.toString()
+        accountExtrasMutex.withLock {
+            val current = readAccountExtrasState(account.id)
+            val nextCodes = LinkedHashMap(current.sharedEntryCodes)
+            nextCodes[canonicalId] = shareCode
+            val tracker = accountShareMutations[account.id]
+            if (tracker != null && tracker.activeFetches > 0) {
+                tracker.version += 1L
+                tracker.overrides[canonicalId] = tracker.version to shareCode
+            }
+            persistAccountExtrasLocked(
+                accountId = account.id,
+                feedCrawlerKnown = current.feedCrawlerKnown,
+                crawlerFeedIds = current.crawlerFeedIds,
+                sharedEntryCodes = nextCodes,
+            )
+        }
+        return publicUrl
+    }
+
+    suspend fun revokePublicShareLink(
+        account: AccountRecord,
+        remoteId: String,
+    ): Boolean {
+        val entryId = remoteId.trim().toLongOrNull()?.takeIf { it > 0L }
+            ?: throw BackendException.PermanentProtocol(400, "Invalid Miniflux entry id: $remoteId")
+        apiClient.unshareEntry(
+            account = account,
+            entryId = entryId,
+        )
+        val canonicalId = entryId.toString()
+        accountExtrasMutex.withLock {
+            val current = readAccountExtrasState(account.id)
+            val nextCodes = LinkedHashMap(current.sharedEntryCodes)
+            nextCodes.remove(canonicalId)
+            val tracker = accountShareMutations[account.id]
+            if (tracker != null && tracker.activeFetches > 0) {
+                tracker.version += 1L
+                tracker.overrides[canonicalId] = tracker.version to null
+            }
+            persistAccountExtrasLocked(
+                accountId = account.id,
+                feedCrawlerKnown = current.feedCrawlerKnown,
+                crawlerFeedIds = current.crawlerFeedIds,
+                sharedEntryCodes = nextCodes,
+            )
+        }
+        return true
+    }
+
+    internal fun buildPublicShareUrl(
+        account: AccountRecord,
+        shareCode: String,
+    ): String? {
+        val cleanCode = sanitizeMinifluxShareCode(shareCode) ?: return null
+        val creds = account.credentials as? AuthCredentials.MinifluxAuth ?: return null
+        val baseHttpUrl = creds.serverBaseUrl.trim().trimEnd('/').toHttpUrlOrNull() ?: return null
+        if (baseHttpUrl.scheme.equals("http", ignoreCase = true) &&
+            !isAllowedLocalCleartextHost(baseHttpUrl.host)
+        ) {
+            return null
+        }
+        if (baseHttpUrl.username.isNotEmpty() ||
+            baseHttpUrl.password.isNotEmpty() ||
+            baseHttpUrl.encodedQuery != null ||
+            baseHttpUrl.encodedFragment != null
+        ) {
+            return null
+        }
+        return baseHttpUrl.newBuilder()
+            .addPathSegment("share")
+            .addPathSegment(cleanCode)
+            .build()
+            .toString()
     }
 
     private suspend fun fetchEntriesPaged(
@@ -1136,9 +1408,9 @@ internal class MinifluxBackend(
         )
     }
 
-    private fun readCrawlerState(accountId: AccountId): CachedCrawlerState {
+    private fun readAccountExtrasState(accountId: AccountId): CachedAccountExtrasState {
         val raw = accountExtrasStore.getAccountExtrasJson(accountId)
-        val cached = crawlerStateCache[accountId]
+        val cached = accountExtrasCache[accountId]
         if (cached != null && cached.rawJson == raw) {
             return cached
         }
@@ -1149,12 +1421,13 @@ internal class MinifluxBackend(
                 SharedJson.json.decodeFromString(MinifluxAccountExtras.serializer(), raw)
             }.getOrDefault(MinifluxAccountExtras())
         }
-        val state = CachedCrawlerState(
+        val state = CachedAccountExtrasState(
             rawJson = raw,
             feedCrawlerKnown = decoded.feedCrawlerKnown,
             crawlerFeedIds = decoded.crawlerFeedIds,
+            sharedEntryCodes = canonicalizeSharedEntryCodes(decoded.sharedEntryCodes),
         )
-        crawlerStateCache[accountId] = state
+        accountExtrasCache[accountId] = state
         return state
     }
 
@@ -1171,23 +1444,102 @@ internal class MinifluxBackend(
         return canonical
     }
 
-    private suspend fun persistCrawlerStateLocked(
+    private fun canonicalizeSharedEntryCodes(rawCodes: Map<String, String>): LinkedHashMap<String, String> {
+        val validEntries = LinkedHashMap<Long, String>(rawCodes.size)
+        for ((rawId, rawCode) in rawCodes) {
+            val id = rawId.trim().toLongOrNull()?.takeIf { it > 0L } ?: continue
+            val cleanCode = sanitizeMinifluxShareCode(rawCode) ?: continue
+            validEntries[id] = cleanCode
+        }
+        val kept = if (validEntries.size > maxStoredSharedEntryCodes) {
+            validEntries.entries
+                .sortedByDescending { it.key }
+                .take(maxStoredSharedEntryCodes)
+                .sortedBy { it.key }
+        } else {
+            validEntries.entries.sortedBy { it.key }
+        }
+        val canonical = LinkedHashMap<String, String>(kept.size)
+        for ((id, code) in kept) {
+            canonical[id.toString()] = code
+        }
+        return canonical
+    }
+
+    private suspend fun mergeObservedShareCodesLocked(
         accountId: AccountId,
+        preFetchVersion: Long,
+        observedUpdates: Map<String, String?>,
+    ) {
+        val current = readAccountExtrasState(accountId)
+        val nextCodes = LinkedHashMap(current.sharedEntryCodes)
+        for ((entryIdKey, observedCode) in observedUpdates) {
+            if (observedCode != null) {
+                nextCodes[entryIdKey] = observedCode
+            } else {
+                nextCodes.remove(entryIdKey)
+            }
+        }
+        val tracker = accountShareMutations[accountId]
+        if (tracker != null) {
+            tracker.activeFetches = (tracker.activeFetches - 1).coerceAtLeast(0)
+            for ((entryIdKey, versionAndCode) in tracker.overrides) {
+                val (overrideVersion, overrideCode) = versionAndCode
+                if (overrideVersion > preFetchVersion) {
+                    if (overrideCode != null) {
+                        nextCodes[entryIdKey] = overrideCode
+                    } else {
+                        nextCodes.remove(entryIdKey)
+                    }
+                }
+            }
+            if (tracker.activeFetches == 0) {
+                tracker.overrides.clear()
+                accountShareMutations.remove(accountId)
+            }
+        }
+        val canonicalCodes = canonicalizeSharedEntryCodes(nextCodes)
+        if (canonicalCodes != current.sharedEntryCodes) {
+            persistAccountExtrasLocked(
+                accountId = accountId,
+                feedCrawlerKnown = current.feedCrawlerKnown,
+                crawlerFeedIds = current.crawlerFeedIds,
+                sharedEntryCodes = canonicalCodes,
+            )
+        }
+    }
+
+    private fun releaseShareFetchLocked(accountId: AccountId) {
+        val tracker = accountShareMutations[accountId] ?: return
+        tracker.activeFetches = (tracker.activeFetches - 1).coerceAtLeast(0)
+        if (tracker.activeFetches == 0) {
+            tracker.overrides.clear()
+            accountShareMutations.remove(accountId)
+        }
+    }
+
+    private suspend fun persistAccountExtrasLocked(
+        accountId: AccountId,
+        feedCrawlerKnown: Boolean,
         crawlerFeedIds: Set<String>,
+        sharedEntryCodes: Map<String, String>,
     ) {
         val canonicalIds = canonicalizeCrawlerFeedIds(crawlerFeedIds)
+        val canonicalCodes = canonicalizeSharedEntryCodes(sharedEntryCodes)
         val encoded = SharedJson.json.encodeToString(
             MinifluxAccountExtras.serializer(),
             MinifluxAccountExtras(
-                feedCrawlerKnown = true,
+                feedCrawlerKnown = feedCrawlerKnown,
                 crawlerFeedIds = canonicalIds,
+                sharedEntryCodes = canonicalCodes,
             ),
         )
         accountExtrasStore.setAccountExtrasJson(accountId, encoded)
-        crawlerStateCache[accountId] = CachedCrawlerState(
+        accountExtrasCache[accountId] = CachedAccountExtrasState(
             rawJson = encoded,
-            feedCrawlerKnown = true,
+            feedCrawlerKnown = feedCrawlerKnown,
             crawlerFeedIds = canonicalIds,
+            sharedEntryCodes = canonicalCodes,
         )
     }
 
@@ -1250,6 +1602,7 @@ internal class MinifluxBackend(
         internal const val MAX_DELTA_PAGES = 20
         internal const val MAX_FEED_UNREAD_IDS = 10_000
         internal const val MAX_STORED_EXTRA_IDS = 10_000
+        internal const val MAX_STORED_SHARED_ENTRY_CODES = 200
 
         val FEED_CAPABILITIES = BackendCapabilities(
             supportsRemoteProgressSync = false,
@@ -1262,6 +1615,7 @@ internal class MinifluxBackend(
             supportsFavorites = true,
             supportsFavicons = true,
             supportsSaveUrl = false,
+            supportsPublicShareLink = true,
         )
     }
 }

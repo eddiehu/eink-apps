@@ -246,4 +246,153 @@ class SyncCoordinatorMinifluxTest {
         assertEquals('L', spec.monogram.letter)
         assertFalse(spec.orderedCacheKeys.any { it.startsWith("greader:") })
     }
+
+    @Test
+    fun publicShareLink_createRevokeAndCache_enforceOfflineCapabilityAndTabGuards() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val account = testMinifluxAccount()
+        val docId = buildLocalDocId(account, "401")
+        val doc = ReaderDocumentEntity(
+            id = docId,
+            tabSlot = TabSlot.FEED.name,
+            providerId = ProviderType.MINIFLUX.id,
+            accountId = account.id.value,
+            remoteId = "401",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Shareable Story",
+            feedId = "42",
+        )
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities())
+        val harness = buildHarness(ioDispatcher, feedBackend, account, listOf(doc))
+
+        assertNull(harness.syncCoordinator.cachedPublicShareLink(doc))
+
+        // Offline -> returns Offline with zero backend calls
+        harness.networkMonitor.setState(isConnected = false)
+        assertEquals(PublicShareActionResult.Offline, harness.syncCoordinator.createPublicShareLink(docId))
+        assertEquals(PublicShareActionResult.Offline, harness.syncCoordinator.revokePublicShareLink(docId))
+        assertTrue(feedBackend.createPublicShareCalls.isEmpty())
+        assertTrue(feedBackend.revokePublicShareCalls.isEmpty())
+
+        // Online -> create succeeds, cache reflects URL, revoke succeeds and clears cache
+        harness.networkMonitor.setState(isConnected = true, isUnmeteredWifi = true)
+        val created = harness.syncCoordinator.createPublicShareLink(docId)
+        assertEquals(
+            PublicShareActionResult.Shared("https://reader.miniflux.app/share/code_401"),
+            created,
+        )
+        assertEquals(
+            "https://reader.miniflux.app/share/code_401",
+            harness.syncCoordinator.cachedPublicShareLink(doc),
+        )
+        assertEquals(listOf("401"), feedBackend.createPublicShareCalls)
+
+        val revoked = harness.syncCoordinator.revokePublicShareLink(docId)
+        assertEquals(PublicShareActionResult.Revoked, revoked)
+        assertNull(harness.syncCoordinator.cachedPublicShareLink(doc))
+        assertEquals(listOf("401"), feedBackend.revokePublicShareCalls)
+
+        // Non-FEED (TabSlot.LATER) doc -> null cache & Unsupported without backend call
+        val laterDoc = doc.copy(
+            id = buildLocalDocId(account, "402"),
+            remoteId = "402",
+            tabSlot = TabSlot.LATER.name,
+            location = DocumentLocations.LATER,
+        )
+        harness.documentDao.upsert(laterDoc)
+        assertNull(harness.syncCoordinator.cachedPublicShareLink(laterDoc))
+        assertEquals(PublicShareActionResult.Unsupported, harness.syncCoordinator.createPublicShareLink(laterDoc.id))
+        assertEquals(PublicShareActionResult.Unsupported, harness.syncCoordinator.revokePublicShareLink(laterDoc.id))
+        assertEquals(1, feedBackend.createPublicShareCalls.size)
+        assertEquals(1, feedBackend.revokePublicShareCalls.size)
+
+        // Provider without supportsPublicShareLink -> null cache & Unsupported
+        val unsupportedBackend = FakeFeedBackend(
+            capabilities = testMinifluxFeedCapabilities(supportsPublicShareLink = false),
+        ).apply {
+            publicShareLinkByRemoteId["401"] = "https://reader.miniflux.app/share/code_401"
+        }
+        val unsupportedHarness = buildHarness(ioDispatcher, unsupportedBackend, account, listOf(doc))
+        assertNull(unsupportedHarness.syncCoordinator.cachedPublicShareLink(doc))
+        assertEquals(PublicShareActionResult.Unsupported, unsupportedHarness.syncCoordinator.createPublicShareLink(docId))
+        assertEquals(PublicShareActionResult.Unsupported, unsupportedHarness.syncCoordinator.revokePublicShareLink(docId))
+        assertTrue(unsupportedBackend.createPublicShareCalls.isEmpty())
+        assertTrue(unsupportedBackend.revokePublicShareCalls.isEmpty())
+    }
+
+    @Test
+    fun publicShareLink_maps404And405Unsupported_marksReauthOn401_andRejectsStaleEpoch() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val account = testMinifluxAccount()
+        val docId = buildLocalDocId(account, "501")
+        val doc = ReaderDocumentEntity(
+            id = docId,
+            tabSlot = TabSlot.FEED.name,
+            providerId = ProviderType.MINIFLUX.id,
+            accountId = account.id.value,
+            remoteId = "501",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Server Error Story",
+            feedId = "88",
+        )
+
+        // 1. 404 and 405 PermanentProtocol -> Unsupported
+        for (status in listOf(404, 405)) {
+            val oldServerBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
+                createPublicShareHandler = { _, _ ->
+                    throw BackendException.PermanentProtocol(status, "Requires Miniflux v2.3.6+")
+                }
+                revokePublicShareHandler = { _, _ ->
+                    throw BackendException.PermanentProtocol(status, "Requires Miniflux v2.3.6+")
+                }
+            }
+            val oldHarness = buildHarness(ioDispatcher, oldServerBackend, account, listOf(doc))
+            assertEquals(PublicShareActionResult.Unsupported, oldHarness.syncCoordinator.createPublicShareLink(docId))
+            assertEquals(PublicShareActionResult.Unsupported, oldHarness.syncCoordinator.revokePublicShareLink(docId))
+        }
+
+        // 2. Transient 503 -> Failed
+        val errorBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
+            createPublicShareHandler = { _, _ -> throw BackendException.TransientServer(503, "Service busy") }
+            revokePublicShareHandler = { _, _ -> throw BackendException.PermanentProtocol(400, "Bad request") }
+        }
+        val errorHarness = buildHarness(ioDispatcher, errorBackend, account, listOf(doc))
+        assertTrue(errorHarness.syncCoordinator.createPublicShareLink(docId) is PublicShareActionResult.Failed)
+        assertTrue(errorHarness.syncCoordinator.revokePublicShareLink(docId) is PublicShareActionResult.Failed)
+
+        // 3. Unauthorized 401 -> marks needsReauth + tab status + returns Unauthorized
+        val unauthBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
+            createPublicShareHandler = { _, _ ->
+                throw BackendException.Unauthorized(401, "Miniflux API key revoked")
+            }
+        }
+        val unauthHarness = buildHarness(ioDispatcher, unauthBackend, account, listOf(doc))
+        assertEquals(PublicShareActionResult.Unauthorized, unauthHarness.syncCoordinator.createPublicShareLink(docId))
+        assertTrue(unauthHarness.accountStore.accountFor(account.id)!!.needsReauth)
+        assertTrue(unauthHarness.syncCoordinator.tabStatusFlow.value[TabSlot.FEED]?.needsReauth == true)
+        // Subsequent call while already needsReauth short-circuits to Unauthorized
+        assertEquals(PublicShareActionResult.Unauthorized, unauthHarness.syncCoordinator.revokePublicShareLink(docId))
+        assertTrue(unauthBackend.revokePublicShareCalls.isEmpty())
+
+        // 4. Mid-flight tab disconnect invalidates epoch -> returns Failed instead of Shared/Revoked
+        val gate = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val slowBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
+            createPublicShareHandler = { _, remoteId ->
+                started.complete(Unit)
+                gate.await()
+                "https://reader.miniflux.app/share/code_$remoteId"
+            }
+        }
+        val raceHarness = buildHarness(ioDispatcher, slowBackend, account, listOf(doc))
+        val deferred = async { raceHarness.syncCoordinator.createPublicShareLink(docId) }
+        runCurrent()
+        started.await()
+        raceHarness.syncCoordinator.disconnectTab(TabSlot.FEED)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(deferred.await() is PublicShareActionResult.Failed)
+    }
 }

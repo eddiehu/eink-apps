@@ -761,6 +761,164 @@ internal class SyncMutationDelegate(
         }
     }
 
+    fun cachedPublicShareLink(doc: ReaderDocumentEntity): String? {
+        if (doc.resolvedTabSlot != TabSlot.FEED) return null
+        val remoteId = doc.remoteId.trim().takeIf { it.isNotEmpty() } ?: return null
+        val accountId = doc.accountId.trim().takeIf { it.isNotEmpty() }?.let(::AccountId) ?: return null
+        val account = accountStore.accountFor(accountId) ?: return null
+        val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
+            ?: return null
+        val caps = provider.descriptor.capabilitiesByTab[TabSlot.FEED] ?: return null
+        if (!caps.supportsPublicShareLink) return null
+        return provider.feedBackend()?.cachedPublicShareLink(account, remoteId)
+    }
+
+    suspend fun createPublicShareLink(docId: String): PublicShareActionResult {
+        val cleanId = docId.trim()
+        if (cleanId.isEmpty()) return PublicShareActionResult.Failed("Article not found")
+        if (!networkMonitor.isOnline) return PublicShareActionResult.Offline
+        return withContext(ioDispatcher) {
+            val existing = documentDao.getById(cleanId)
+                ?: return@withContext PublicShareActionResult.Failed("Article not found")
+            val tabSlot = existing.resolvedTabSlot
+            if (tabSlot != TabSlot.FEED) return@withContext PublicShareActionResult.Unsupported
+            val remoteId = existing.remoteId.trim().takeIf { it.isNotEmpty() }
+                ?: return@withContext PublicShareActionResult.Failed("Missing remote article ID")
+            val accountId = existing.accountId.trim().takeIf { it.isNotEmpty() }?.let(::AccountId)
+                ?: return@withContext PublicShareActionResult.Failed("Missing account")
+            val callerEpoch = tabEpochs.getValue(tabSlot).get()
+            if (!isTabValid(tabSlot, callerEpoch, accountId)) {
+                val liveAccount = accountStore.accountFor(accountId)
+                return@withContext if (isTabBoundToAccount(tabSlot, callerEpoch, accountId) &&
+                    liveAccount?.needsReauth == true
+                ) {
+                    PublicShareActionResult.Unauthorized
+                } else {
+                    PublicShareActionResult.Failed("Feed account unavailable")
+                }
+            }
+            val account = accountStore.accountFor(accountId)
+                ?: return@withContext PublicShareActionResult.Failed("Feed account unavailable")
+            val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
+                ?: return@withContext PublicShareActionResult.Unsupported
+            val caps = provider.descriptor.capabilitiesByTab[tabSlot]
+                ?: return@withContext PublicShareActionResult.Unsupported
+            if (!caps.supportsPublicShareLink) return@withContext PublicShareActionResult.Unsupported
+            val feedBackend = provider.feedBackend()
+                ?: return@withContext PublicShareActionResult.Unsupported
+
+            val sharedUrl = try {
+                feedBackend.createPublicShareLink(
+                    account = account,
+                    remoteId = remoteId,
+                )
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: BackendException.Unauthorized) {
+                if (markNeedsReauthIfCurrent(tabSlot, callerEpoch, account)) {
+                    updateTabStatus(tabSlot) { st ->
+                        st.copy(
+                            needsReauth = true,
+                            errorMessage = err.message ?: "${account.provider.displayName} sign-in required",
+                        )
+                    }
+                }
+                return@withContext PublicShareActionResult.Unauthorized
+            } catch (err: BackendException.PermanentProtocol) {
+                return@withContext if (err.statusCode == 404 || err.statusCode == 405) {
+                    PublicShareActionResult.Unsupported
+                } else {
+                    PublicShareActionResult.Failed(err.message)
+                }
+            } catch (err: Throwable) {
+                return@withContext PublicShareActionResult.Failed(
+                    err.message ?: "Failed to create public share link",
+                )
+            }
+
+            if (!isTabValid(tabSlot, callerEpoch, accountId)) {
+                return@withContext PublicShareActionResult.Failed("Feed account changed")
+            }
+            val cleanUrl = sharedUrl?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return@withContext PublicShareActionResult.Unsupported
+            PublicShareActionResult.Shared(cleanUrl)
+        }
+    }
+
+    suspend fun revokePublicShareLink(docId: String): PublicShareActionResult {
+        val cleanId = docId.trim()
+        if (cleanId.isEmpty()) return PublicShareActionResult.Failed("Article not found")
+        if (!networkMonitor.isOnline) return PublicShareActionResult.Offline
+        return withContext(ioDispatcher) {
+            val existing = documentDao.getById(cleanId)
+                ?: return@withContext PublicShareActionResult.Failed("Article not found")
+            val tabSlot = existing.resolvedTabSlot
+            if (tabSlot != TabSlot.FEED) return@withContext PublicShareActionResult.Unsupported
+            val remoteId = existing.remoteId.trim().takeIf { it.isNotEmpty() }
+                ?: return@withContext PublicShareActionResult.Failed("Missing remote article ID")
+            val accountId = existing.accountId.trim().takeIf { it.isNotEmpty() }?.let(::AccountId)
+                ?: return@withContext PublicShareActionResult.Failed("Missing account")
+            val callerEpoch = tabEpochs.getValue(tabSlot).get()
+            if (!isTabValid(tabSlot, callerEpoch, accountId)) {
+                val liveAccount = accountStore.accountFor(accountId)
+                return@withContext if (isTabBoundToAccount(tabSlot, callerEpoch, accountId) &&
+                    liveAccount?.needsReauth == true
+                ) {
+                    PublicShareActionResult.Unauthorized
+                } else {
+                    PublicShareActionResult.Failed("Feed account unavailable")
+                }
+            }
+            val account = accountStore.accountFor(accountId)
+                ?: return@withContext PublicShareActionResult.Failed("Feed account unavailable")
+            val provider = runCatching { backendRegistry.providerFor(account.provider) }.getOrNull()
+                ?: return@withContext PublicShareActionResult.Unsupported
+            val caps = provider.descriptor.capabilitiesByTab[tabSlot]
+                ?: return@withContext PublicShareActionResult.Unsupported
+            if (!caps.supportsPublicShareLink) return@withContext PublicShareActionResult.Unsupported
+            val feedBackend = provider.feedBackend()
+                ?: return@withContext PublicShareActionResult.Unsupported
+
+            val revoked = try {
+                feedBackend.revokePublicShareLink(
+                    account = account,
+                    remoteId = remoteId,
+                )
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: BackendException.Unauthorized) {
+                if (markNeedsReauthIfCurrent(tabSlot, callerEpoch, account)) {
+                    updateTabStatus(tabSlot) { st ->
+                        st.copy(
+                            needsReauth = true,
+                            errorMessage = err.message ?: "${account.provider.displayName} sign-in required",
+                        )
+                    }
+                }
+                return@withContext PublicShareActionResult.Unauthorized
+            } catch (err: BackendException.PermanentProtocol) {
+                return@withContext if (err.statusCode == 404 || err.statusCode == 405) {
+                    PublicShareActionResult.Unsupported
+                } else {
+                    PublicShareActionResult.Failed(err.message)
+                }
+            } catch (err: Throwable) {
+                return@withContext PublicShareActionResult.Failed(
+                    err.message ?: "Failed to revoke public share link",
+                )
+            }
+
+            if (!isTabValid(tabSlot, callerEpoch, accountId)) {
+                return@withContext PublicShareActionResult.Failed("Feed account changed")
+            }
+            if (revoked) {
+                PublicShareActionResult.Revoked
+            } else {
+                PublicShareActionResult.Unsupported
+            }
+        }
+    }
+
     suspend fun setBookStatus(
         docId: String,
         status: BookStatus,

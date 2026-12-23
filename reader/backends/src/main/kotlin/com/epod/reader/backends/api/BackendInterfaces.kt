@@ -99,6 +99,21 @@ interface FeedBackend {
         feedId: String,
         enabled: Boolean,
     ): Boolean = false
+
+    fun cachedPublicShareLink(
+        account: AccountRecord,
+        remoteId: String,
+    ): String? = null
+
+    suspend fun createPublicShareLink(
+        account: AccountRecord,
+        remoteId: String,
+    ): String? = null
+
+    suspend fun revokePublicShareLink(
+        account: AccountRecord,
+        remoteId: String,
+    ): Boolean = false
 }
 
 interface LaterBackend {

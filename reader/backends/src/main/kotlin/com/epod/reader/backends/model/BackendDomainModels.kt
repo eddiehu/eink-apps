@@ -160,6 +160,7 @@ data class BackendCapabilities(
     val supportsFavorites: Boolean = false,
     val supportsFavicons: Boolean = false,
     val supportsSaveUrl: Boolean = false,
+    val supportsPublicShareLink: Boolean = false,
 )
 
 data class BackendDescriptor(

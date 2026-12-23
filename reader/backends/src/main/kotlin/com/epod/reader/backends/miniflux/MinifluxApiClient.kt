@@ -355,6 +355,88 @@ internal class MinifluxApiClient(
         }
     }
 
+    suspend fun shareEntry(
+        account: AccountRecord,
+        entryId: Long,
+    ): String = withContext(ioDispatcher) {
+        val (baseHttpUrl, token) = requireBaseUrlAndToken(account)
+        val url = "${baseHttpUrl.toString().trimEnd('/')}/v1/entries/$entryId/share".toHttpUrl()
+        executeLowLevelRequest(
+            key = rateLimitKeyFor(account, baseHttpUrl),
+            expectedOrigin = baseHttpUrl,
+            attachLocalProbeTag = false,
+            buildRequest = { buildAuthorizedPost(url, baseHttpUrl, token) },
+        ) { response ->
+            if (response.code == 404 || response.code == 405) {
+                throw BackendException.PermanentProtocol(
+                    response.code,
+                    "Miniflux server does not support API sharing (requires v2.3.6+)",
+                )
+            }
+            if (!response.isSuccessful) {
+                throwHttpError(
+                    response = response,
+                    opName = "Miniflux POST /v1/entries/$entryId/share",
+                    maxErrorBytes = DEFAULT_MAX_ERROR_BODY_BYTES,
+                    errorMapper = ::mapStandardHttpError,
+                )
+            }
+            if (response.code !in 200..201) {
+                throw BackendException.PermanentProtocol(
+                    500,
+                    "Unexpected Miniflux POST /v1/entries/$entryId/share status (HTTP ${response.code})",
+                )
+            }
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "Miniflux POST /v1/entries/$entryId/share",
+                maxBytes = maxJsonResponseBytes,
+                maxErrorBytes = DEFAULT_MAX_ERROR_BODY_BYTES,
+                errorMapper = ::mapStandardHttpError,
+            )
+            if (body.isBlank()) {
+                throw BackendException.PermanentProtocol(
+                    500,
+                    "Empty Miniflux POST /v1/entries/$entryId/share response",
+                )
+            }
+            val decoded = decodeJsonOrThrow("Miniflux POST /v1/entries/$entryId/share") {
+                SharedJson.json.decodeFromString(MinifluxShareEntryResponseDto.serializer(), body)
+            }
+            sanitizeMinifluxShareCode(decoded.shareCode)
+                ?: throw BackendException.PermanentProtocol(500, "Invalid Miniflux share code")
+        }
+    }
+
+    suspend fun unshareEntry(
+        account: AccountRecord,
+        entryId: Long,
+    ) = withContext(ioDispatcher) {
+        val (baseHttpUrl, token) = requireBaseUrlAndToken(account)
+        val url = "${baseHttpUrl.toString().trimEnd('/')}/v1/entries/$entryId/share".toHttpUrl()
+        executeLowLevelRequest(
+            key = rateLimitKeyFor(account, baseHttpUrl),
+            expectedOrigin = baseHttpUrl,
+            attachLocalProbeTag = false,
+            buildRequest = { buildAuthorizedDelete(url, baseHttpUrl, token) },
+        ) { response ->
+            if (response.code == 404 || response.code == 405) {
+                throw BackendException.PermanentProtocol(
+                    response.code,
+                    "Miniflux server does not support API sharing (requires v2.3.6+)",
+                )
+            }
+            if (!response.isSuccessful) {
+                throwHttpError(
+                    response = response,
+                    opName = "Miniflux DELETE /v1/entries/$entryId/share",
+                    maxErrorBytes = DEFAULT_MAX_ERROR_BODY_BYTES,
+                    errorMapper = ::mapStandardHttpError,
+                )
+            }
+        }
+    }
+
     private suspend fun <T> executeLowLevelRequest(
         key: RateLimitKey?,
         expectedOrigin: HttpUrl,
@@ -411,6 +493,28 @@ internal class MinifluxApiClient(
     ): Request = Request.Builder()
         .url(url)
         .put(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
+        .apply { attachSameOriginAuth(this, url, baseOrigin, apiToken) }
+        .header("Accept", "application/json")
+        .build()
+
+    private fun buildAuthorizedPost(
+        url: HttpUrl,
+        baseOrigin: HttpUrl,
+        apiToken: String,
+    ): Request = Request.Builder()
+        .url(url)
+        .post("".toRequestBody(null))
+        .apply { attachSameOriginAuth(this, url, baseOrigin, apiToken) }
+        .header("Accept", "application/json")
+        .build()
+
+    private fun buildAuthorizedDelete(
+        url: HttpUrl,
+        baseOrigin: HttpUrl,
+        apiToken: String,
+    ): Request = Request.Builder()
+        .url(url)
+        .delete()
         .apply { attachSameOriginAuth(this, url, baseOrigin, apiToken) }
         .header("Accept", "application/json")
         .build()

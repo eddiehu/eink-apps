@@ -483,12 +483,14 @@ fun testMinifluxAccount(
 
 fun testMinifluxFeedCapabilities(
     supportsPerFeedAutoFullText: Boolean = true,
+    supportsPublicShareLink: Boolean = true,
 ): BackendCapabilities = BackendCapabilities(
     supportsManualFullTextFetch = true,
     supportsPerFeedAutoFullText = supportsPerFeedAutoFullText,
     supportsLoadMoreHistory = true,
     supportsFavorites = true,
     supportsFavicons = true,
+    supportsPublicShareLink = supportsPublicShareLink,
 )
 
 fun testMinifluxDescriptor(
@@ -1040,6 +1042,38 @@ open class FakeFeedBackend(
         setAutoFullTextHandler?.let { return it(account, feedId, enabled) }
         autoFullTextByFeedId[feedId] = enabled
         return enabled
+    }
+
+    val publicShareLinkByRemoteId: MutableMap<String, String> = mutableMapOf()
+    val createPublicShareCalls = ArrayList<String>()
+    val revokePublicShareCalls = ArrayList<String>()
+    var createPublicShareHandler: (suspend (AccountRecord, String) -> String?)? = null
+    var revokePublicShareHandler: (suspend (AccountRecord, String) -> Boolean)? = null
+
+    override fun cachedPublicShareLink(
+        account: AccountRecord,
+        remoteId: String,
+    ): String? = publicShareLinkByRemoteId[remoteId]
+
+    override suspend fun createPublicShareLink(
+        account: AccountRecord,
+        remoteId: String,
+    ): String? {
+        createPublicShareCalls.add(remoteId)
+        createPublicShareHandler?.let { return it(account, remoteId) }
+        val url = "https://reader.miniflux.app/share/code_$remoteId"
+        publicShareLinkByRemoteId[remoteId] = url
+        return url
+    }
+
+    override suspend fun revokePublicShareLink(
+        account: AccountRecord,
+        remoteId: String,
+    ): Boolean {
+        revokePublicShareCalls.add(remoteId)
+        revokePublicShareHandler?.let { return it(account, remoteId) }
+        publicShareLinkByRemoteId.remove(remoteId)
+        return true
     }
 }
 

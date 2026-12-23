@@ -68,6 +68,15 @@ data class TabSyncStatus(
     val isLoadingMoreHistory: Boolean = false,
 )
 
+sealed interface PublicShareActionResult {
+    data class Shared(val url: String) : PublicShareActionResult
+    data object Revoked : PublicShareActionResult
+    data object Offline : PublicShareActionResult
+    data object Unsupported : PublicShareActionResult
+    data object Unauthorized : PublicShareActionResult
+    data class Failed(val message: String) : PublicShareActionResult
+}
+
 class SyncCoordinator internal constructor(
     private val accountStore: AccountStore,
     private val backendRegistry: BackendRegistry,
@@ -1641,6 +1650,15 @@ class SyncCoordinator internal constructor(
 
     suspend fun setFeedAutoFullText(docId: String, enabled: Boolean): Boolean? =
         mutationDelegate.setFeedAutoFullText(docId, enabled)
+
+    fun cachedPublicShareLink(doc: ReaderDocumentEntity): String? =
+        mutationDelegate.cachedPublicShareLink(doc)
+
+    suspend fun createPublicShareLink(docId: String): PublicShareActionResult =
+        mutationDelegate.createPublicShareLink(docId)
+
+    suspend fun revokePublicShareLink(docId: String): PublicShareActionResult =
+        mutationDelegate.revokePublicShareLink(docId)
 
     suspend fun setBookStatus(
         docId: String,

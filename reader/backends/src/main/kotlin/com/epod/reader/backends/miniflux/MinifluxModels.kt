@@ -39,7 +39,15 @@ internal data class MinifluxEntryDto(
     val starred: Boolean = false,
     @SerialName("reading_time")
     val readingTime: Int = 0,
+    @SerialName("share_code")
+    val shareCode: String? = null,
     val feed: MinifluxFeedDto? = null,
+)
+
+@Serializable
+internal data class MinifluxShareEntryResponseDto(
+    @SerialName("share_code")
+    val shareCode: String = "",
 )
 
 @Serializable
@@ -85,4 +93,19 @@ internal data class MinifluxTabSyncExtras(
 internal data class MinifluxAccountExtras(
     val feedCrawlerKnown: Boolean = false,
     val crawlerFeedIds: Set<String> = emptySet(),
+    val sharedEntryCodes: Map<String, String> = emptyMap(),
 )
+
+private const val MAX_MINIFLUX_SHARE_CODE_LENGTH = 512
+
+internal fun sanitizeMinifluxShareCode(raw: String?): String? {
+    val clean = raw?.trim() ?: return null
+    if (clean.isEmpty() || clean.length > MAX_MINIFLUX_SHARE_CODE_LENGTH) return null
+    if (clean == "." || clean == "..") return null
+    for (ch in clean) {
+        if (ch.isWhitespace() || ch.isISOControl() || ch == '/' || ch == '\\' || ch == '?' || ch == '#') {
+            return null
+        }
+    }
+    return clean
+}
