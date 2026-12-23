@@ -1,5 +1,14 @@
 package com.epod.reader.ui.screens
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.unit.dp
 import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageWordHit
@@ -305,4 +314,101 @@ internal fun resolveActiveReaderCharOffset(
     )
     val pageObj = pages.getOrNull(effectiveIdx) ?: return 0
     return (pageObj.endCharOffset - 1).coerceAtLeast(pageObj.startCharOffset)
+}
+
+internal fun shouldPaginatedTapAwaitDoubleTapFetch(
+    decision: ReaderTapDecision,
+    canFetchFullArticle: Boolean,
+    hasBlockingOverlay: Boolean,
+): Boolean = canFetchFullArticle &&
+    !hasBlockingOverlay &&
+    decision.action == ReaderTapAction.TOGGLE_OVERLAY
+
+internal suspend fun PointerInputScope.detectReaderTapGestures(
+    onLongPress: ((Offset) -> Unit)? = null,
+    onTap: (Offset) -> Unit,
+    onDoubleTap: ((Offset) -> Unit)? = null,
+    shouldAwaitDoubleTap: (Offset) -> Boolean = { true },
+) {
+    val doubleTapSlopPx = 100.dp.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = true)
+        var longPressFired = false
+        val firstUp = try {
+            withTimeout(viewConfiguration.longPressTimeoutMillis) {
+                waitForUpOrCancellation()
+            }
+        } catch (_: PointerEventTimeoutCancellationException) {
+            longPressFired = true
+            null
+        }
+        if (longPressFired) {
+            if (onLongPress != null) {
+                onLongPress(down.position)
+            }
+            consumeUntilUp()
+            return@awaitEachGesture
+        }
+        if (firstUp == null) {
+            return@awaitEachGesture
+        }
+        firstUp.consume()
+        if (onDoubleTap == null || !shouldAwaitDoubleTap(firstUp.position)) {
+            onTap(firstUp.position)
+            return@awaitEachGesture
+        }
+        val secondDown = awaitSecondDown(firstUp)
+        if (secondDown == null) {
+            onTap(firstUp.position)
+            return@awaitEachGesture
+        }
+        var secondLongPressFired = false
+        val secondUp = try {
+            withTimeout(viewConfiguration.longPressTimeoutMillis) {
+                waitForUpOrCancellation()
+            }
+        } catch (_: PointerEventTimeoutCancellationException) {
+            secondLongPressFired = true
+            null
+        }
+        if (secondLongPressFired) {
+            if (onLongPress != null) {
+                onLongPress(secondDown.position)
+            }
+            consumeUntilUp()
+            return@awaitEachGesture
+        }
+        if (secondUp == null) {
+            return@awaitEachGesture
+        }
+        secondUp.consume()
+        val dx = secondUp.position.x - firstUp.position.x
+        val dy = secondUp.position.y - firstUp.position.y
+        val withinDoubleTapSlop = (dx * dx + dy * dy) <= (doubleTapSlopPx * doubleTapSlopPx)
+        if (withinDoubleTapSlop && shouldAwaitDoubleTap(secondUp.position)) {
+            onDoubleTap(secondUp.position)
+        } else if (!shouldAwaitDoubleTap(secondUp.position)) {
+            onTap(secondUp.position)
+        } else {
+            onTap(firstUp.position)
+        }
+    }
+}
+
+private suspend fun AwaitPointerEventScope.awaitSecondDown(
+    firstUp: PointerInputChange,
+): PointerInputChange? = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
+    val minUptime = firstUp.uptimeMillis + viewConfiguration.doubleTapMinTimeMillis
+    var change: PointerInputChange
+    do {
+        change = awaitFirstDown(requireUnconsumed = true)
+    } while (change.uptimeMillis < minUptime)
+    change
+}
+
+private suspend fun AwaitPointerEventScope.consumeUntilUp() {
+    do {
+        val event = awaitPointerEvent()
+        event.changes.forEach { it.consume() }
+    } while (event.changes.any { it.pressed })
 }

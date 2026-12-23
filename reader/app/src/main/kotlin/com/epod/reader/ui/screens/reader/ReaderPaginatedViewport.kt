@@ -2,7 +2,6 @@ package com.epod.reader.ui.screens
 
 import android.content.Context
 import android.graphics.Bitmap
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -231,11 +230,13 @@ internal fun ReaderPaginatedViewport(
         footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
         footnoteVerticalSlopPx = footnoteVerticalSlopPx,
         enableDiscreteHorizontalSwipe = enableDiscreteHorizontalSwipe,
+        canDoubleTapFetchFullArticle = showFinalFetchFullArticle && !isFetchingFullArticle,
         onPrevPage = onPrevPage,
         onNextPage = onNextPage,
         onTapPrevPage = onTapPrevPage,
         onTapNextPage = onTapNextPage,
         onToggleOverlay = onToggleOverlay,
+        onFetchFullArticle = onFetchFullArticle,
         onOpenLinkActionSheet = onOpenLinkActionSheet,
         onDismissLinkActionSheet = onDismissLinkActionSheet,
         onOpenFootnote = onOpenFootnote,
@@ -581,11 +582,13 @@ private fun paginatedReaderInputModifier(
     footnoteHorizontalSlopPx: Float,
     footnoteVerticalSlopPx: Float,
     enableDiscreteHorizontalSwipe: Boolean,
+    canDoubleTapFetchFullArticle: Boolean,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
     onTapPrevPage: () -> Unit,
     onTapNextPage: () -> Unit,
     onToggleOverlay: () -> Unit,
+    onFetchFullArticle: () -> Unit,
     onOpenLinkActionSheet: (String) -> Unit,
     onDismissLinkActionSheet: () -> Unit,
     onOpenFootnote: (String) -> Unit,
@@ -624,6 +627,8 @@ private fun paginatedReaderInputModifier(
     val latestOnTapPrevPage by rememberUpdatedState(onTapPrevPage)
     val latestOnTapNextPage by rememberUpdatedState(onTapNextPage)
     val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
+    val latestCanDoubleTapFetchFullArticle by rememberUpdatedState(canDoubleTapFetchFullArticle)
+    val latestOnFetchFullArticle by rememberUpdatedState(onFetchFullArticle)
     val latestOnOpenLinkActionSheet by rememberUpdatedState(onOpenLinkActionSheet)
     val latestOnDismissLinkActionSheet by rememberUpdatedState(onDismissLinkActionSheet)
     val latestOnOpenFootnote by rememberUpdatedState(onOpenFootnote)
@@ -640,7 +645,7 @@ private fun paginatedReaderInputModifier(
 
     return Modifier
         .semantics {
-            customActions = listOf(
+            val actions = mutableListOf(
                 CustomAccessibilityAction("Next page") {
                     latestOnNextPage()
                     true
@@ -654,6 +659,13 @@ private fun paginatedReaderInputModifier(
                     true
                 },
             )
+            if (canDoubleTapFetchFullArticle) {
+                actions += CustomAccessibilityAction("Fetch full article") {
+                    latestOnFetchFullArticle()
+                    true
+                }
+            }
+            customActions = actions
         }
         .then(
             if (enableDiscreteHorizontalSwipe) {
@@ -714,7 +726,42 @@ private fun paginatedReaderInputModifier(
             },
         )
         .pointerInput(tapKey) {
-            detectTapGestures(
+            fun hasBlockingOverlay(): Boolean =
+                latestShowOverlay ||
+                    latestShowFormattingSheet ||
+                    latestActiveFootnote != null ||
+                    latestActiveTableBlockIndex != null ||
+                    latestActiveImageBlockIndex != null ||
+                    latestSelectedLinkUrl != null ||
+                    latestActiveImageAlt != null ||
+                    latestWordLookupSheet != null
+
+            fun resolveDecision(offset: Offset): ReaderTapDecision =
+                resolvePaginatedReaderTapDecision(
+                    tapX = offset.x,
+                    tapY = offset.y,
+                    viewportWidthPx = size.width,
+                    metrics = latestMetrics,
+                    leftPage = latestLeftPage,
+                    rightPage = latestRightPage,
+                    showOverlay = latestShowOverlay,
+                    canOpenExternalUrls = latestCanOpenExternalUrls,
+                    showFormattingSheet = latestShowFormattingSheet,
+                    showLinkActionSheet = latestSelectedLinkUrl != null,
+                    showFootnoteBox = latestActiveFootnote != null,
+                    showTableViewer = latestActiveTableBlockIndex != null,
+                    showImageViewer = latestActiveImageBlockIndex != null,
+                    showImageAltBox = latestActiveImageAlt != null,
+                    showWordLookupSheet = latestWordLookupSheet != null,
+                    allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
+                    horizontalSlopPx = latestLinkHorizontalSlopPx,
+                    verticalSlopPx = latestLinkVerticalSlopPx,
+                    footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
+                    footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
+                    density = density.density,
+                )
+
+            detectReaderTapGestures(
                 onLongPress = { offset ->
                     when (
                         val hit = resolvePaginatedReaderLongPressHit(
@@ -740,71 +787,60 @@ private fun paginatedReaderInputModifier(
                         null -> Unit
                     }
                 },
-                onTap = { offset ->
-                    val decision = resolvePaginatedReaderTapDecision(
-                        tapX = offset.x,
-                        tapY = offset.y,
-                        viewportWidthPx = size.width,
-                        metrics = latestMetrics,
-                        leftPage = latestLeftPage,
-                        rightPage = latestRightPage,
-                        showOverlay = latestShowOverlay,
-                        canOpenExternalUrls = latestCanOpenExternalUrls,
-                        showFormattingSheet = latestShowFormattingSheet,
-                        showLinkActionSheet = latestSelectedLinkUrl != null,
-                        showFootnoteBox = latestActiveFootnote != null,
-                        showTableViewer = latestActiveTableBlockIndex != null,
-                        showImageViewer = latestActiveImageBlockIndex != null,
-                        showImageAltBox = latestActiveImageAlt != null,
-                        showWordLookupSheet = latestWordLookupSheet != null,
-                        allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
-                        horizontalSlopPx = latestLinkHorizontalSlopPx,
-                        verticalSlopPx = latestLinkVerticalSlopPx,
-                        footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
-                        footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
-                        density = density.density,
+                shouldAwaitDoubleTap = { offset ->
+                    val decision = resolveDecision(offset)
+                    shouldPaginatedTapAwaitDoubleTapFetch(
+                        decision = decision,
+                        canFetchFullArticle = latestCanDoubleTapFetchFullArticle,
+                        hasBlockingOverlay = hasBlockingOverlay(),
                     )
+                },
+                onDoubleTap = {
+                    latestOnFetchFullArticle()
+                },
+                onTap = { offset ->
+                    val decision = resolveDecision(offset)
                     if (latestActiveImageAlt != null) {
                         latestOnDismissImageAlt()
-                        return@detectTapGestures
+                        return@detectReaderTapGestures
                     }
                     if (latestActiveTableBlockIndex != null) {
                         latestOnDismissTableViewer()
-                        return@detectTapGestures
+                        return@detectReaderTapGestures
                     }
                     if (latestActiveImageBlockIndex != null) {
                         latestOnDismissImageViewer()
-                        return@detectTapGestures
+                        return@detectReaderTapGestures
                     }
                     if (latestActiveFootnote != null) {
                         latestOnDismissFootnote()
-                        return@detectTapGestures
+                        return@detectReaderTapGestures
                     }
                     if (latestSelectedLinkUrl != null) {
                         latestOnDismissLinkActionSheet()
-                        return@detectTapGestures
+                        return@detectReaderTapGestures
                     }
                     if (latestWordLookupSheet != null) {
                         latestOnDismissWordLookup()
-                        return@detectTapGestures
+                        return@detectReaderTapGestures
                     }
                     if (decision.action == ReaderTapAction.OPEN_TABLE_VIEWER &&
                         decision.tableBlockIndex != null
                     ) {
                         latestOnOpenTableViewer(decision.tableBlockIndex)
-                        return@detectTapGestures
+                        return@detectReaderTapGestures
                     }
                     if (decision.action == ReaderTapAction.OPEN_IMAGE_VIEWER &&
                         decision.imageBlockIndex != null
                     ) {
                         latestOnOpenImageViewer(decision.imageBlockIndex)
-                        return@detectTapGestures
+                        return@detectReaderTapGestures
                     }
                     if (decision.action == ReaderTapAction.OPEN_FOOTNOTE &&
                         decision.hitFootnoteId != null
                     ) {
                         latestOnOpenFootnote(decision.hitFootnoteId)
-                        return@detectTapGestures
+                        return@detectReaderTapGestures
                     }
                     if (decision.action == ReaderTapAction.JUMP_BACKLINK &&
                         decision.backlinkBlockIndex != null
@@ -813,17 +849,17 @@ private fun paginatedReaderInputModifier(
                             decision.backlinkBlockIndex,
                             decision.backlinkCharOffset,
                         )
-                        return@detectTapGestures
+                        return@detectReaderTapGestures
                     }
                     if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
                         decision.hitUrl != null
                     ) {
                         if (!latestNonEInkMode && !decision.isArticleTitleLink) {
                             latestOnOpenLinkActionSheet(decision.hitUrl)
-                            return@detectTapGestures
+                            return@detectReaderTapGestures
                         }
                         if (tryOpenExternalUrl(context, decision.hitUrl)) {
-                            return@detectTapGestures
+                            return@detectReaderTapGestures
                         }
                     }
                     val action = if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED) {

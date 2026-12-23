@@ -2,7 +2,6 @@ package com.epod.reader.ui.screens
 
 import android.content.Context
 import android.graphics.Bitmap
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,6 +31,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -186,6 +188,18 @@ internal fun ReaderContinuousViewport(
     val latestWordLookupSheet by rememberUpdatedState(wordLookupSheet)
     val latestOnBookWordLongPressed by rememberUpdatedState(onBookWordLongPressed)
     val latestOnDismissWordLookup by rememberUpdatedState(onDismissWordLookup)
+    val canDoubleTapFetchFullArticle = showFinalFetchFullArticle && !isFetchingFullArticle
+    val latestCanDoubleTapFetchFullArticle by rememberUpdatedState(canDoubleTapFetchFullArticle)
+    val latestOnFetchFullArticle by rememberUpdatedState(onFetchFullArticle)
+    fun hasBlockingOverlay(): Boolean =
+        latestShowOverlay ||
+            latestShowFormattingSheet ||
+            latestSelectedLinkUrl != null ||
+            latestActiveFootnote != null ||
+            latestActiveTableBlockIndex != null ||
+            latestActiveImageBlockIndex != null ||
+            latestActiveImageAlt != null ||
+            latestWordLookupSheet != null
     val wideTableScrollOffsets = remember(
         activePaginated.docId,
         activePaginated.contentStamp,
@@ -330,16 +344,36 @@ internal fun ReaderContinuousViewport(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
-                detectTapGestures {
-                    if (latestActiveImageAlt != null) {
-                        latestOnDismissImageAlt()
-                    } else if (latestWordLookupSheet != null) {
-                        latestOnDismissWordLookup()
-                    } else {
-                        toggleOverlayUnlessDockedCollapsed()
+            .then(
+                if (canDoubleTapFetchFullArticle) {
+                    Modifier.semantics {
+                        customActions = listOf(
+                            CustomAccessibilityAction("Fetch full article") {
+                                latestOnFetchFullArticle()
+                                true
+                            },
+                        )
                     }
-                }
+                } else {
+                    Modifier
+                },
+            )
+            .pointerInput(Unit) {
+                detectReaderTapGestures(
+                    onTap = {
+                        if (latestActiveImageAlt != null) {
+                            latestOnDismissImageAlt()
+                        } else if (latestWordLookupSheet != null) {
+                            latestOnDismissWordLookup()
+                        } else {
+                            toggleOverlayUnlessDockedCollapsed()
+                        }
+                    },
+                    onDoubleTap = { latestOnFetchFullArticle() },
+                    shouldAwaitDoubleTap = {
+                        latestCanDoubleTapFetchFullArticle && !hasBlockingOverlay()
+                    },
+                )
             },
     ) {
         LazyColumn(
@@ -407,17 +441,9 @@ internal fun ReaderContinuousViewport(
                                     footnoteHorizontalSlopPx,
                                     footnoteVerticalSlopPx,
                                 ) {
-                                    detectTapGestures(
+                                    detectReaderTapGestures(
                                         onLongPress = { offset ->
-                                            if (!latestShowOverlay &&
-                                                !latestShowFormattingSheet &&
-                                                latestSelectedLinkUrl == null &&
-                                                latestActiveFootnote == null &&
-                                                latestActiveTableBlockIndex == null &&
-                                                latestActiveImageBlockIndex == null &&
-                                                latestActiveImageAlt == null &&
-                                                latestWordLookupSheet == null
-                                            ) {
+                                            if (!hasBlockingOverlay()) {
                                                 val pageTapY = offset.y + trimTopPx
                                                 val imageAlt = findPageImageAltAt(
                                                     page = page,
@@ -438,14 +464,31 @@ internal fun ReaderContinuousViewport(
                                                 }
                                             }
                                         },
+                                        shouldAwaitDoubleTap = { offset ->
+                                            latestCanDoubleTapFetchFullArticle &&
+                                                !hasBlockingOverlay() &&
+                                                findPageTapHit(
+                                                    page = page,
+                                                    tapX = offset.x,
+                                                    tapY = offset.y + trimTopPx,
+                                                    horizontalSlopPx = linkHorizontalSlopPx,
+                                                    verticalSlopPx = linkVerticalSlopPx,
+                                                    footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
+                                                    footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+                                                    includeExternalLinks = latestCanOpenExternalUrls || !latestNonEInkMode,
+                                                    includeImageViewer = true,
+                                                    density = density.density,
+                                                ) == null
+                                        },
+                                        onDoubleTap = { latestOnFetchFullArticle() },
                                         onTap = { offset ->
                                             if (latestActiveImageAlt != null) {
                                                 latestOnDismissImageAlt()
-                                                return@detectTapGestures
+                                                return@detectReaderTapGestures
                                             }
                                             if (latestWordLookupSheet != null) {
                                                 latestOnDismissWordLookup()
-                                                return@detectTapGestures
+                                                return@detectReaderTapGestures
                                             }
                                             if (!latestShowOverlay) {
                                                 val hit = findPageTapHit(
@@ -463,30 +506,30 @@ internal fun ReaderContinuousViewport(
                                                 when (hit) {
                                                     is PageTapHit.TableViewer -> {
                                                         latestOnOpenTableViewer(hit.blockIndex)
-                                                        return@detectTapGestures
+                                                        return@detectReaderTapGestures
                                                     }
                                                     is PageTapHit.ImageViewer -> {
                                                         latestOnOpenImageViewer(hit.blockIndex)
-                                                        return@detectTapGestures
+                                                        return@detectReaderTapGestures
                                                     }
                                                     is PageTapHit.Footnote -> {
                                                         latestOnOpenFootnote(hit.footnoteId)
-                                                        return@detectTapGestures
+                                                        return@detectReaderTapGestures
                                                     }
                                                     is PageTapHit.Backlink -> {
                                                         latestOnJumpToBacklink(
                                                             hit.targetBlockIndex,
                                                             hit.targetCharOffset,
                                                         )
-                                                        return@detectTapGestures
+                                                        return@detectReaderTapGestures
                                                     }
                                                     is PageTapHit.ExternalLink -> {
                                                         if (!latestNonEInkMode && !hit.isArticleTitleLink) {
                                                             latestOnOpenLinkActionSheet(hit.url)
-                                                            return@detectTapGestures
+                                                            return@detectReaderTapGestures
                                                         }
                                                         if (tryOpenExternalUrl(context, hit.url)) {
-                                                            return@detectTapGestures
+                                                            return@detectReaderTapGestures
                                                         }
                                                     }
                                                     null -> Unit

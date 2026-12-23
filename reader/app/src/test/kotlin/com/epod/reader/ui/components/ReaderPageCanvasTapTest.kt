@@ -25,8 +25,10 @@ import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TextSliceRole
 import com.epod.reader.ui.screens.PaginatedLongPressHit
 import com.epod.reader.ui.screens.ReaderTapAction
+import com.epod.reader.ui.screens.ReaderTapDecision
 import com.epod.reader.ui.screens.resolvePaginatedReaderLongPressHit
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
+import com.epod.reader.ui.screens.shouldPaginatedTapAwaitDoubleTapFetch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -1554,5 +1556,168 @@ class ReaderPageCanvasTapTest {
             canOpenExternalUrls = true,
         )
         assertEquals(ReaderTapAction.NEXT_PAGE, rightEdge.action)
+    }
+
+    @Test
+    fun shouldPaginatedTapAwaitDoubleTapFetch_requiresEligibleCenterNonInteractiveTapWithoutBlockingOverlay() {
+        val centerToggleDecision = ReaderTapDecision(action = ReaderTapAction.TOGGLE_OVERLAY)
+        assertTrue(
+            shouldPaginatedTapAwaitDoubleTapFetch(
+                decision = centerToggleDecision,
+                canFetchFullArticle = true,
+                hasBlockingOverlay = false,
+            ),
+        )
+        assertFalse(
+            shouldPaginatedTapAwaitDoubleTapFetch(
+                decision = centerToggleDecision,
+                canFetchFullArticle = false,
+                hasBlockingOverlay = false,
+            ),
+        )
+        assertFalse(
+            shouldPaginatedTapAwaitDoubleTapFetch(
+                decision = centerToggleDecision,
+                canFetchFullArticle = true,
+                hasBlockingOverlay = true,
+            ),
+        )
+
+        listOf(
+            ReaderTapAction.PREV_PAGE,
+            ReaderTapAction.NEXT_PAGE,
+            ReaderTapAction.OPEN_LINK_OR_EMBED,
+            ReaderTapAction.OPEN_FOOTNOTE,
+            ReaderTapAction.JUMP_BACKLINK,
+            ReaderTapAction.OPEN_TABLE_VIEWER,
+            ReaderTapAction.OPEN_IMAGE_VIEWER,
+        ).forEach { action ->
+            assertFalse(
+                "Action $action must not await double-tap",
+                shouldPaginatedTapAwaitDoubleTapFetch(
+                    decision = ReaderTapDecision(action = action),
+                    canFetchFullArticle = true,
+                    hasBlockingOverlay = false,
+                ),
+            )
+        }
+
+        // End-to-end check against resolvePaginatedReaderTapDecision with interactive slices + blocking overlay
+        val linkSlice = PageSlice.TextSlice(
+            blockIndex = 0,
+            xPx = 20,
+            yPx = 20,
+            widthPx = 440,
+            heightPx = 40,
+            measuredParagraph = NoOpMeasuredParagraph(totalHeightPx = 40),
+            firstLine = 0,
+            lastLine = 0,
+            plainTextSlice = "Link",
+            isHeading = true,
+            blockLinkUrl = "https://example.com/post",
+        )
+        val imageSlice = PageSlice.ImageSlice(
+            blockIndex = 1,
+            xPx = 20,
+            yPx = 100,
+            widthPx = 440,
+            heightPx = 120,
+            src = "https://img.example.com/pic.png",
+            localPath = "/tmp/pic.png",
+            alt = "Pic",
+            intrinsicWidthPx = 440,
+            intrinsicHeightPx = 120,
+        )
+        val page = RenderedPage(
+            pageIndex = 0,
+            items = listOf(linkSlice, imageSlice),
+            startCharOffset = 0,
+            endCharOffset = 10,
+            contentBottomPx = 240,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+        val metrics = PageLayoutMetrics(
+            dualPane = false,
+            outerHorizontalMarginPx = 20,
+            outerVerticalMarginPx = 20,
+            centerGutterPx = 0,
+            paneWidthPx = 440,
+        )
+
+        val centerBlankDecision = resolvePaginatedReaderTapDecision(
+            tapX = 240f,
+            tapY = 300f,
+            viewportWidthPx = 480,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+        )
+        assertTrue(
+            shouldPaginatedTapAwaitDoubleTapFetch(
+                decision = centerBlankDecision,
+                canFetchFullArticle = true,
+                hasBlockingOverlay = false,
+            ),
+        )
+
+        val centerLinkDecision = resolvePaginatedReaderTapDecision(
+            tapX = 240f,
+            tapY = 40f,
+            viewportWidthPx = 480,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+        )
+        assertEquals(ReaderTapAction.OPEN_LINK_OR_EMBED, centerLinkDecision.action)
+        assertFalse(
+            shouldPaginatedTapAwaitDoubleTapFetch(
+                decision = centerLinkDecision,
+                canFetchFullArticle = true,
+                hasBlockingOverlay = false,
+            ),
+        )
+
+        val centerImageDecision = resolvePaginatedReaderTapDecision(
+            tapX = 240f,
+            tapY = 150f,
+            viewportWidthPx = 480,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+        )
+        assertEquals(ReaderTapAction.OPEN_IMAGE_VIEWER, centerImageDecision.action)
+        assertFalse(
+            shouldPaginatedTapAwaitDoubleTapFetch(
+                decision = centerImageDecision,
+                canFetchFullArticle = true,
+                hasBlockingOverlay = false,
+            ),
+        )
+
+        val overlayOpenDecision = resolvePaginatedReaderTapDecision(
+            tapX = 240f,
+            tapY = 300f,
+            viewportWidthPx = 480,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = true,
+            canOpenExternalUrls = true,
+        )
+        assertEquals(ReaderTapAction.TOGGLE_OVERLAY, overlayOpenDecision.action)
+        assertFalse(
+            shouldPaginatedTapAwaitDoubleTapFetch(
+                decision = overlayOpenDecision,
+                canFetchFullArticle = true,
+                hasBlockingOverlay = true,
+            ),
+        )
     }
 }
