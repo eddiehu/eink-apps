@@ -504,6 +504,7 @@ internal fun tryShareArticleUrl(
             putExtra(Intent.EXTRA_SUBJECT, trimmedTitle)
         }
     }
+    if (queryViewActivities(context, shareIntent).isEmpty()) return false
     val chooserIntent = Intent.createChooser(shareIntent, "Share article").apply {
         if (!hasActivityContext(context)) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

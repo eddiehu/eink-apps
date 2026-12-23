@@ -1669,6 +1669,14 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
             baseReaderState.copy(showFormattingSheet = true),
             baseReaderState.copy(confirmAction = ConfirmAction.ARCHIVE_ARTICLE),
             baseReaderState.copy(selectedLinkUrl = "https://example.com"),
+            baseReaderState.copy(
+                shareSheetState = ReaderShareSheetState(
+                    docId = "doc-1",
+                    title = "Article",
+                    originalUrl = "https://example.com",
+                    publicShareUrl = null,
+                ),
+            ),
             baseReaderState.copy(activeFootnoteId = "fn-1"),
             baseReaderState.copy(activeTableBlockIndex = 0),
             baseReaderState.copy(activeImageAlt = ImageAltText(primary = "Alt description")),

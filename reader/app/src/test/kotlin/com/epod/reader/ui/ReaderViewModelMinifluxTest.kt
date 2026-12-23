@@ -5,6 +5,9 @@ import com.epod.reader.backends.api.AuthVerificationResult
 import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.AuthSpec
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.ProviderType
@@ -19,6 +22,7 @@ import com.epod.reader.testutil.FakeBackendProvider
 import com.epod.reader.testutil.FakeBackendRegistry
 import com.epod.reader.testutil.FakeFeedBackend
 import com.epod.reader.testutil.InMemoryAccountStore
+import com.epod.reader.testutil.testGReaderAccount
 import com.epod.reader.testutil.testMinifluxAccount
 import com.epod.reader.testutil.testMinifluxDescriptor
 import com.epod.reader.testutil.testMinifluxFeedCapabilities
@@ -1012,5 +1016,95 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         assertTrue(harness.viewModel.onVolumeUpPressed())
         assertNull(harness.viewModel.uiState.value.shareSheetState)
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+    }
+
+    @Test
+    fun pendingExternalShare_isClearedByDismissCopyOpenDocumentCapabilityDropAndDisconnect() = runTest(testDispatcher) {
+        val account = testMinifluxAccount()
+        val greaderAccount = testGReaderAccount()
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
+            publicShareLinkByRemoteId["701"] = "https://reader.miniflux.app/share/code_701"
+        }
+        val greaderBackend = FakeFeedBackend(
+            capabilities = BackendCapabilities(supportsPublicShareLink = false),
+        )
+        val doc1 = createMinifluxFeedDoc(account, remoteId = "701")
+        val doc2 = createMinifluxFeedDoc(account, remoteId = "702")
+        val registry = FakeBackendRegistry(
+            listOf(
+                FakeBackendProvider(descriptor = testMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend),
+                FakeBackendProvider(
+                    descriptor = BackendDescriptor(
+                        provider = ProviderType.GREADER,
+                        displayName = ProviderType.GREADER.displayName,
+                        supportedTabs = ProviderType.GREADER.supportedTabs,
+                        authSpec = AuthSpec.TokenAuth(tokenLabel = "TOKEN", helperText = "token"),
+                        capabilitiesByTab = mapOf(TabSlot.FEED to greaderBackend.capabilities),
+                    ),
+                    feed = greaderBackend,
+                ),
+            ),
+        )
+        val harness = createHarness(
+            accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            initialDocs = listOf(doc1, doc2),
+        )
+        advanceUntilIdle()
+
+        // 1. dismissShareSheet() clears pendingExternalShare
+        harness.viewModel.openDocument(doc1)
+        advanceUntilIdle()
+        harness.viewModel.openShareSheet()
+        harness.viewModel.shareActiveOriginalLink()
+        assertNotNull(harness.viewModel.uiState.value.pendingExternalShare)
+        harness.viewModel.dismissShareSheet()
+        assertNull(harness.viewModel.uiState.value.shareSheetState)
+        assertNull(harness.viewModel.uiState.value.pendingExternalShare)
+
+        // 2. onPublicShareLinkCopied() clears pendingExternalShare
+        harness.viewModel.openShareSheet()
+        harness.viewModel.shareActiveOriginalLink()
+        assertNotNull(harness.viewModel.uiState.value.pendingExternalShare)
+        harness.viewModel.onPublicShareLinkCopied()
+        assertNull(harness.viewModel.uiState.value.shareSheetState)
+        assertNull(harness.viewModel.uiState.value.pendingExternalShare)
+
+        // 3. openDocument(...) clears pendingExternalShare
+        harness.viewModel.openShareSheet()
+        harness.viewModel.shareActiveOriginalLink()
+        assertNotNull(harness.viewModel.uiState.value.pendingExternalShare)
+        harness.viewModel.openDocument(doc2)
+        advanceUntilIdle()
+        assertNull(harness.viewModel.uiState.value.shareSheetState)
+        assertNull(harness.viewModel.uiState.value.pendingExternalShare)
+        assertEquals(doc2.id, harness.viewModel.uiState.value.activeDoc?.id)
+
+        // 4. Capability drop via account snapshot clears shareSheetState and pendingExternalShare
+        harness.viewModel.openDocument(doc1)
+        advanceUntilIdle()
+        harness.viewModel.openShareSheet()
+        harness.viewModel.shareActiveOriginalLink()
+        assertNotNull(harness.viewModel.uiState.value.shareSheetState)
+        assertNotNull(harness.viewModel.uiState.value.pendingExternalShare)
+        harness.accountStore.upsertAndBindAccount(greaderAccount, TabSlot.FEED)
+        advanceUntilIdle()
+        assertNull(harness.viewModel.uiState.value.shareSheetState)
+        assertNull(harness.viewModel.uiState.value.pendingExternalShare)
+
+        // 5. Disconnect (resetTabUiStateAfterDisconnect) clears shareSheetState and pendingExternalShare
+        harness.accountStore.upsertAndBindAccount(account, TabSlot.FEED)
+        advanceUntilIdle()
+        harness.viewModel.openDocument(doc1)
+        advanceUntilIdle()
+        harness.viewModel.openShareSheet()
+        harness.viewModel.shareActiveOriginalLink()
+        assertNotNull(harness.viewModel.uiState.value.shareSheetState)
+        assertNotNull(harness.viewModel.uiState.value.pendingExternalShare)
+        harness.viewModel.disconnectTab(TabSlot.FEED)
+        advanceUntilIdle()
+        assertNull(harness.viewModel.uiState.value.shareSheetState)
+        assertNull(harness.viewModel.uiState.value.pendingExternalShare)
     }
 }

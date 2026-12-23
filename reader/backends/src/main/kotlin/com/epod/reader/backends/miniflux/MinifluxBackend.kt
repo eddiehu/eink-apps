@@ -72,7 +72,7 @@ internal class MinifluxBackend(
     private class AccountShareMutationTracker {
         var version: Long = 0L
         var activeFetches: Int = 0
-        val overrides: HashMap<String, Pair<Long, String?>> = HashMap()
+        val overrides: MutableMap<String, Long> = HashMap()
     }
 
     private val accountExtrasMutex = Mutex()
@@ -1284,7 +1284,7 @@ internal class MinifluxBackend(
             val tracker = accountShareMutations[account.id]
             if (tracker != null && tracker.activeFetches > 0) {
                 tracker.version += 1L
-                tracker.overrides[canonicalId] = tracker.version to shareCode
+                tracker.overrides[canonicalId] = tracker.version
             }
             persistAccountExtrasLocked(
                 accountId = account.id,
@@ -1314,7 +1314,7 @@ internal class MinifluxBackend(
             val tracker = accountShareMutations[account.id]
             if (tracker != null && tracker.activeFetches > 0) {
                 tracker.version += 1L
-                tracker.overrides[canonicalId] = tracker.version to null
+                tracker.overrides[canonicalId] = tracker.version
             }
             persistAccountExtrasLocked(
                 accountId = account.id,
@@ -1473,26 +1473,18 @@ internal class MinifluxBackend(
     ) {
         val current = readAccountExtrasState(accountId)
         val nextCodes = LinkedHashMap(current.sharedEntryCodes)
+        val tracker = accountShareMutations[accountId]
         for ((entryIdKey, observedCode) in observedUpdates) {
+            val overrideVersion = tracker?.overrides?.get(entryIdKey)
+            if (overrideVersion != null && overrideVersion > preFetchVersion) continue
             if (observedCode != null) {
                 nextCodes[entryIdKey] = observedCode
             } else {
                 nextCodes.remove(entryIdKey)
             }
         }
-        val tracker = accountShareMutations[accountId]
         if (tracker != null) {
             tracker.activeFetches = (tracker.activeFetches - 1).coerceAtLeast(0)
-            for ((entryIdKey, versionAndCode) in tracker.overrides) {
-                val (overrideVersion, overrideCode) = versionAndCode
-                if (overrideVersion > preFetchVersion) {
-                    if (overrideCode != null) {
-                        nextCodes[entryIdKey] = overrideCode
-                    } else {
-                        nextCodes.remove(entryIdKey)
-                    }
-                }
-            }
             if (tracker.activeFetches == 0) {
                 tracker.overrides.clear()
                 accountShareMutations.remove(accountId)

@@ -461,6 +461,7 @@ data class ReaderUiState(
         confirmAction = confirmAction,
         selectedLinkUrl = if (clearSelectedLink) null else selectedLinkUrl,
         shareSheetState = if (clearShareSheet) null else shareSheetState,
+        pendingExternalShare = if (clearShareSheet) null else pendingExternalShare,
         activeFootnoteId = null,
         activeFootnotePage = 0,
         activeFootnoteTotalPages = 1,

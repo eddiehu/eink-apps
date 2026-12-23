@@ -986,7 +986,9 @@ private fun ReaderRouteHost(
         confirmAction = effectiveOverlaySnapshot.confirmAction,
         selectedLinkUrl = effectiveOverlaySnapshot.selectedLinkUrl,
         shareSheetState = effectiveOverlaySnapshot.shareSheetState,
-        pendingExternalShare = state.pendingExternalShare,
+        pendingExternalShare = state.pendingExternalShare.takeIf {
+            state.route is AppRoute.Reader && (state.route as AppRoute.Reader).docId == route.docId
+        },
         activeFootnote = effectiveOverlaySnapshot.activeFootnote,
         activeFootnotePage = state.activeFootnotePage,
         activeTableBlockIndex = effectiveOverlaySnapshot.activeTableBlockIndex,

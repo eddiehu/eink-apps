@@ -567,13 +567,16 @@ class ReaderViewModel(
             documentOpenHelper.withFeedAutoFullTextFlags(next)
         }
         val sheetDoc = adjusted.activeDoc
-        return if (adjusted.shareSheetState != null &&
+        return if ((adjusted.shareSheetState != null || adjusted.pendingExternalShare != null) &&
             (sheetDoc == null ||
                 sheetDoc.isBook ||
                 !sheetDoc.isFeed ||
                 !adjusted.capabilitiesFor(sheetDoc.resolvedTabSlot).supportsPublicShareLink)
         ) {
-            adjusted.copy(shareSheetState = null)
+            adjusted.copy(
+                shareSheetState = null,
+                pendingExternalShare = null,
+            )
         } else {
             adjusted
         }

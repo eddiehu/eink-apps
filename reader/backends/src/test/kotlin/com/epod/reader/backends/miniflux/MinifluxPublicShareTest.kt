@@ -359,6 +359,58 @@ class MinifluxPublicShareTest {
     }
 
     @Test
+    fun `overlapping older fetch does not resurrect share_code after mutation and newer unshared fetch`() = runTest {
+        val fetchAEntered = CountDownLatch(1)
+        val releaseFetchA = CountDownLatch(1)
+        val fetchCalls = AtomicInteger(0)
+        val callFactory = InMemoryCallFactory { req ->
+            when {
+                req.url.encodedPath == "/v1/entries/10" && req.method == "GET" -> {
+                    if (fetchCalls.incrementAndGet() == 1) {
+                        fetchAEntered.countDown()
+                        assertTrue(releaseFetchA.await(5, TimeUnit.SECONDS))
+                        inMemoryJsonResponse(
+                            req,
+                            200,
+                            """{"id":10,"feed_id":10,"status":"unread","title":"A","content":"<p>A</p>","share_code":""}""",
+                        )
+                    } else {
+                        inMemoryJsonResponse(
+                            req,
+                            200,
+                            """{"id":10,"feed_id":10,"status":"unread","title":"B","content":"<p>B</p>","share_code":""}""",
+                        )
+                    }
+                }
+                req.url.encodedPath == "/v1/entries/10/share" && req.method == "POST" ->
+                    inMemoryJsonResponse(req, 200, """{"share_code":"freshCode10"}""")
+                else -> inMemoryJsonResponse(req, 404, "{}")
+            }
+        }
+        val backend = MinifluxBackend(MinifluxApiClient(callFactory), InMemoryAccountExtrasStore())
+        val account = testAccount(serverUrl = "https://reader.miniflux.app")
+
+        // Fetch A starts at v0 before mutation and finishes after Fetch B
+        val fetchADeferred = async(Dispatchers.IO) {
+            backend.fetchArticleHtml(account, "10")
+        }
+        assertTrue(fetchAEntered.await(5, TimeUnit.SECONDS))
+
+        // Mutation while Fetch A is active sets share_code and bumps tracker to v1
+        assertEquals("https://reader.miniflux.app/share/freshCode10", backend.createPublicShareLink(account, "10"))
+        assertEquals("https://reader.miniflux.app/share/freshCode10", backend.cachedPublicShareLink(account, "10"))
+
+        // Fetch B starts at v1 and finishes observing share_code="" -> removes "10"
+        assertNotNull(backend.fetchArticleHtml(account, "10"))
+        assertNull(backend.cachedPublicShareLink(account, "10"))
+
+        // Fetch A finishes at v0 -> must NOT replay override and resurrect "10"
+        releaseFetchA.countDown()
+        assertNotNull(fetchADeferred.await())
+        assertNull(backend.cachedPublicShareLink(account, "10"))
+    }
+
+    @Test
     fun `sharedEntryCodes canonicalizes ascending numeric order, caps at 200 keeping newest IDs, and preserves DefaultAccountStore no-op short-circuit`() = runTest {
         // 1. Custom cap + canonical ascending numeric sort + DefaultAccountStore short-circuit
         val kvWrites = AtomicInteger(0)

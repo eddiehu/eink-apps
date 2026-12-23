@@ -639,6 +639,19 @@ class ReaderMotionNavigationTest {
         assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(route = AppRoute.Toc("doc_1"))))
         assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(activeFootnoteId = "fn1")))
         assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(selectedLinkUrl = "https://example.com")))
+        assertFalse(
+            isReaderSwipeBackEnabled(
+                readerRoute,
+                cleanContinuous.copy(
+                    shareSheetState = ReaderShareSheetState(
+                        docId = "doc_1",
+                        title = "Article",
+                        originalUrl = "https://example.com",
+                        publicShareUrl = null,
+                    ),
+                ),
+            ),
+        )
         assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(activeTableBlockIndex = 2)))
         assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(activeImageAlt = ImageAltText(primary = "Diagram"))))
         assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(confirmAction = ConfirmAction.ARCHIVE_ARTICLE)))

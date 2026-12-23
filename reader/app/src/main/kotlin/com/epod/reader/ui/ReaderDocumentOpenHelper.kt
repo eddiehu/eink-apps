@@ -1055,9 +1055,17 @@ internal class ReaderDocumentOpenHelper(
     fun dismissShareSheet() {
         publicShareJob?.cancel()
         publicShareJob = null
-        if (uiState.value.shareSheetState == null) return
+        val curSnapshot = uiState.value
+        if (curSnapshot.shareSheetState == null && curSnapshot.pendingExternalShare == null) return
         uiState.update { cur ->
-            if (cur.shareSheetState == null) cur else cur.copy(shareSheetState = null)
+            if (cur.shareSheetState == null && cur.pendingExternalShare == null) {
+                cur
+            } else {
+                cur.copy(
+                    shareSheetState = null,
+                    pendingExternalShare = null,
+                )
+            }
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
     }
@@ -1340,7 +1348,14 @@ internal class ReaderDocumentOpenHelper(
         publicShareJob?.cancel()
         publicShareJob = null
         uiState.update { cur ->
-            if (cur.shareSheetState == null) cur else cur.copy(shareSheetState = null)
+            if (cur.shareSheetState == null && cur.pendingExternalShare == null) {
+                cur
+            } else {
+                cur.copy(
+                    shareSheetState = null,
+                    pendingExternalShare = null,
+                )
+            }
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
         showReaderToast("Miniflux link copied")
