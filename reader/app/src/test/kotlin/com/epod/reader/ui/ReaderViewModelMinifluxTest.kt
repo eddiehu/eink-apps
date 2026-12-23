@@ -13,6 +13,8 @@ import com.epod.reader.backends.model.buildLocalDocId
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ReadingPaceTracker
+import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.testutil.FakeBackendProvider
 import com.epod.reader.testutil.FakeBackendRegistry
 import com.epod.reader.testutil.FakeFeedBackend
@@ -718,5 +720,297 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         val untouchedNamed = harness.accountStore.accountFor(existingNamed.id)!!
         assertTrue(untouchedNamed.needsReauth)
         assertEquals("alice_old_key", (untouchedNamed.credentials as AuthCredentials.MinifluxAuth).apiToken)
+    }
+
+    @Test
+    fun openShareSheet_populatesCachedOrUncachedState_andEnforcesCapability() = runTest(testDispatcher) {
+        val account = testMinifluxAccount()
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
+            publicShareLinkByRemoteId["102"] = "https://reader.miniflux.app/share/cached_102"
+        }
+        val docWithOriginal = createMinifluxFeedDoc(account, remoteId = "101")
+        val docCachedNoOriginal = createMinifluxFeedDoc(account, remoteId = "102").copy(sourceUrl = "   ")
+        val registry = FakeBackendRegistry(
+            listOf(FakeBackendProvider(descriptor = testMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+        )
+        val harness = createHarness(
+            accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            initialDocs = listOf(docWithOriginal, docCachedNoOriginal),
+        )
+        advanceUntilIdle()
+
+        // Uncached doc with original URL
+        harness.viewModel.openDocument(docWithOriginal)
+        advanceUntilIdle()
+        harness.viewModel.openShareSheet()
+        val sheet1 = harness.viewModel.uiState.value.shareSheetState
+        assertNotNull(sheet1)
+        assertEquals(docWithOriginal.id, sheet1!!.docId)
+        assertEquals("https://blog.example.com/101", sheet1.originalUrl)
+        assertNull(sheet1.publicShareUrl)
+
+        // Cached doc without original URL
+        harness.viewModel.openDocument(docCachedNoOriginal)
+        advanceUntilIdle()
+        assertNull(harness.viewModel.uiState.value.shareSheetState)
+        harness.viewModel.openShareSheet()
+        val sheet2 = harness.viewModel.uiState.value.shareSheetState
+        assertNotNull(sheet2)
+        assertNull(sheet2!!.originalUrl)
+        assertEquals("https://reader.miniflux.app/share/cached_102", sheet2.publicShareUrl)
+
+        // Unsupported provider -> no-op
+        val unsupportedBackend = FakeFeedBackend(
+            capabilities = testMinifluxFeedCapabilities(supportsPublicShareLink = false),
+        )
+        val unsupportedHarness = createHarness(
+            accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+            feedBackend = unsupportedBackend,
+            backendRegistry = FakeBackendRegistry(
+                listOf(FakeBackendProvider(descriptor = testMinifluxDescriptor(unsupportedBackend.capabilities), feed = unsupportedBackend)),
+            ),
+            initialDocs = listOf(docWithOriginal),
+        )
+        advanceUntilIdle()
+        unsupportedHarness.viewModel.openDocument(docWithOriginal)
+        advanceUntilIdle()
+        unsupportedHarness.viewModel.openShareSheet()
+        assertNull(unsupportedHarness.viewModel.uiState.value.shareSheetState)
+    }
+
+    @Test
+    fun shareActiveOriginalAndPublicLink_handlesPendingShareCachedBypassAndConsumeOutcomes() = runTest(testDispatcher) {
+        val account = testMinifluxAccount()
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities())
+        val doc = createMinifluxFeedDoc(account, remoteId = "401")
+        val registry = FakeBackendRegistry(
+            listOf(FakeBackendProvider(descriptor = testMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+        )
+        val harness = createHarness(
+            accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            initialDocs = listOf(doc),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.openShareSheet()
+
+        // 1. Original link emits PendingExternalShareEvent; consume(launched=false) keeps sheet + error
+        harness.viewModel.shareActiveOriginalLink()
+        val origEvent = harness.viewModel.uiState.value.pendingExternalShare
+        assertNotNull(origEvent)
+        assertEquals("https://blog.example.com/401", origEvent!!.url)
+        harness.viewModel.consumePendingExternalShare(origEvent.seq, launched = false)
+        assertNull(harness.viewModel.uiState.value.pendingExternalShare)
+        assertEquals(
+            "No share app found on this device.",
+            harness.viewModel.uiState.value.shareSheetState?.errorMessage,
+        )
+
+        // 2. Public share link creates link, caches URL, emits event; consume(launched=false) keeps sheet + Copy hint
+        harness.viewModel.shareActivePublicLink()
+        advanceUntilIdle()
+        assertEquals(listOf("401"), feedBackend.createPublicShareCalls)
+        val createdEvent = harness.viewModel.uiState.value.pendingExternalShare
+        assertNotNull(createdEvent)
+        assertEquals("https://reader.miniflux.app/share/code_401", createdEvent!!.url)
+        assertEquals(
+            "https://reader.miniflux.app/share/code_401",
+            harness.viewModel.uiState.value.shareSheetState?.publicShareUrl,
+        )
+        harness.viewModel.consumePendingExternalShare(createdEvent.seq, launched = false)
+        assertEquals(
+            "No share app found. Use Copy Miniflux Link.",
+            harness.viewModel.uiState.value.shareSheetState?.errorMessage,
+        )
+
+        // 3. Subsequent shareActivePublicLink uses cached publicShareUrl with zero network calls; consume(launched=true) dismisses
+        harness.viewModel.shareActivePublicLink()
+        runCurrent()
+        assertEquals(1, feedBackend.createPublicShareCalls.size)
+        val cachedEvent = harness.viewModel.uiState.value.pendingExternalShare
+        assertNotNull(cachedEvent)
+        harness.viewModel.consumePendingExternalShare(cachedEvent!!.seq, launched = true)
+        assertNull(harness.viewModel.uiState.value.pendingExternalShare)
+        assertNull(harness.viewModel.uiState.value.shareSheetState)
+
+        // 4. Reopen sheet sees cached URL; onPublicShareLinkCopied dismisses sheet + shows toast
+        harness.viewModel.openShareSheet()
+        assertEquals(
+            "https://reader.miniflux.app/share/code_401",
+            harness.viewModel.uiState.value.shareSheetState?.publicShareUrl,
+        )
+        harness.viewModel.onPublicShareLinkCopied()
+        assertNull(harness.viewModel.uiState.value.shareSheetState)
+        assertEquals("Miniflux link copied", harness.viewModel.uiState.value.readerToastMessage)
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun shareActivePublicLink_mapsOfflineUnsupportedUnauthorizedFailed_andIgnoresDocSwitch() = runTest(testDispatcher) {
+        val account = testMinifluxAccount()
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities())
+        val doc1 = createMinifluxFeedDoc(account, remoteId = "501")
+        val doc2 = createMinifluxFeedDoc(account, remoteId = "502")
+        val registry = FakeBackendRegistry(
+            listOf(FakeBackendProvider(descriptor = testMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+        )
+        val harness = createHarness(
+            accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            initialDocs = listOf(doc1, doc2),
+            networkOnline = false,
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc1)
+        advanceUntilIdle()
+        harness.viewModel.openShareSheet()
+
+        // Offline
+        harness.viewModel.shareActivePublicLink()
+        advanceUntilIdle()
+        assertEquals(
+            "Connect to the internet to create a Miniflux link.",
+            harness.viewModel.uiState.value.shareSheetState?.errorMessage,
+        )
+        assertFalse(harness.viewModel.uiState.value.shareSheetState!!.isCreatingLink)
+
+        // Online + 404 Unsupported
+        harness.networkMonitor.setState(isConnected = true, isUnmeteredWifi = true)
+        feedBackend.createPublicShareHandler = { _, _ -> throw BackendException.PermanentProtocol(404, "Not Found") }
+        harness.viewModel.shareActivePublicLink()
+        advanceUntilIdle()
+        assertEquals(
+            "Miniflux server requires v2.3.6+ for public share links.",
+            harness.viewModel.uiState.value.shareSheetState?.errorMessage,
+        )
+
+        // Generic Failed (before 401 marks needsReauth on the account)
+        feedBackend.createPublicShareHandler = { _, _ -> throw BackendException.TransientServer(500, "Server exploded") }
+        harness.viewModel.shareActivePublicLink()
+        advanceUntilIdle()
+        assertEquals("Server exploded", harness.viewModel.uiState.value.shareSheetState?.errorMessage)
+
+        // 401 Unauthorized
+        feedBackend.createPublicShareHandler = { _, _ -> throw BackendException.Unauthorized(401, "Expired") }
+        harness.viewModel.shareActivePublicLink()
+        advanceUntilIdle()
+        assertEquals(
+            "Miniflux sign-in expired. Re-authenticate in Accounts.",
+            harness.viewModel.uiState.value.shareSheetState?.errorMessage,
+        )
+
+        // Clear needsReauth before testing mid-flight doc switch
+        harness.accountStore.markNeedsReauth(account.id, false)
+        advanceUntilIdle()
+
+        // Mid-flight doc switch ignores stale result
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        feedBackend.createPublicShareHandler = { _, remoteId ->
+            started.complete(Unit)
+            gate.await()
+            "https://reader.miniflux.app/share/late_$remoteId"
+        }
+        harness.viewModel.shareActivePublicLink()
+        runCurrent()
+        started.await()
+        assertTrue(harness.viewModel.uiState.value.shareSheetState!!.isCreatingLink)
+
+        harness.viewModel.openDocument(doc2)
+        runCurrent()
+        assertNull(harness.viewModel.uiState.value.shareSheetState)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertNull(harness.viewModel.uiState.value.shareSheetState)
+        assertNull(harness.viewModel.uiState.value.pendingExternalShare)
+        assertEquals(doc2.id, harness.viewModel.uiState.value.activeDoc?.id)
+    }
+
+    @Test
+    fun revokeActivePublicLink_clearsUrlOrShowsError_andBackVolumeSessionPauseWork() = runTest(testDispatcher) {
+        val account = testMinifluxAccount()
+        val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities()).apply {
+            publicShareLinkByRemoteId["601"] = "https://reader.miniflux.app/share/code_601"
+        }
+        val doc = createMinifluxFeedDoc(
+            account = account,
+            remoteId = "601",
+            htmlBody = "<p>${List(40) { "Paragraph sentence $it to ensure multiple reader pages." }.joinToString(" ")}</p>",
+        )
+        val registry = FakeBackendRegistry(
+            listOf(FakeBackendProvider(descriptor = testMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+        )
+        val harness = createHarness(
+            accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            initialDocs = listOf(doc),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
+        advanceUntilIdle()
+
+        // ReaderSessionController pauses while shareSheetState != null
+        val sessionController = ReaderSessionController(
+            scope = this,
+            appScope = this,
+            preferences = harness.preferences,
+            syncCoordinator = harness.syncHarness!!.syncCoordinator,
+            sessionTracker = ReadingSessionTracker(),
+            readingPaceTracker = ReadingPaceTracker(),
+        )
+        val baseReaderState = harness.viewModel.uiState.value
+        assertTrue(sessionController.isReaderPageActivelyVisible(baseReaderState))
+
+        harness.viewModel.openShareSheet()
+        val sheetState = harness.viewModel.uiState.value
+        assertNotNull(sheetState.shareSheetState)
+        assertFalse(sessionController.isReaderPageActivelyVisible(sheetState))
+
+        // Revoke failure preserves publicShareUrl and sets inline errorMessage
+        feedBackend.revokePublicShareHandler = { _, _ -> throw BackendException.TransientServer(503, "Temp error") }
+        harness.viewModel.revokeActivePublicLink()
+        advanceUntilIdle()
+        assertEquals(
+            "https://reader.miniflux.app/share/code_601",
+            harness.viewModel.uiState.value.shareSheetState?.publicShareUrl,
+        )
+        assertEquals("Temp error", harness.viewModel.uiState.value.shareSheetState?.errorMessage)
+
+        // Revoke success clears publicShareUrl and shows toast
+        feedBackend.revokePublicShareHandler = null
+        harness.viewModel.revokeActivePublicLink()
+        runCurrent()
+        assertNull(harness.viewModel.uiState.value.shareSheetState?.publicShareUrl)
+        assertNull(harness.viewModel.uiState.value.shareSheetState?.errorMessage)
+        assertEquals("Miniflux link revoked", harness.viewModel.uiState.value.readerToastMessage)
+        advanceUntilIdle()
+
+        // Back dismisses share sheet without closing reader
+        harness.viewModel.navigateBack()
+        assertNull(harness.viewModel.uiState.value.shareSheetState)
+        assertEquals(AppRoute.Reader(doc.id), harness.viewModel.uiState.value.route)
+
+        // Volume Down / Up dismiss share sheet without turning page
+        harness.viewModel.openShareSheet()
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertNull(harness.viewModel.uiState.value.shareSheetState)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+
+        harness.viewModel.openShareSheet()
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        assertNull(harness.viewModel.uiState.value.shareSheetState)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
     }
 }

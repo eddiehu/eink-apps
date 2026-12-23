@@ -85,6 +85,7 @@ import com.epod.reader.ui.ArticleFilter
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.ReaderReturnAnchor
+import com.epod.reader.ui.ReaderShareSheetState
 import com.epod.reader.ui.components.HomeFaviconBadgeEInkDayPreview
 import com.epod.reader.ui.components.HomeFaviconBadgeEInkNightPreview
 import com.epod.reader.ui.components.HomeFaviconBadgeNavyDarkPreview
@@ -130,6 +131,7 @@ import com.epod.reader.ui.screens.ReaderImageAltBoxTonalSepiaKompaktPreview
 import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.ReaderFootnoteBoxNonEInkDarkKompaktPreview
 import com.epod.reader.ui.screens.ReaderLinkActionSheetKompaktPreview
+import com.epod.reader.ui.screens.ReaderShareActionSheet
 import com.epod.reader.ui.screens.ReaderTableViewerDayEInkPreview
 import com.epod.reader.ui.screens.ReaderTableViewerNonEInkDarkPreview
 import com.epod.reader.ui.screens.ReaderTableViewerSheet
@@ -494,6 +496,45 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun readerLinkActionSheetKompakt() = captureFullScreen {
         ReaderLinkActionSheetKompaktPreview()
+    }
+
+    @Test
+    fun readerShareSheetMiniflux_einkDay() = captureFullScreen {
+        RenderMinifluxShareSheetSample(uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun readerShareSheetMiniflux_140Scale_einkDay() = captureFullScreen {
+        RenderMinifluxShareSheetSample(uiFontScalePercent = 140)
+    }
+
+    @Composable
+    private fun RenderMinifluxShareSheetSample(uiFontScalePercent: Int) {
+        EInkTheme(
+            nightMode = false,
+            nonEInkMode = false,
+            uiFontScalePercent = uiFontScalePercent,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(EInkTheme.colors.background),
+            ) {
+                ReaderShareActionSheet(
+                    state = ReaderShareSheetState(
+                        docId = "mf_1:401",
+                        title = "Designing Crisp E-Ink Reading Interfaces for Handheld Devices",
+                        originalUrl = "https://blog.example.com/posts/eink-reading-interfaces",
+                        publicShareUrl = "https://reader.miniflux.app/share/code_401_abc",
+                    ),
+                    onShareOriginal = {},
+                    onSharePublicLink = {},
+                    onCopyPublicLink = {},
+                    onRevokePublicLink = {},
+                    onDismiss = {},
+                )
+            }
+        }
     }
 
     @Test

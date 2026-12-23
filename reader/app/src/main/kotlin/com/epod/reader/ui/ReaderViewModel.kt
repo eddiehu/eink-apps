@@ -561,10 +561,21 @@ class ReaderViewModel(
             booksCapabilities = booksCaps,
             accountsButtonLabel = label,
         )
-        return if (next.activeDoc == null) {
+        val adjusted = if (next.activeDoc == null) {
             next.clearFeedAutoFullTextFlags()
         } else {
             documentOpenHelper.withFeedAutoFullTextFlags(next)
+        }
+        val sheetDoc = adjusted.activeDoc
+        return if (adjusted.shareSheetState != null &&
+            (sheetDoc == null ||
+                sheetDoc.isBook ||
+                !sheetDoc.isFeed ||
+                !adjusted.capabilitiesFor(sheetDoc.resolvedTabSlot).supportsPublicShareLink)
+        ) {
+            adjusted.copy(shareSheetState = null)
+        } else {
+            adjusted
         }
     }
 
@@ -1714,6 +1725,27 @@ class ReaderViewModel(
 
     fun dismissLinkActionSheet() =
         documentOpenHelper.dismissLinkActionSheet()
+
+    fun openShareSheet() =
+        documentOpenHelper.openShareSheet()
+
+    fun dismissShareSheet() =
+        documentOpenHelper.dismissShareSheet()
+
+    fun shareActiveOriginalLink() =
+        documentOpenHelper.shareActiveOriginalLink()
+
+    fun shareActivePublicLink() =
+        documentOpenHelper.shareActivePublicLink()
+
+    fun revokeActivePublicLink() =
+        documentOpenHelper.revokeActivePublicLink()
+
+    fun consumePendingExternalShare(seq: Long, launched: Boolean) =
+        documentOpenHelper.consumePendingExternalShare(seq, launched)
+
+    fun onPublicShareLinkCopied() =
+        documentOpenHelper.onPublicShareLinkCopied()
 
     fun openFootnote(footnoteId: String) =
         documentOpenHelper.openFootnote(footnoteId)

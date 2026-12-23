@@ -73,6 +73,7 @@ internal class ReaderHardwareKeyAndBackHandler(
                     state.activeImageAlt != null -> openHelper.dismissImageAlt()
                     state.activeFootnoteId != null -> openHelper.dismissFootnote()
                     state.selectedLinkUrl != null -> openHelper.dismissLinkActionSheet()
+                    state.shareSheetState != null -> openHelper.dismissShareSheet()
                     state.activeTableBlockIndex != null -> openHelper.dismissTableViewer()
                     state.activeImageBlockIndex != null -> openHelper.dismissImageViewer()
                     state.wordLookupSheet != null -> xray.dismissWordLookupSheet()
@@ -114,6 +115,7 @@ internal class ReaderHardwareKeyAndBackHandler(
                         }
                     }
                     state.selectedLinkUrl != null -> openHelper.dismissLinkActionSheet()
+                    state.shareSheetState != null -> openHelper.dismissShareSheet()
                     state.wordLookupSheet != null -> xray.dismissWordLookupSheet()
                     state.activeTableBlockIndex != null -> {
                         if (delta < 0) {

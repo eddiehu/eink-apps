@@ -83,6 +83,7 @@ import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.ui.AppRoute
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.ConnectSourceUiState
+import com.epod.reader.ui.ReaderShareSheetState
 import com.epod.reader.ui.ReaderUiState
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.WordLookupSheetState
@@ -235,6 +236,7 @@ private fun ReaderAppShell(
         showFormattingSheet = state.showFormattingSheet,
         confirmAction = state.confirmAction,
         selectedLinkUrl = state.selectedLinkUrl,
+        shareSheetState = state.shareSheetState,
         activeFootnote = state.activeFootnote,
         activeTableBlockIndex = state.activeTableBlockIndex,
         activeImageBlockIndex = state.activeImageBlockIndex,
@@ -983,6 +985,8 @@ private fun ReaderRouteHost(
         showFormattingSheet = effectiveOverlaySnapshot.showFormattingSheet,
         confirmAction = effectiveOverlaySnapshot.confirmAction,
         selectedLinkUrl = effectiveOverlaySnapshot.selectedLinkUrl,
+        shareSheetState = effectiveOverlaySnapshot.shareSheetState,
+        pendingExternalShare = state.pendingExternalShare,
         activeFootnote = effectiveOverlaySnapshot.activeFootnote,
         activeFootnotePage = state.activeFootnotePage,
         activeTableBlockIndex = effectiveOverlaySnapshot.activeTableBlockIndex,
@@ -1001,6 +1005,11 @@ private fun ReaderRouteHost(
         cutoutInsets = rawCutoutInsets,
         supportsDualPane = state.activeConfigBucket.supportsDualPane,
         isDualPane = state.isEffectiveDualPane,
+        canSharePublicLink = effectiveDoc?.let { doc ->
+            !doc.isBook &&
+                doc.isFeed &&
+                state.capabilitiesFor(doc.resolvedTabSlot).supportsPublicShareLink
+        } == true,
         onViewportMeasured = viewModel::paginateReaderViewport,
         onPrevPage = viewModel::prevReaderPage,
         onNextPage = viewModel::nextReaderPage,
@@ -1016,6 +1025,13 @@ private fun ReaderRouteHost(
         onToggleFormattingSheet = viewModel::toggleFormattingSheet,
         onOpenLinkActionSheet = viewModel::openLinkActionSheet,
         onDismissLinkActionSheet = viewModel::dismissLinkActionSheet,
+        onOpenShareSheet = viewModel::openShareSheet,
+        onDismissShareSheet = viewModel::dismissShareSheet,
+        onShareActiveOriginalLink = viewModel::shareActiveOriginalLink,
+        onShareActivePublicLink = viewModel::shareActivePublicLink,
+        onRevokeActivePublicLink = viewModel::revokeActivePublicLink,
+        onPublicShareLinkCopied = viewModel::onPublicShareLinkCopied,
+        onConsumePendingExternalShare = viewModel::consumePendingExternalShare,
         onOpenFootnote = viewModel::openFootnote,
         onDismissFootnote = viewModel::dismissFootnote,
         onSetFootnotePage = viewModel::setActiveFootnotePage,
@@ -1108,6 +1124,7 @@ private data class ReaderOverlayRenderSnapshot(
     val showFormattingSheet: Boolean = false,
     val confirmAction: ConfirmAction = ConfirmAction.NONE,
     val selectedLinkUrl: String? = null,
+    val shareSheetState: ReaderShareSheetState? = null,
     val activeFootnote: FootnoteDefinition? = null,
     val activeTableBlockIndex: Int? = null,
     val activeImageBlockIndex: Int? = null,
@@ -1129,6 +1146,7 @@ internal fun hasActiveReaderOverlay(state: ReaderUiState): Boolean =
             state.showFormattingSheet ||
             state.confirmAction != ConfirmAction.NONE ||
             state.selectedLinkUrl != null ||
+            state.shareSheetState != null ||
             state.activeFootnoteId != null ||
             state.activeTableBlockIndex != null ||
             state.activeImageBlockIndex != null ||
@@ -1145,6 +1163,7 @@ internal fun isReaderSwipeBackEnabled(
         state.route is AppRoute.Reader &&
         state.activeFootnoteId == null &&
         state.selectedLinkUrl == null &&
+        state.shareSheetState == null &&
         state.activeTableBlockIndex == null &&
         state.activeImageBlockIndex == null &&
         state.activeImageAlt == null &&

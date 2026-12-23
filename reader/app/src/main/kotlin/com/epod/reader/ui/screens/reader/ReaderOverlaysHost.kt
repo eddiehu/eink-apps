@@ -7,12 +7,16 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -28,9 +32,12 @@ import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.ui.PendingExternalShareEvent
 import com.epod.reader.ui.ReaderReturnAnchor
+import com.epod.reader.ui.ReaderShareSheetState
 import com.epod.reader.ui.WordLookupSheetState
 import com.epod.reader.ui.components.tryOpenExternalUrl
+import com.epod.reader.ui.components.tryShareArticleUrl
 
 @Composable
 internal fun BoxScope.ReaderOverlaysHost(
@@ -59,6 +66,8 @@ internal fun BoxScope.ReaderOverlaysHost(
     activeImageRowPage: Int = 0,
     activeImageTitle: String? = null,
     selectedLinkUrl: String?,
+    shareSheetState: ReaderShareSheetState? = null,
+    pendingExternalShare: PendingExternalShareEvent? = null,
     wordLookupSheet: WordLookupSheetState? = null,
     toastMessage: String?,
     showFormattingSheet: Boolean,
@@ -67,10 +76,12 @@ internal fun BoxScope.ReaderOverlaysHost(
     isTableModalMounted: Boolean,
     isImageModalMounted: Boolean = false,
     isWordLookupSheetMounted: Boolean = false,
+    isShareSheetMounted: Boolean = false,
     onFootnoteSheetMountedChanged: (Boolean) -> Unit,
     onTableModalMountedChanged: (Boolean) -> Unit,
     onImageModalMountedChanged: (Boolean) -> Unit = {},
     onWordLookupSheetMountedChanged: (Boolean) -> Unit = {},
+    onShareSheetMountedChanged: (Boolean) -> Unit = {},
     onReturnFromFootnoteJump: () -> Unit,
     onDismissFootnoteReturnAnchor: () -> Unit,
     onSetFootnotePage: (Int) -> Unit,
@@ -79,6 +90,12 @@ internal fun BoxScope.ReaderOverlaysHost(
     onOpenLinkActionSheet: (String) -> Unit,
     onDismissLinkActionSheet: () -> Unit,
     onSaveLinkToLater: (String) -> Unit,
+    onDismissShareSheet: () -> Unit = {},
+    onShareActiveOriginalLink: () -> Unit = {},
+    onShareActivePublicLink: () -> Unit = {},
+    onRevokeActivePublicLink: () -> Unit = {},
+    onPublicShareLinkCopied: () -> Unit = {},
+    onConsumePendingExternalShare: (Long, Boolean) -> Unit = { _, _ -> },
     onOpenFootnote: (String) -> Unit,
     onDismissFootnote: () -> Unit,
     onJumpToBacklink: (Int, Int) -> Unit,
@@ -100,6 +117,17 @@ internal fun BoxScope.ReaderOverlaysHost(
     onDismissWordLookup: () -> Unit = {},
     onDismissToast: () -> Unit,
 ) {
+    val latestOnConsumePendingExternalShare by rememberUpdatedState(onConsumePendingExternalShare)
+    LaunchedEffect(pendingExternalShare?.seq) {
+        val event = pendingExternalShare ?: return@LaunchedEffect
+        val launched = tryShareArticleUrl(
+            context = context,
+            title = event.title,
+            rawUrl = event.url,
+        )
+        latestOnConsumePendingExternalShare(event.seq, launched)
+    }
+
     if (footnoteReturnAnchor != null &&
         activeFootnote == null &&
         !isFootnoteSheetMounted &&
@@ -108,6 +136,8 @@ internal fun BoxScope.ReaderOverlaysHost(
         activeImageBlockIndex == null &&
         !isImageModalMounted &&
         selectedLinkUrl == null &&
+        shareSheetState == null &&
+        !isShareSheetMounted &&
         effectiveActiveImageAlt == null &&
         wordLookupSheet == null &&
         !isWordLookupSheetMounted &&
@@ -293,6 +323,27 @@ internal fun BoxScope.ReaderOverlaysHost(
                 }
             },
             onDismiss = onDismissLinkActionSheet,
+        )
+    }
+
+    val clipboardManager = LocalClipboardManager.current
+    EInkAnimatedBottomSheet(
+        value = shareSheetState,
+        onDismiss = onDismissShareSheet,
+        onMountedChanged = onShareSheetMountedChanged,
+    ) { sheet ->
+        ReaderShareActionSheet(
+            state = sheet,
+            horizontalCutoutInset = symHorizontalCutoutDp,
+            onShareOriginal = onShareActiveOriginalLink,
+            onSharePublicLink = onShareActivePublicLink,
+            onCopyPublicLink = { url ->
+                clipboardManager.setText(AnnotatedString(url))
+                onPublicShareLinkCopied()
+            },
+            onRevokePublicLink = onRevokeActivePublicLink,
+            onDismiss = onDismissShareSheet,
+            hostedInSheet = true,
         )
     }
 

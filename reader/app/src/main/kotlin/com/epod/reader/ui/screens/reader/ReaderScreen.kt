@@ -70,7 +70,9 @@ import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.ConfirmAction
+import com.epod.reader.ui.PendingExternalShareEvent
 import com.epod.reader.ui.ReaderReturnAnchor
+import com.epod.reader.ui.ReaderShareSheetState
 import com.epod.reader.ui.WordLookupSheetState
 import com.epod.reader.ui.components.canResolveHttpViewIntent
 import com.epod.reader.ui.components.tryShareArticleUrl
@@ -92,6 +94,7 @@ private data class ReaderDocumentInputs(
     val cutoutInsets: DisplayCutoutInsets,
     val supportsDualPane: Boolean,
     val isDualPane: Boolean,
+    val canSharePublicLink: Boolean = false,
 )
 
 @Immutable
@@ -133,6 +136,8 @@ private data class ReaderOverlayInputs(
     val showFormattingSheet: Boolean,
     val confirmAction: ConfirmAction,
     val selectedLinkUrl: String?,
+    val shareSheetState: ReaderShareSheetState?,
+    val pendingExternalShare: PendingExternalShareEvent?,
     val activeFootnote: FootnoteDefinition?,
     val activeFootnotePage: Int,
     val activeTableBlockIndex: Int?,
@@ -185,6 +190,13 @@ private data class ReaderActionCallbacks(
     val onToggleFormattingSheet: () -> Unit,
     val onOpenLinkActionSheet: (String) -> Unit,
     val onDismissLinkActionSheet: () -> Unit,
+    val onOpenShareSheet: () -> Unit,
+    val onDismissShareSheet: () -> Unit,
+    val onShareActiveOriginalLink: () -> Unit,
+    val onShareActivePublicLink: () -> Unit,
+    val onRevokeActivePublicLink: () -> Unit,
+    val onPublicShareLinkCopied: () -> Unit,
+    val onConsumePendingExternalShare: (Long, Boolean) -> Unit,
     val onOpenFootnote: (String) -> Unit,
     val onDismissFootnote: () -> Unit,
     val onSetFootnotePage: (Int) -> Unit,
@@ -248,6 +260,8 @@ fun ReaderScreen(
     showFormattingSheet: Boolean,
     confirmAction: ConfirmAction,
     selectedLinkUrl: String? = null,
+    shareSheetState: ReaderShareSheetState? = null,
+    pendingExternalShare: PendingExternalShareEvent? = null,
     activeFootnote: FootnoteDefinition? = null,
     activeFootnotePage: Int = 0,
     activeTableBlockIndex: Int? = null,
@@ -266,6 +280,7 @@ fun ReaderScreen(
     cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
     supportsDualPane: Boolean = false,
     isDualPane: Boolean = false,
+    canSharePublicLink: Boolean = false,
     onViewportMeasured: (
         widthPx: Int,
         heightPx: Int,
@@ -288,6 +303,13 @@ fun ReaderScreen(
     onToggleFormattingSheet: () -> Unit,
     onOpenLinkActionSheet: (String) -> Unit = {},
     onDismissLinkActionSheet: () -> Unit = {},
+    onOpenShareSheet: () -> Unit = {},
+    onDismissShareSheet: () -> Unit = {},
+    onShareActiveOriginalLink: () -> Unit = {},
+    onShareActivePublicLink: () -> Unit = {},
+    onRevokeActivePublicLink: () -> Unit = {},
+    onPublicShareLinkCopied: () -> Unit = {},
+    onConsumePendingExternalShare: (Long, Boolean) -> Unit = { _, _ -> },
     onOpenFootnote: (String) -> Unit = {},
     onDismissFootnote: () -> Unit = {},
     onSetFootnotePage: (Int) -> Unit = {},
@@ -378,6 +400,7 @@ fun ReaderScreen(
             cutoutInsets = cutoutInsets,
             supportsDualPane = supportsDualPane,
             isDualPane = isDualPane,
+            canSharePublicLink = canSharePublicLink,
         ),
         formattingInputs = ReaderFormattingInputs(
             formatting = formatting,
@@ -415,6 +438,8 @@ fun ReaderScreen(
             showFormattingSheet = showFormattingSheet,
             confirmAction = confirmAction,
             selectedLinkUrl = selectedLinkUrl,
+            shareSheetState = shareSheetState,
+            pendingExternalShare = pendingExternalShare,
             activeFootnote = activeFootnote,
             activeFootnotePage = activeFootnotePage,
             activeTableBlockIndex = activeTableBlockIndex,
@@ -456,6 +481,13 @@ fun ReaderScreen(
             onToggleFormattingSheet = onToggleFormattingSheet,
             onOpenLinkActionSheet = onOpenLinkActionSheet,
             onDismissLinkActionSheet = onDismissLinkActionSheet,
+            onOpenShareSheet = onOpenShareSheet,
+            onDismissShareSheet = onDismissShareSheet,
+            onShareActiveOriginalLink = onShareActiveOriginalLink,
+            onShareActivePublicLink = onShareActivePublicLink,
+            onRevokeActivePublicLink = onRevokeActivePublicLink,
+            onPublicShareLinkCopied = onPublicShareLinkCopied,
+            onConsumePendingExternalShare = onConsumePendingExternalShare,
             onOpenFootnote = onOpenFootnote,
             onDismissFootnote = onDismissFootnote,
             onSetFootnotePage = onSetFootnotePage,
@@ -579,6 +611,11 @@ private fun ReaderScreenContent(
     LaunchedEffect(overlayInputs.selectedLinkUrl) {
         pickerState.dismiss()
     }
+    LaunchedEffect(overlayInputs.shareSheetState) {
+        if (overlayInputs.shareSheetState != null) {
+            pickerState.dismiss()
+        }
+    }
     LaunchedEffect(overlayInputs.activeFootnote?.id) {
         pickerState.dismiss()
     }
@@ -604,6 +641,7 @@ private fun ReaderScreenContent(
         overlayInputs.showOverlay,
         overlayInputs.showFormattingSheet,
         overlayInputs.selectedLinkUrl,
+        overlayInputs.shareSheetState != null,
         overlayInputs.activeFootnote?.id,
         overlayInputs.activeTableBlockIndex,
         overlayInputs.activeImageBlockIndex,
@@ -858,12 +896,14 @@ private fun ReaderScreenContent(
         var isTableModalMounted by remember { mutableStateOf(overlayInputs.activeTableBlockIndex != null) }
         var isImageModalMounted by remember { mutableStateOf(overlayInputs.activeImageBlockIndex != null) }
         var isWordLookupSheetMounted by remember { mutableStateOf(overlayInputs.wordLookupSheet != null) }
+        var isShareSheetMounted by remember { mutableStateOf(overlayInputs.shareSheetState != null) }
         var canSwipeDismissFormatting by remember { mutableStateOf(true) }
         if (overlayInputs.showFormattingSheet) isFormattingSheetMounted = true
         if (overlayInputs.activeFootnote != null) isFootnoteSheetMounted = true
         if (overlayInputs.activeTableBlockIndex != null) isTableModalMounted = true
         if (overlayInputs.activeImageBlockIndex != null) isImageModalMounted = true
         if (overlayInputs.wordLookupSheet != null) isWordLookupSheetMounted = true
+        if (overlayInputs.shareSheetState != null) isShareSheetMounted = true
 
         Box(
             modifier = Modifier
@@ -896,6 +936,19 @@ private fun ReaderScreenContent(
                 topBar = {
                     val shareableArticleUrl = remember(docInputs.doc?.isBook, docInputs.doc?.sourceUrl) {
                         resolveShareableArticleUrl(doc = docInputs.doc)
+                    }
+                    val shareAction: (() -> Unit)? = when {
+                        docInputs.canSharePublicLink -> callbacks.onOpenShareSheet
+                        shareableArticleUrl != null -> {
+                            {
+                                tryShareArticleUrl(
+                                    context = context,
+                                    title = docInputs.doc?.title.orEmpty(),
+                                    rawUrl = shareableArticleUrl,
+                                )
+                            }
+                        }
+                        else -> null
                     }
                     val effectiveOverlayTopInset = if (isKompaktPreview) 0.dp else mediaInputs.overlayTopInset
                     val topBarBg = if (showTopBarDivider) colors.surface else colors.background
@@ -952,15 +1005,7 @@ private fun ReaderScreenContent(
                                 }
                             },
                             onSetBookStatus = callbacks.onSetBookStatus,
-                            onShare = shareableArticleUrl?.let { url ->
-                                {
-                                    tryShareArticleUrl(
-                                        context = context,
-                                        title = docInputs.doc?.title.orEmpty(),
-                                        rawUrl = url,
-                                    )
-                                }
-                            },
+                            onShare = shareAction,
                         )
                     }
                 },
@@ -1361,6 +1406,8 @@ private fun ReaderScreenContent(
             activeImageRowPage = overlayInputs.activeImageRowPage,
             activeImageTitle = overlayInputs.activeImageTitle,
             selectedLinkUrl = overlayInputs.selectedLinkUrl,
+            shareSheetState = overlayInputs.shareSheetState,
+            pendingExternalShare = overlayInputs.pendingExternalShare,
             wordLookupSheet = overlayInputs.wordLookupSheet,
             toastMessage = mediaInputs.toastMessage,
             showFormattingSheet = overlayInputs.showFormattingSheet,
@@ -1369,10 +1416,12 @@ private fun ReaderScreenContent(
             isTableModalMounted = isTableModalMounted,
             isImageModalMounted = isImageModalMounted,
             isWordLookupSheetMounted = isWordLookupSheetMounted,
+            isShareSheetMounted = isShareSheetMounted,
             onFootnoteSheetMountedChanged = { isFootnoteSheetMounted = it },
             onTableModalMountedChanged = { isTableModalMounted = it },
             onImageModalMountedChanged = { isImageModalMounted = it },
             onWordLookupSheetMountedChanged = { isWordLookupSheetMounted = it },
+            onShareSheetMountedChanged = { isShareSheetMounted = it },
             onReturnFromFootnoteJump = callbacks.onReturnFromFootnoteJump,
             onDismissFootnoteReturnAnchor = callbacks.onDismissFootnoteReturnAnchor,
             onSetFootnotePage = callbacks.onSetFootnotePage,
@@ -1381,6 +1430,12 @@ private fun ReaderScreenContent(
             onOpenLinkActionSheet = callbacks.onOpenLinkActionSheet,
             onDismissLinkActionSheet = callbacks.onDismissLinkActionSheet,
             onSaveLinkToLater = callbacks.onSaveLinkToLater,
+            onDismissShareSheet = callbacks.onDismissShareSheet,
+            onShareActiveOriginalLink = callbacks.onShareActiveOriginalLink,
+            onShareActivePublicLink = callbacks.onShareActivePublicLink,
+            onRevokeActivePublicLink = callbacks.onRevokeActivePublicLink,
+            onPublicShareLinkCopied = callbacks.onPublicShareLinkCopied,
+            onConsumePendingExternalShare = callbacks.onConsumePendingExternalShare,
             onOpenFootnote = callbacks.onOpenFootnote,
             onDismissFootnote = callbacks.onDismissFootnote,
             onJumpToBacklink = callbacks.onJumpToBacklink,

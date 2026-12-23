@@ -53,6 +53,7 @@ internal class ReaderSessionController(
             state.route is AppRoute.Reader &&
             !state.showOverlay &&
             state.selectedLinkUrl == null &&
+            state.shareSheetState == null &&
             state.activeFootnoteId == null &&
             state.activeTableBlockIndex == null &&
             state.activeImageBlockIndex == null &&

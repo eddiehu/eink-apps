@@ -112,6 +112,24 @@ enum class ConfirmAction {
     READ_BOOK_AGAIN,
 }
 
+data class ReaderShareSheetState(
+    val docId: String,
+    val title: String,
+    val originalUrl: String?,
+    val publicShareUrl: String?,
+    val isCreatingLink: Boolean = false,
+    val isRevokingLink: Boolean = false,
+    val errorMessage: String? = null,
+) {
+    val isBusy: Boolean get() = isCreatingLink || isRevokingLink
+}
+
+data class PendingExternalShareEvent(
+    val seq: Long,
+    val title: String,
+    val url: String,
+)
+
 data class ReaderReturnAnchor(
     val charOffset: Int,
     val sourcePageNumber: Int? = null,
@@ -333,6 +351,8 @@ data class ReaderUiState(
     val showFormattingSheet: Boolean = false,
     val confirmAction: ConfirmAction = ConfirmAction.NONE,
     val selectedLinkUrl: String? = null,
+    val shareSheetState: ReaderShareSheetState? = null,
+    val pendingExternalShare: PendingExternalShareEvent? = null,
     val activeFootnoteId: String? = null,
     val activeFootnotePage: Int = 0,
     val activeFootnoteTotalPages: Int = 1,
@@ -430,6 +450,7 @@ data class ReaderUiState(
         showFormattingSheet: Boolean = false,
         confirmAction: ConfirmAction = ConfirmAction.NONE,
         clearSelectedLink: Boolean = true,
+        clearShareSheet: Boolean = true,
         clearTableViewer: Boolean = true,
         clearImageViewer: Boolean = true,
         clearFootnoteReturnAnchor: Boolean = false,
@@ -439,6 +460,7 @@ data class ReaderUiState(
         showFormattingSheet = showFormattingSheet,
         confirmAction = confirmAction,
         selectedLinkUrl = if (clearSelectedLink) null else selectedLinkUrl,
+        shareSheetState = if (clearShareSheet) null else shareSheetState,
         activeFootnoteId = null,
         activeFootnotePage = 0,
         activeFootnoteTotalPages = 1,

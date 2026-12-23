@@ -10,6 +10,7 @@ import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.PublicShareActionResult
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingSessionTracker
@@ -75,6 +76,8 @@ internal class ReaderDocumentOpenHelper(
     private var paginateJob: Job? = null
     private var fetchFullArticleJob: Job? = null
     private var feedAutoFullTextJob: Job? = null
+    private var publicShareJob: Job? = null
+    private var externalShareSeq: Long = 0L
     private var lastViewportSpec: ViewportSpec? = null
     private var lastPaginationRequestKey: PaginationRequestKey? = null
     private var anchoredCharOffset: Int? = null
@@ -130,6 +133,8 @@ internal class ReaderDocumentOpenHelper(
         paginateJob?.cancel()
         feedAutoFullTextJob?.cancel()
         feedAutoFullTextJob = null
+        publicShareJob?.cancel()
+        publicShareJob = null
         cancelActiveBookXRayJobs()
         lastViewportSpec = null
         lastPaginationRequestKey = null
@@ -1018,6 +1023,327 @@ internal class ReaderDocumentOpenHelper(
     fun dismissLinkActionSheet() {
         uiState.update { it.copy(selectedLinkUrl = null) }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun openShareSheet() {
+        val state = uiState.value
+        val doc = state.activeDoc ?: return
+        if (doc.isBook || !doc.isFeed || !state.capabilitiesFor(doc.resolvedTabSlot).supportsPublicShareLink) {
+            return
+        }
+        publicShareJob?.cancel()
+        publicShareJob = null
+        val originalUrl = resolveExternalHttpUrl(doc.sourceUrl)
+        val publicShareUrl = syncCoordinator.cachedPublicShareLink(doc)
+        uiState.update { cur ->
+            if (cur.activeDoc?.id != doc.id) {
+                cur
+            } else {
+                cur.clearReaderOverlays().copy(
+                    shareSheetState = ReaderShareSheetState(
+                        docId = doc.id,
+                        title = doc.title,
+                        originalUrl = originalUrl,
+                        publicShareUrl = publicShareUrl,
+                    ),
+                )
+            }
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun dismissShareSheet() {
+        publicShareJob?.cancel()
+        publicShareJob = null
+        if (uiState.value.shareSheetState == null) return
+        uiState.update { cur ->
+            if (cur.shareSheetState == null) cur else cur.copy(shareSheetState = null)
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun shareActiveOriginalLink() {
+        val sheet = uiState.value.shareSheetState ?: return
+        if (sheet.isBusy) return
+        val originalUrl = sheet.originalUrl ?: return
+        uiState.update { cur ->
+            val activeSheet = cur.shareSheetState
+            if (activeSheet == null || activeSheet.docId != sheet.docId || activeSheet.isBusy) {
+                cur
+            } else {
+                cur.copy(
+                    pendingExternalShare = PendingExternalShareEvent(
+                        seq = ++externalShareSeq,
+                        title = activeSheet.title,
+                        url = originalUrl,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun shareActivePublicLink() {
+        val sheet = uiState.value.shareSheetState ?: return
+        if (sheet.isBusy) return
+        val existingPublicUrl = sheet.publicShareUrl
+        if (existingPublicUrl != null) {
+            uiState.update { cur ->
+                val activeSheet = cur.shareSheetState
+                if (activeSheet == null || activeSheet.docId != sheet.docId || activeSheet.isBusy) {
+                    cur
+                } else {
+                    cur.copy(
+                        pendingExternalShare = PendingExternalShareEvent(
+                            seq = ++externalShareSeq,
+                            title = activeSheet.title,
+                            url = existingPublicUrl,
+                        ),
+                    )
+                }
+            }
+            return
+        }
+        val docId = sheet.docId
+        if (uiState.value.activeDoc?.id != docId) return
+        publicShareJob?.cancel()
+        uiState.update { cur ->
+            val activeSheet = cur.shareSheetState
+            if (activeSheet == null || activeSheet.docId != docId || cur.activeDoc?.id != docId) {
+                cur
+            } else {
+                cur.copy(
+                    shareSheetState = activeSheet.copy(
+                        isCreatingLink = true,
+                        errorMessage = null,
+                    ),
+                )
+            }
+        }
+        if (uiState.value.shareSheetState?.isCreatingLink != true) return
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = try {
+                    syncCoordinator.createPublicShareLink(docId)
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (err: Throwable) {
+                    PublicShareActionResult.Failed(err.message ?: "Couldn't create Miniflux link.")
+                }
+                uiState.update { cur ->
+                    val activeSheet = cur.shareSheetState
+                    if (publicShareJob !== job ||
+                        cur.activeDoc?.id != docId ||
+                        activeSheet == null ||
+                        activeSheet.docId != docId
+                    ) {
+                        cur
+                    } else {
+                        when (result) {
+                            is PublicShareActionResult.Shared -> cur.copy(
+                                shareSheetState = activeSheet.copy(
+                                    publicShareUrl = result.url,
+                                    isCreatingLink = false,
+                                    errorMessage = null,
+                                ),
+                                pendingExternalShare = PendingExternalShareEvent(
+                                    seq = ++externalShareSeq,
+                                    title = activeSheet.title,
+                                    url = result.url,
+                                ),
+                            )
+                            PublicShareActionResult.Offline -> cur.copy(
+                                shareSheetState = activeSheet.copy(
+                                    isCreatingLink = false,
+                                    errorMessage = "Connect to the internet to create a Miniflux link.",
+                                ),
+                            )
+                            PublicShareActionResult.Unsupported -> cur.copy(
+                                shareSheetState = activeSheet.copy(
+                                    isCreatingLink = false,
+                                    errorMessage = "Miniflux server requires v2.3.6+ for public share links.",
+                                ),
+                            )
+                            PublicShareActionResult.Unauthorized -> cur.copy(
+                                shareSheetState = activeSheet.copy(
+                                    isCreatingLink = false,
+                                    errorMessage = "Miniflux sign-in expired. Re-authenticate in Accounts.",
+                                ),
+                            )
+                            is PublicShareActionResult.Failed -> cur.copy(
+                                shareSheetState = activeSheet.copy(
+                                    isCreatingLink = false,
+                                    errorMessage = result.message.ifBlank { "Couldn't create Miniflux link." },
+                                ),
+                            )
+                            PublicShareActionResult.Revoked -> cur.copy(
+                                shareSheetState = activeSheet.copy(isCreatingLink = false),
+                            )
+                        }
+                    }
+                }
+            } finally {
+                if (publicShareJob === job) {
+                    publicShareJob = null
+                    uiState.update { cur ->
+                        val activeSheet = cur.shareSheetState
+                        if (activeSheet != null && activeSheet.isCreatingLink) {
+                            cur.copy(shareSheetState = activeSheet.copy(isCreatingLink = false))
+                        } else {
+                            cur
+                        }
+                    }
+                }
+            }
+        }
+        publicShareJob = job
+        job.start()
+    }
+
+    fun revokeActivePublicLink() {
+        val sheet = uiState.value.shareSheetState ?: return
+        if (sheet.isBusy || sheet.publicShareUrl == null) return
+        val docId = sheet.docId
+        if (uiState.value.activeDoc?.id != docId) return
+        publicShareJob?.cancel()
+        uiState.update { cur ->
+            val activeSheet = cur.shareSheetState
+            if (activeSheet == null || activeSheet.docId != docId || cur.activeDoc?.id != docId) {
+                cur
+            } else {
+                cur.copy(
+                    shareSheetState = activeSheet.copy(
+                        isRevokingLink = true,
+                        errorMessage = null,
+                    ),
+                )
+            }
+        }
+        if (uiState.value.shareSheetState?.isRevokingLink != true) return
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = try {
+                    syncCoordinator.revokePublicShareLink(docId)
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (err: Throwable) {
+                    PublicShareActionResult.Failed(err.message ?: "Couldn't revoke Miniflux link.")
+                }
+                var revokedSucceeded = false
+                uiState.update { cur ->
+                    val activeSheet = cur.shareSheetState
+                    if (publicShareJob !== job ||
+                        cur.activeDoc?.id != docId ||
+                        activeSheet == null ||
+                        activeSheet.docId != docId
+                    ) {
+                        cur
+                    } else {
+                        when (result) {
+                            PublicShareActionResult.Revoked -> {
+                                revokedSucceeded = true
+                                cur.copy(
+                                    shareSheetState = activeSheet.copy(
+                                        publicShareUrl = null,
+                                        isRevokingLink = false,
+                                        errorMessage = null,
+                                    ),
+                                )
+                            }
+                            PublicShareActionResult.Offline -> cur.copy(
+                                shareSheetState = activeSheet.copy(
+                                    isRevokingLink = false,
+                                    errorMessage = "Connect to the internet to revoke this Miniflux link.",
+                                ),
+                            )
+                            PublicShareActionResult.Unsupported -> cur.copy(
+                                shareSheetState = activeSheet.copy(
+                                    isRevokingLink = false,
+                                    errorMessage = "Miniflux server requires v2.3.6+ for public share links.",
+                                ),
+                            )
+                            PublicShareActionResult.Unauthorized -> cur.copy(
+                                shareSheetState = activeSheet.copy(
+                                    isRevokingLink = false,
+                                    errorMessage = "Miniflux sign-in expired. Re-authenticate in Accounts.",
+                                ),
+                            )
+                            is PublicShareActionResult.Failed -> cur.copy(
+                                shareSheetState = activeSheet.copy(
+                                    isRevokingLink = false,
+                                    errorMessage = result.message.ifBlank { "Couldn't revoke Miniflux link." },
+                                ),
+                            )
+                            is PublicShareActionResult.Shared -> cur.copy(
+                                shareSheetState = activeSheet.copy(isRevokingLink = false),
+                            )
+                        }
+                    }
+                }
+                if (revokedSucceeded) {
+                    showReaderToast("Miniflux link revoked")
+                }
+            } finally {
+                if (publicShareJob === job) {
+                    publicShareJob = null
+                    uiState.update { cur ->
+                        val activeSheet = cur.shareSheetState
+                        if (activeSheet != null && activeSheet.isRevokingLink) {
+                            cur.copy(shareSheetState = activeSheet.copy(isRevokingLink = false))
+                        } else {
+                            cur
+                        }
+                    }
+                }
+            }
+        }
+        publicShareJob = job
+        job.start()
+    }
+
+    fun consumePendingExternalShare(seq: Long, launched: Boolean) {
+        var dismissedSheet = false
+        uiState.update { cur ->
+            if (cur.pendingExternalShare?.seq != seq) {
+                cur
+            } else {
+                val sheet = cur.shareSheetState
+                when {
+                    launched && sheet != null -> {
+                        dismissedSheet = true
+                        cur.copy(
+                            pendingExternalShare = null,
+                            shareSheetState = null,
+                        )
+                    }
+                    !launched && sheet != null -> cur.copy(
+                        pendingExternalShare = null,
+                        shareSheetState = sheet.copy(
+                            errorMessage = if (sheet.publicShareUrl != null) {
+                                "No share app found. Use Copy Miniflux Link."
+                            } else {
+                                "No share app found on this device."
+                            },
+                        ),
+                    )
+                    else -> cur.copy(pendingExternalShare = null)
+                }
+            }
+        }
+        if (dismissedSheet) {
+            sessionController.notifyReaderVisibilityChanged(uiState.value)
+        }
+    }
+
+    fun onPublicShareLinkCopied() {
+        publicShareJob?.cancel()
+        publicShareJob = null
+        uiState.update { cur ->
+            if (cur.shareSheetState == null) cur else cur.copy(shareSheetState = null)
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+        showReaderToast("Miniflux link copied")
     }
 
     fun openFootnote(footnoteId: String) {
@@ -1982,6 +2308,7 @@ internal class ReaderDocumentOpenHelper(
                     isLoadingDocument = false,
                     isDownloadingDocument = false,
                     documentLoadError = null,
+                    pendingExternalShare = null,
                     xrayState = cur.xrayState.withoutActiveBookTransientState(),
                 ),
             )
@@ -2003,6 +2330,8 @@ internal class ReaderDocumentOpenHelper(
         fetchFullArticleJob = null
         feedAutoFullTextJob?.cancel()
         feedAutoFullTextJob = null
+        publicShareJob?.cancel()
+        publicShareJob = null
         lastViewportSpec = null
         lastPaginationRequestKey = null
         anchoredCharOffset = null

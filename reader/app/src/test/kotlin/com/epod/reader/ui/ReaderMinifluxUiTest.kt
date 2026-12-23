@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -20,8 +21,17 @@ import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.ui.ConfirmAction
+import com.epod.reader.ui.ReaderShareSheetState
 import com.epod.reader.ui.screens.FormattingSheet
+import com.epod.reader.ui.screens.ReaderShareActionSheet
+import com.epod.reader.ui.screens.ReaderTopOverlayBar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -135,5 +145,116 @@ class ReaderMinifluxUiTest {
             .performClick()
         composeRule.waitForIdle()
         assertEquals(listOf(false), toggles)
+    }
+
+    @Test
+    fun `ReaderShareActionSheet renders unshared, shared, busy, and error states cleanly`() {
+        var sheetState by mutableStateOf(
+            ReaderShareSheetState(
+                docId = "mf_1:401",
+                title = "E-Ink Typography Notes",
+                originalUrl = "https://blog.example.com/eink",
+                publicShareUrl = null,
+            ),
+        )
+        var originalClicks = 0
+        var publicClicks = 0
+        val copiedUrls = mutableListOf<String>()
+        var revokeClicks = 0
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+                ReaderShareActionSheet(
+                    state = sheetState,
+                    onShareOriginal = { originalClicks++ },
+                    onSharePublicLink = { publicClicks++ },
+                    onCopyPublicLink = { copiedUrls += it },
+                    onRevokePublicLink = { revokeClicks++ },
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Unshared state with original URL
+        composeRule.onNodeWithText("Share").assertIsDisplayed()
+        composeRule.onNodeWithText("E-Ink Typography Notes").assertIsDisplayed()
+        composeRule.onNodeWithText("Share Original Link").assertIsDisplayed().assertIsEnabled().performClick()
+        composeRule.onNodeWithText("Share Miniflux Link").assertIsDisplayed().assertIsEnabled().performClick()
+        assertTrue(composeRule.onAllNodesWithText("Copy Miniflux Link").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Revoke Miniflux Link").fetchSemanticsNodes().isEmpty())
+        assertEquals(1, originalClicks)
+        assertEquals(1, publicClicks)
+
+        // 2. Shared state without original URL -> hides Original, shows URL preview + Copy + Revoke
+        sheetState = sheetState.copy(
+            originalUrl = null,
+            publicShareUrl = "https://reader.miniflux.app/share/abc123",
+        )
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("Share Original Link").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("https://reader.miniflux.app/share/abc123").assertIsDisplayed()
+        composeRule.onNodeWithText("Copy Miniflux Link").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Revoke Miniflux Link").assertIsDisplayed().performClick()
+        assertEquals(listOf("https://reader.miniflux.app/share/abc123"), copiedUrls)
+        assertEquals(1, revokeClicks)
+
+        // 3. Busy creating state -> disables actions and updates label
+        sheetState = sheetState.copy(
+            originalUrl = "https://blog.example.com/eink",
+            publicShareUrl = null,
+            isCreatingLink = true,
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Share Original Link").assertIsNotEnabled()
+        composeRule.onNodeWithText("Creating Miniflux Link\u2026").assertIsDisplayed().assertIsNotEnabled()
+
+        // 4. Error state renders inline error message
+        sheetState = sheetState.copy(
+            isCreatingLink = false,
+            errorMessage = "Miniflux server requires v2.3.6+ for public share links.",
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Miniflux server requires v2.3.6+ for public share links.").assertIsDisplayed()
+    }
+
+    @Test
+    fun `ReaderTopOverlayBar shows Share button when onShare provided even without sourceUrl`() {
+        var shareClicks = 0
+        var provideShare by mutableStateOf(true)
+        val docWithoutOriginalUrl = ReaderDocumentEntity(
+            id = "mf_1:777",
+            tabSlot = TabSlot.FEED.name,
+            providerId = ProviderType.MINIFLUX.id,
+            accountId = "mf_1",
+            remoteId = "777",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "URL-less Miniflux Item",
+            sourceUrl = null,
+        )
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+                EInkPickerHost {
+                    ReaderTopOverlayBar(
+                        doc = docWithoutOriginalUrl,
+                        hasToc = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        onBack = {},
+                        onShare = if (provideShare) ({ shareClicks++ }) else null,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription("Share article").assertIsDisplayed().performClick()
+        assertEquals(1, shareClicks)
+
+        provideShare = false
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithContentDescription("Share article").fetchSemanticsNodes().isEmpty())
     }
 }
