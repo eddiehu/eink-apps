@@ -71,7 +71,7 @@ internal class MinifluxApiClient(
             val body = readResponseBodyOrThrow(
                 response = response,
                 opName = "Miniflux /v1/me",
-                maxBytes = MAX_ME_BODY_BYTES,
+                maxBytes = maxJsonResponseBytes,
                 maxErrorBytes = DEFAULT_MAX_ERROR_BODY_BYTES,
                 errorMapper = ::mapStandardHttpError,
             )
@@ -576,7 +576,6 @@ internal class MinifluxApiClient(
     companion object {
         const val DEFAULT_PAGE_SIZE = 100
         const val MAX_PAGE_SIZE = 200
-        private const val MAX_ME_BODY_BYTES = 64 * 1024
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

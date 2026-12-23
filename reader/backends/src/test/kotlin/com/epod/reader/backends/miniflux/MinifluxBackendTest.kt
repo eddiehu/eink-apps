@@ -38,6 +38,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import okhttp3.Dns
 import okhttp3.Headers
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.Dispatcher
@@ -879,6 +880,45 @@ class MinifluxBackendTest {
             assertFalse(result.isUnauthorized)
             assertTrue(result.message.contains("missing user identity", ignoreCase = true))
         }
+    }
+
+    @Test
+    fun `verifyCredentials accepts large me payloads with custom stylesheet and still enforces maxJsonResponseBytes`() = runTest {
+        val largeCss = "body{color:#000;}".repeat(6_000) // ~102 KB (> 64 KiB)
+        val largeBody = """{"id":42,"username":"alice","stylesheet":"$largeCss","custom_js":"console.log(1);"}"""
+        val provider = createMinifluxProvider(
+            callFactory = InMemoryCallFactory { req ->
+                val bytes = largeBody.toByteArray()
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        object : okhttp3.ResponseBody() {
+                            override fun contentType() = "application/json; charset=utf-8".toMediaType()
+                            override fun contentLength(): Long = -1L
+                            override fun source(): okio.BufferedSource = okio.Buffer().write(bytes)
+                        },
+                    )
+                    .build()
+            },
+            accountExtrasStore = InMemoryAccountExtrasStore(),
+        )
+        val ok = provider.authenticate(
+            AuthSubmission.ServerToken("https://reader.miniflux.app", "valid_token"),
+        )
+        assertTrue("Expected large /v1/me to succeed, got $ok", ok is AuthVerificationResult.Success)
+        assertEquals("alice", (ok as AuthVerificationResult.Success).displayLabel)
+
+        val cappedClient = MinifluxApiClient(
+            callFactory = InMemoryCallFactory { req -> inMemoryJsonResponse(req, 200, largeBody) },
+            maxJsonResponseBytes = 1_024,
+        )
+        val err = runCatching {
+            cappedClient.verifyCredentials("https://reader.miniflux.app", "valid_token")
+        }.exceptionOrNull()
+        assertTrue("Expected PermanentProtocol(413), got $err", err is BackendException.PermanentProtocol && err.statusCode == 413)
     }
 
     @Test
