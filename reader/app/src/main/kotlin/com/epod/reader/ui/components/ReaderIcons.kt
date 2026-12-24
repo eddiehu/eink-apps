@@ -811,3 +811,40 @@ fun RotateRightGlyph(
         )
     }
 }
+
+@Composable
+fun IndexingProgressRingGlyph(
+    progress: Float,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val clampedProgress = progress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(13.dp) else modifier) {
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val ringStroke = 1.2.dp.toPx()
+        val r = (size.minDimension - ringStroke) * 0.5f
+        drawCircle(
+            color = color,
+            radius = r,
+            center = Offset(cx, cy),
+            style = Stroke(width = ringStroke),
+        )
+        if (clampedProgress > 0f) {
+            val pieRadius = (size.minDimension * 0.5f - 1.8.dp.toPx()).coerceAtLeast(1f)
+            val sweep = if (clampedProgress >= 1f) {
+                360f
+            } else {
+                (clampedProgress * 360f).coerceAtLeast(18f)
+            }
+            drawArc(
+                color = color,
+                startAngle = -90f,
+                sweepAngle = sweep,
+                useCenter = true,
+                topLeft = Offset(cx - pieRadius, cy - pieRadius),
+                size = Size(pieRadius * 2f, pieRadius * 2f),
+            )
+        }
+    }
+}

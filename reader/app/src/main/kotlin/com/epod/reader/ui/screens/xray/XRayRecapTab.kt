@@ -22,11 +22,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.ChevronGlyph
 import com.epod.eink.ui.components.EInkButton
+import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkPagedContainer
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -83,6 +85,7 @@ internal fun XRayRecapTabContent(
             val currentIdx = xrayState.selectedRecentBlockIndex?.let { sel ->
                 recentBlocks.indexOfFirst { it.blockIndex == sel }
             }?.takeIf { it >= 0 } ?: recentBlocks.lastIndex
+            val selectedTitle = recentBlocks[currentIdx].title.ifBlank { "Chapter ${currentIdx + 1}" }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -90,38 +93,34 @@ internal fun XRayRecapTabContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                EInkButton(
-                    text = "Prev",
+                EInkIconButton(
+                    contentDescription = "Previous chapter",
                     onClick = { onStepRecentBlock(-1) },
                     enabled = currentIdx > 0,
-                    minHeight = 32.dp,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                    leadingIcon = { fg ->
-                        ChevronGlyph(color = fg, directionLeft = true, modifier = Modifier.size(11.dp))
-                    },
-                )
+                    buttonSize = 32.dp,
+                ) { fg ->
+                    ChevronGlyph(color = fg, directionLeft = true, modifier = Modifier.size(13.dp))
+                }
                 BasicText(
-                    text = "${currentIdx + 1} / ${recentBlocks.size}",
-                    style = EInkTypography.caption.copy(
+                    text = selectedTitle,
+                    style = EInkTypography.rowTitle.copy(
                         color = colors.ink,
                         fontWeight = FontWeight.Bold,
                         fontFeatureSettings = "tnum",
                         textAlign = TextAlign.Center,
                     ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                EInkButton(
-                    text = "Next",
+                EInkIconButton(
+                    contentDescription = "Next chapter",
                     onClick = { onStepRecentBlock(+1) },
                     enabled = currentIdx < recentBlocks.lastIndex,
-                    minHeight = 32.dp,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                    trailingIcon = { fg ->
-                        ChevronGlyph(color = fg, directionLeft = false, modifier = Modifier.size(11.dp))
-                    },
-                )
+                    buttonSize = 32.dp,
+                ) { fg ->
+                    ChevronGlyph(color = fg, directionLeft = false, modifier = Modifier.size(13.dp))
+                }
             }
         }
 
@@ -424,7 +423,7 @@ internal fun buildRecapItems(
                     ?: recentBlocks.last()
                 result.add(
                     RecapBlockItem.SectionText(
-                        heading = selected.title,
+                        heading = null,
                         body = selected.blockSummary.orEmpty().ifBlank { "Summary unavailable." },
                     ),
                 )

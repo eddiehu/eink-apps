@@ -69,6 +69,7 @@ import com.epod.reader.engine.XRayIndexingEstimate
 import com.epod.reader.engine.XRayRecapSnapshot
 import com.epod.reader.ui.XRayTab
 import com.epod.reader.ui.XRayUiState
+import com.epod.reader.ui.components.IndexingProgressRingGlyph
 
 internal fun formatXRayHeaderBadge(
     snapshot: XRayRecapSnapshot?,
@@ -283,17 +284,6 @@ fun XRayScreen(
 
                 val isTonalSheet = hostedInSheet && style.isTonal
                 val showSheetCloseChevron = hostedInSheet || nonEInkMode
-                val isIndexTab = xrayState.activeTab == XRayTab.INDEX
-                val activePagerPage = if (!isIndexTab) {
-                    xrayState.recapPage
-                } else {
-                    xrayState.indexPage
-                }
-                val activeTotalPages = if (!isIndexTab) {
-                    xrayState.recapTotalPages
-                } else {
-                    xrayState.indexTotalPages
-                }
                 val badgeText = formatXRayHeaderBadge(
                     snapshot = snapshot,
                     bookState = bookState,
@@ -371,27 +361,6 @@ fun XRayScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (!nonEInkMode && activeTotalPages > 1) {
-                            val safePage = activePagerPage.coerceIn(0, activeTotalPages - 1)
-                            EInkButton(
-                                text = "${safePage + 1} / $activeTotalPages",
-                                onClick = {
-                                    if (safePage > 0) {
-                                        if (!isIndexTab) {
-                                            onRecapPageChange(0)
-                                        } else {
-                                            onIndexPageChange(0)
-                                        }
-                                    }
-                                },
-                                minHeight = 32.dp,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                textStyle = EInkTypography.caption.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                            )
-                        }
                         if (status == XRayBookIndexStatus.READY || status.isActiveOrPending) {
                             when {
                                 status.isActiveOrPending -> {
@@ -400,6 +369,11 @@ fun XRayScreen(
                                         isWaitingForNetwork -> "Offline"
                                         isWaitingForUnmeteredWifi -> "Queued"
                                         else -> "Indexing"
+                                    }
+                                    val ringProgress = if (totalBlocks > 0) {
+                                        completedBlocks.toFloat() / (targetBlocks ?: totalBlocks).coerceAtLeast(1).toFloat()
+                                    } else {
+                                        null
                                     }
                                     EInkButton(
                                         text = statusLabel,
@@ -412,6 +386,15 @@ fun XRayScreen(
                                             fontWeight = FontWeight.Bold,
                                             fontFeatureSettings = "tnum",
                                         ),
+                                        leadingIcon = ringProgress?.let { p ->
+                                            { fg ->
+                                                IndexingProgressRingGlyph(
+                                                    progress = p,
+                                                    color = fg,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                            }
+                                        },
                                         trailingIcon = { fg ->
                                             VerticalChevronGlyph(
                                                 color = fg,
@@ -423,6 +406,7 @@ fun XRayScreen(
                                     )
                                 }
                                 totalBlocks > 0 && completedBlocks < totalBlocks -> {
+                                    val progress = completedBlocks.toFloat() / totalBlocks.toFloat()
                                     EInkButton(
                                         text = "$completedBlocks/$totalBlocks",
                                         onClick = toggleIndexActionsMenu,
@@ -434,6 +418,13 @@ fun XRayScreen(
                                             fontWeight = FontWeight.Bold,
                                             fontFeatureSettings = "tnum",
                                         ),
+                                        leadingIcon = { fg ->
+                                            IndexingProgressRingGlyph(
+                                                progress = progress,
+                                                color = fg,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        },
                                         trailingIcon = { fg ->
                                             VerticalChevronGlyph(
                                                 color = fg,

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
@@ -17,6 +18,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -27,6 +30,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -116,6 +120,7 @@ import com.epod.reader.ui.screens.WordLookupSheet
 import com.epod.reader.ui.screens.XRayConfigScreen
 import com.epod.reader.ui.screens.XRayEntityCardSheet
 import com.epod.reader.ui.screens.XRayScreen
+import com.epod.reader.ui.components.IndexingProgressRingGlyph
 import com.epod.reader.ui.screens.computeReaderSettingsEstimatedContentHeightDp
 import com.epod.reader.ui.screens.computeReaderSettingsGapCount
 import com.epod.reader.ui.screens.formatXRayHeaderBadge
@@ -727,25 +732,43 @@ class XRayUiInteractionTest {
         assertTrue(composeRule.onAllNodesWithText("Last Session").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("Story So Far").fetchSemanticsNodes().isEmpty())
 
-        // Chapters defaults to most recent completed chapter; Include current chapter disabled behind cutoff
+        // Chapters defaults to most recent completed chapter in stepper (no duplicate heading in body, no "2 / 2" counter);
+        // Include current chapter disabled behind cutoff
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Include current chapter").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Chapter 2: Honor Is Dead").assertIsDisplayed().assert(inSelectionContainer)
+        assertEquals(1, composeRule.onAllNodesWithText("Chapter 2: Honor Is Dead").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Chapter 2: Honor Is Dead").assertIsDisplayed()
+        composeRule.onNodeWithText("Assigned to Bridge Four under Gaz", substring = true)
+            .assertIsDisplayed()
+            .assert(inSelectionContainer)
+        assertTrue(composeRule.onAllNodesWithText("2 / 2").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Prev").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Next").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithText("Include current chapter").assertIsNotEnabled()
-        composeRule.onNodeWithText("Prev").performClick()
+        composeRule.onNodeWithContentDescription("Next chapter").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Previous chapter").assertIsEnabled().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Chapter 1: Stormblessed").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Kaladin is transported in a slave wagon", substring = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
         }
-        composeRule.onNodeWithText("Chapter 1: Stormblessed").assertIsDisplayed().assert(inSelectionContainer)
+        assertEquals(1, composeRule.onAllNodesWithText("Chapter 1: Stormblessed").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Chapter 1: Stormblessed").assertIsDisplayed()
+        composeRule.onNodeWithText("Kaladin is transported in a slave wagon", substring = true)
+            .assertIsDisplayed()
+            .assert(inSelectionContainer)
+        composeRule.onNodeWithContentDescription("Previous chapter").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Next chapter").assertIsEnabled()
 
-        // Switch to Recap -> shows Up through + Story So Far with selectable text and zero secondary pill bar
+        // Switch to Recap -> shows Up through + Story So Far with selectable text and zero chapter stepper
         composeRule.onNodeWithText("Recap").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Up through Chapter 2: Honor Is Dead").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Up through Chapter 2: Honor Is Dead").assertIsDisplayed().assert(inSelectionContainer)
-        assertTrue(composeRule.onAllNodesWithText("Prev").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithContentDescription("Previous chapter").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithContentDescription("Next chapter").fetchSemanticsNodes().isEmpty())
 
         // Switch to Index -> compact search, no ON THIS PAGE strip or filter toggles, ON PAGE pills sorted first, category keyword & name search, and EntityCard opening with selectable text
         composeRule.onNodeWithText("Index").performClick()
@@ -1676,5 +1699,107 @@ class XRayUiInteractionTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Offline · queued").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithText("Index Now").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `XRayScreen top bar does not duplicate bottom pager counter and IndexingProgressRingGlyph renders 0, partial, and 1`() {
+        val longRecap = (1..180).joinToString(" ") { "Stormlight recap sentence $it echoes across the plateau." }
+        val base = previewSampleXRayState(XRayTab.RECAP)
+        var state by mutableStateOf(
+            base.copy(
+                recapPage = 0,
+                recapSnapshot = base.recapSnapshot!!.copy(
+                    status = XRayBookIndexStatus.INDEXING,
+                    completedBlocks = 3,
+                    totalBlocks = 12,
+                    targetBlocks = 8,
+                    storySoFar = longRecap,
+                ),
+            ),
+        )
+        var showGlyphSamples by mutableStateOf(false)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                if (!showGlyphSamples) {
+                    XRayScreen(
+                        bookId = "book_1",
+                        bookTitle = "The Way of Kings",
+                        xrayState = state,
+                        isOnline = true,
+                        canRefineOnline = true,
+                        onBack = {},
+                        onOpenConfig = {},
+                        onSelectTab = {},
+                        onStepRecentBlock = {},
+                        onRecapPageChange = { state = state.copy(recapPage = it) },
+                        onRecapTotalPagesChange = { state = state.copy(recapTotalPages = it) },
+                        onSearchQueryChanged = {},
+                        onIndexPageChange = {},
+                        onIndexTotalPagesChange = {},
+                        onOpenEntityCard = {},
+                        onDismissEntityCard = {},
+                        onPrepareOrResume = {},
+                        onPauseIndexing = {},
+                        onClearBookXRay = {},
+                        onConfirmCellular = {},
+                        onDismissCellularConfirm = {},
+                        onRefineCurrentChapter = {},
+                        nonEInkMode = false,
+                    )
+                } else {
+                    Row {
+                        IndexingProgressRingGlyph(
+                            progress = 0f,
+                            color = EInkTheme.colors.ink,
+                            modifier = Modifier
+                                .size(13.dp)
+                                .semantics { contentDescription = "ring_0" },
+                        )
+                        IndexingProgressRingGlyph(
+                            progress = 0.01f,
+                            color = EInkTheme.colors.ink,
+                            modifier = Modifier
+                                .size(13.dp)
+                                .semantics { contentDescription = "ring_min" },
+                        )
+                        IndexingProgressRingGlyph(
+                            progress = 0.5f,
+                            color = EInkTheme.colors.ink,
+                            modifier = Modifier
+                                .size(13.dp)
+                                .semantics { contentDescription = "ring_half" },
+                        )
+                        IndexingProgressRingGlyph(
+                            progress = 1f,
+                            color = EInkTheme.colors.ink,
+                            modifier = Modifier
+                                .size(13.dp)
+                                .semantics { contentDescription = "ring_full" },
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.waitForIdle()
+            state.recapTotalPages >= 2
+        }
+        val expectedCounter = "1 / ${state.recapTotalPages}"
+        val counterNodes = composeRule.onAllNodesWithText(expectedCounter).fetchSemanticsNodes()
+        assertEquals(
+            "Expected exactly 1 pager counter node ($expectedCounter) in bottom EInkPagerBar, got ${counterNodes.size}",
+            1,
+            counterNodes.size,
+        )
+        composeRule.onNodeWithText("3/8").assertIsDisplayed()
+
+        showGlyphSamples = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("ring_0").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("ring_min").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("ring_half").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("ring_full").assertIsDisplayed()
     }
 }

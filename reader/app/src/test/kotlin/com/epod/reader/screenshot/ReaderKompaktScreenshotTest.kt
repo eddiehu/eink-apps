@@ -844,7 +844,7 @@ class ReaderKompaktScreenshotTest {
         }
         composeRule.waitForIdle()
         val expectedText = when (tab) {
-            XRayTab.CHAPTERS -> "Honor Is Dead"
+            XRayTab.CHAPTERS -> "Assigned to Bridge Four"
             XRayTab.RECAP -> "Up through Chapter 2: Honor Is Dead"
             XRayTab.INDEX -> "Slave assigned"
         }
@@ -940,7 +940,8 @@ class ReaderKompaktScreenshotTest {
         composeRule.waitForIdle()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("8/34").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithText("Honor Is Dead", substring = true).fetchSemanticsNodes().isNotEmpty()
+                composeRule.onAllNodesWithText("Honor Is Dead", substring = true).fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Assigned to Bridge Four", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
         composeRule.onRoot().captureRoboImage()

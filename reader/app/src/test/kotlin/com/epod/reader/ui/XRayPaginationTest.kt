@@ -368,8 +368,8 @@ class XRayPaginationTest {
             composeRule.onNodeWithText(" / ", substring = true).performTouchInput {
                 // Use root sheet coordinates below header
                 val yOffset = -(bounds.bottom.value)
-                down(Offset(right - 20f, yOffset.coerceAtMost(-40f)))
-                moveTo(Offset(left + 20f, yOffset.coerceAtMost(-40f)))
+                down(Offset(centerX + 120f, yOffset.coerceAtMost(-40f)))
+                moveTo(Offset(centerX - 120f, yOffset.coerceAtMost(-40f)))
                 up()
             }
             composeRule.waitForIdle()

@@ -1,12 +1,10 @@
 package com.epod.eink.ui.components
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,8 +16,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,44 +94,115 @@ fun EInkPagerBar(
     val hasPrev = safePage > 0
     val hasNext = safePage < safeTotal - 1
 
-    Row(
+    Layout(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
             .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        if (hasPrev) {
-            EInkButton(
-                text = "Prev",
-                onClick = onPrev,
-                minHeight = 32.dp,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                textStyle = EInkTypography.caption,
-                leadingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = true, modifier = Modifier.size(12.dp)) },
+        content = {
+            if (hasPrev) {
+                EInkButton(
+                    text = "Prev",
+                    onClick = onPrev,
+                    minHeight = 32.dp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    textStyle = EInkTypography.caption,
+                    leadingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = true, modifier = Modifier.size(12.dp)) },
+                    modifier = Modifier.layoutId("prev"),
+                )
+            }
+            BasicText(
+                text = "${safePage + 1} / $safeTotal",
+                style = EInkTypography.button.copy(
+                    color = colors.ink,
+                    fontFeatureSettings = "tnum",
+                    textAlign = TextAlign.Center,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.layoutId("label"),
             )
-        }
-        BasicText(
-            text = "${safePage + 1} / $safeTotal",
-            style = EInkTypography.button.copy(
-                color = colors.ink,
-                fontFeatureSettings = "tnum",
-                textAlign = TextAlign.Center,
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (hasNext) {
-            EInkButton(
-                text = "Next",
-                onClick = onNext,
-                minHeight = 32.dp,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                textStyle = EInkTypography.caption,
-                trailingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = false, modifier = Modifier.size(12.dp)) },
+            if (hasNext) {
+                EInkButton(
+                    text = "Next",
+                    onClick = onNext,
+                    minHeight = 32.dp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    textStyle = EInkTypography.caption,
+                    trailingIcon = { fg -> ChevronGlyph(color = fg, directionLeft = false, modifier = Modifier.size(12.dp)) },
+                    modifier = Modifier.layoutId("next"),
+                )
+            }
+        },
+    ) { measurables, constraints ->
+        val gapPx = 6.dp.roundToPx()
+        val minContentHeightPx = maxOf(constraints.minHeight, 32.dp.roundToPx())
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val prevPlaceable = measurables.firstOrNull { it.layoutId == "prev" }?.measure(childConstraints)
+        val nextPlaceable = measurables.firstOrNull { it.layoutId == "next" }?.measure(childConstraints)
+        val labelMeasurable = measurables.first { it.layoutId == "label" }
+
+        if (constraints.hasBoundedWidth) {
+            val width = constraints.maxWidth
+            val minLabelX = if (prevPlaceable != null) prevPlaceable.width + gapPx else 0
+            val maxLabelRight = if (nextPlaceable != null) width - nextPlaceable.width - gapPx else width
+            val labelMaxWidth = (maxLabelRight - minLabelX).coerceAtLeast(1)
+            val labelPlaceable = labelMeasurable.measure(childConstraints.copy(maxWidth = labelMaxWidth))
+            val height = maxOf(
+                minContentHeightPx,
+                prevPlaceable?.height ?: 0,
+                labelPlaceable.height,
+                nextPlaceable?.height ?: 0,
             )
+            val labelX = ((width - labelPlaceable.width) / 2).coerceIn(
+                minLabelX,
+                (maxLabelRight - labelPlaceable.width).coerceAtLeast(minLabelX),
+            )
+            layout(width, height) {
+                prevPlaceable?.placeRelative(
+                    x = 0,
+                    y = (height - prevPlaceable.height) / 2,
+                )
+                labelPlaceable.placeRelative(
+                    x = labelX,
+                    y = (height - labelPlaceable.height) / 2,
+                )
+                nextPlaceable?.placeRelative(
+                    x = width - nextPlaceable.width,
+                    y = (height - nextPlaceable.height) / 2,
+                )
+            }
+        } else {
+            val labelPlaceable = labelMeasurable.measure(childConstraints)
+            val prevSlot = if (prevPlaceable != null) prevPlaceable.width + gapPx else 0
+            val nextSlot = if (nextPlaceable != null) nextPlaceable.width + gapPx else 0
+            val width = maxOf(constraints.minWidth, prevSlot + labelPlaceable.width + nextSlot)
+            val height = maxOf(
+                minContentHeightPx,
+                prevPlaceable?.height ?: 0,
+                labelPlaceable.height,
+                nextPlaceable?.height ?: 0,
+            )
+            val minLabelX = prevSlot
+            val maxLabelRight = width - nextSlot
+            val labelX = ((width - labelPlaceable.width) / 2).coerceIn(
+                minLabelX,
+                (maxLabelRight - labelPlaceable.width).coerceAtLeast(minLabelX),
+            )
+            layout(width, height) {
+                prevPlaceable?.placeRelative(
+                    x = 0,
+                    y = (height - prevPlaceable.height) / 2,
+                )
+                labelPlaceable.placeRelative(
+                    x = labelX,
+                    y = (height - labelPlaceable.height) / 2,
+                )
+                nextPlaceable?.placeRelative(
+                    x = width - nextPlaceable.width,
+                    y = (height - nextPlaceable.height) / 2,
+                )
+            }
         }
     }
 }

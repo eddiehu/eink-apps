@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.CompositionLocalProvider
@@ -26,6 +27,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
@@ -57,6 +59,7 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.eink.ui.theme.NightModeSetting
+import kotlin.math.abs
 import kotlin.math.pow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1049,5 +1052,79 @@ class CoreEInkComposeUiTest {
         )
         assertTrue(cached != null)
         assertEquals(cached, resolvedFamily)
+    }
+
+    @Test
+    fun `EInkPagerBar keeps exact horizontal center across pages and avoids Prev-Next overlap at 140pct font scale`() {
+        var currentPage by mutableIntStateOf(0)
+        var totalPages by mutableIntStateOf(3)
+        var uiFontScalePercent by mutableIntStateOf(100)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = uiFontScalePercent) {
+                Box(modifier = Modifier.width(320.dp)) {
+                    EInkPagerBar(
+                        currentPage = currentPage,
+                        totalPages = totalPages,
+                        onPrev = { if (currentPage > 0) currentPage-- },
+                        onNext = { if (currentPage < totalPages - 1) currentPage++ },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Page 0 (1 / 3): Prev absent, Next present
+        assertTrue(composeRule.onAllNodesWithText("Prev").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("Next").assertIsDisplayed()
+        val page0Bounds = composeRule.onNodeWithText("1 / 3").assertIsDisplayed().getBoundsInRoot()
+        val center0 = (page0Bounds.left.value + page0Bounds.right.value) / 2f
+        assertTrue("Expected page 0 label centered near 160.dp, got $center0", abs(center0 - 160f) <= 1.5f)
+
+        // Page 1 (2 / 3): Prev and Next both present; label keeps exact same horizontal center X
+        currentPage = 1
+        composeRule.waitForIdle()
+        val prev1Bounds = composeRule.onNodeWithText("Prev").assertIsDisplayed().getBoundsInRoot()
+        val page1Bounds = composeRule.onNodeWithText("2 / 3").assertIsDisplayed().getBoundsInRoot()
+        val next1Bounds = composeRule.onNodeWithText("Next").assertIsDisplayed().getBoundsInRoot()
+        val center1 = (page1Bounds.left.value + page1Bounds.right.value) / 2f
+        assertTrue(
+            "Expected page 1 center ($center1) to match page 0 center ($center0)",
+            abs(center1 - center0) <= 0.5f,
+        )
+        assertTrue(prev1Bounds.right <= page1Bounds.left - 5.5.dp)
+        assertTrue(page1Bounds.right <= next1Bounds.left - 5.5.dp)
+
+        // Page 2 (3 / 3): Prev present, Next absent; label keeps exact same horizontal center X
+        currentPage = 2
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Prev").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Next").fetchSemanticsNodes().isEmpty())
+        val page2Bounds = composeRule.onNodeWithText("3 / 3").assertIsDisplayed().getBoundsInRoot()
+        val center2 = (page2Bounds.left.value + page2Bounds.right.value) / 2f
+        assertTrue(
+            "Expected page 2 center ($center2) to match page 0 center ($center0)",
+            abs(center2 - center0) <= 0.5f,
+        )
+
+        // 140% font scale: label never overlaps Prev or Next even with wider multi-digit numbers
+        uiFontScalePercent = 140
+        currentPage = 1
+        totalPages = 3
+        composeRule.waitForIdle()
+        val prev140 = composeRule.onNodeWithText("Prev").assertIsDisplayed().getBoundsInRoot()
+        val label140 = composeRule.onNodeWithText("2 / 3").assertIsDisplayed().getBoundsInRoot()
+        val next140 = composeRule.onNodeWithText("Next").assertIsDisplayed().getBoundsInRoot()
+        assertTrue("Expected Prev/label 6dp gap at 140%, got ${label140.left - prev140.right}", prev140.right <= label140.left - 5.5.dp)
+        assertTrue("Expected label/Next 6dp gap at 140%, got ${next140.left - label140.right}", label140.right <= next140.left - 5.5.dp)
+
+        currentPage = 99
+        totalPages = 999
+        composeRule.waitForIdle()
+        val prevWide140 = composeRule.onNodeWithText("Prev").assertIsDisplayed().getBoundsInRoot()
+        val labelWide140 = composeRule.onNodeWithText("100 / 999").assertIsDisplayed().getBoundsInRoot()
+        val nextWide140 = composeRule.onNodeWithText("Next").assertIsDisplayed().getBoundsInRoot()
+        assertTrue(prevWide140.right <= labelWide140.left - 5.5.dp)
+        assertTrue(labelWide140.right <= nextWide140.left - 5.5.dp)
     }
 }
