@@ -245,8 +245,8 @@ class EInkSettingsScaffoldTest {
     @Test
     fun `formatAppearanceSummary reflects E-Ink and Non-E-Ink modes accurately`() {
         assertEquals("Auto", formatAppearanceSummary(NightModeSetting.AUTO, nonEInkMode = false))
-        assertEquals("Off", formatAppearanceSummary(NightModeSetting.OFF, nonEInkMode = false))
-        assertEquals("On", formatAppearanceSummary(NightModeSetting.ON, nonEInkMode = false))
+        assertEquals("Light", formatAppearanceSummary(NightModeSetting.OFF, nonEInkMode = false))
+        assertEquals("Dark", formatAppearanceSummary(NightModeSetting.ON, nonEInkMode = false))
 
         assertEquals(
             "Auto \u00B7 Sepia",

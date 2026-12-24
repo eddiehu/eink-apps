@@ -131,7 +131,7 @@ class CoreEInkComposeUiTest {
     }
 
     @Test
-    fun `EInkAppearanceScreen controls Dark Mode, Display Mode, Theme cards, and App Icon tiles`() {
+    fun `EInkAppearanceScreen controls Theme, Display Mode, Theme cards, and App Icon tiles`() {
         var nonEInkMode by mutableStateOf(false)
         var nightModeSetting by mutableStateOf(NightModeSetting.AUTO)
         var muditaDisplayMode by mutableStateOf(MuditaDisplayMode.CLEAR)
@@ -164,7 +164,15 @@ class CoreEInkComposeUiTest {
             }
         }
 
-        // Strict E-Ink: Display Mode shown, Light/Dark theme cards hidden, 2 App Icon tiles
+        // Strict E-Ink: Theme segmented toggle, Display Mode shown, Light/Dark theme cards hidden, 2 App Icon tiles
+        composeRule.onNodeWithText("THEME").assertIsDisplayed()
+        composeRule.onNodeWithText("Dark").performClick()
+        assertEquals(NightModeSetting.ON, nightModeSetting)
+        composeRule.onNodeWithText("Light").performClick()
+        assertEquals(NightModeSetting.OFF, nightModeSetting)
+        composeRule.onAllNodesWithText("Auto")[0].performClick()
+        assertEquals(NightModeSetting.AUTO, nightModeSetting)
+
         composeRule.onNodeWithText("DISPLAY MODE").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Display Mode: Speed").performClick()
         assertEquals(MuditaDisplayMode.SPEED, muditaDisplayMode)
@@ -190,14 +198,14 @@ class CoreEInkComposeUiTest {
         composeRule.onNodeWithContentDescription("App Icon: Green").performScrollTo().performClick()
         assertEquals(LauncherIconStyle.GREEN, iconStyle)
 
-        // Setting Dark Mode = On hides Light Theme; Off hides Dark Theme
-        composeRule.onNodeWithContentDescription("Dark Mode: On").performScrollTo().performClick()
+        // Setting Theme = Dark hides Light Theme; Light hides Dark Theme
+        composeRule.onNodeWithContentDescription("Theme: Dark").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(NightModeSetting.ON, nightModeSetting)
         assertTrue(composeRule.onAllNodesWithText("LIGHT THEME").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithText("DARK THEME").assertIsDisplayed()
 
-        composeRule.onNodeWithContentDescription("Dark Mode: Off").performScrollTo().performClick()
+        composeRule.onNodeWithContentDescription("Theme: Light").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(NightModeSetting.OFF, nightModeSetting)
         composeRule.onNodeWithText("LIGHT THEME").assertIsDisplayed()

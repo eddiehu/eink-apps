@@ -62,8 +62,8 @@ fun formatAppearanceSummary(
     if (nonEInkMode != true) {
         return when (nightModeSetting) {
             NightModeSetting.AUTO -> "Auto"
-            NightModeSetting.OFF -> "Off"
-            NightModeSetting.ON -> "On"
+            NightModeSetting.OFF -> "Light"
+            NightModeSetting.ON -> "Dark"
         }
     }
     val activeThemeLabel = if (nightModeSetting.resolveNightMode(isSystemInDarkTheme)) {
@@ -78,10 +78,10 @@ fun formatAppearanceSummary(
     }
 }
 
-private val DARK_MODE_OPTIONS = listOf(
+private val THEME_OPTIONS = listOf(
     NightModeSetting.AUTO to "Auto",
-    NightModeSetting.OFF to "Off",
-    NightModeSetting.ON to "On",
+    NightModeSetting.OFF to "Light",
+    NightModeSetting.ON to "Dark",
 )
 
 private val COMPACT_EINK_ICON_STYLES = listOf(
@@ -90,7 +90,7 @@ private val COMPACT_EINK_ICON_STYLES = listOf(
 )
 
 /**
- * Shared visual Appearance subpage (`Settings -> Appearance`) with inline Dark Mode segmented
+ * Shared visual Appearance subpage (`Settings -> Appearance`) with inline Theme segmented
  * control, conditional Mudita Display Mode selector, 3-column mini-page Light/Dark theme preview
  * cards in Non-E-Ink mode, and visual App Icon preview tiles.
  */
@@ -154,16 +154,16 @@ fun EInkAppearanceScreen(
                         .padding(horizontal = screenPadding.rowHorizontalDp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    EInkSettingSection(title = "DARK MODE", labelGap = 6.dp) {
-                        val selectedIdx = DARK_MODE_OPTIONS
+                    EInkSettingSection(title = "THEME", labelGap = 6.dp) {
+                        val selectedIdx = THEME_OPTIONS
                             .indexOfFirst { it.first == nightModeSetting }
                             .coerceAtLeast(0)
                         AppearanceSegmentedStrip(
-                            options = DARK_MODE_OPTIONS.map { it.second },
+                            options = THEME_OPTIONS.map { it.second },
                             selectedIndex = selectedIdx,
-                            contentDescriptionPrefix = "Dark Mode",
+                            contentDescriptionPrefix = "Theme",
                             onSelect = { idx ->
-                                DARK_MODE_OPTIONS.getOrNull(idx)?.first?.let(onSetNightModeSetting)
+                                THEME_OPTIONS.getOrNull(idx)?.first?.let(onSetNightModeSetting)
                             },
                         )
                     }

@@ -262,7 +262,7 @@ class CameraUiTest {
         composeRule.onNodeWithText("RULE-OF-THIRDS GRID").assertDoesNotExist()
         composeRule.onNodeWithText("3 pending").assertIsDisplayed()
 
-        composeRule.onNodeWithContentDescription("Appearance: Off").performClick()
+        composeRule.onNodeWithContentDescription("Appearance: Light").performClick()
         assertEquals(1, appearanceCalls)
 
         composeRule.onNodeWithText("Develop now").performClick()
