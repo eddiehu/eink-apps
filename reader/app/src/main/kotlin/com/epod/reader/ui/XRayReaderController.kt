@@ -123,6 +123,7 @@ internal class XRayReaderController(
                 xrayState = cur.xrayState.copy(
                     activeTab = XRayTab.CHAPTERS,
                     isOnline = isNetworkOnline(),
+                    isUnmeteredWifi = isNetworkUnmeteredWifi(),
                     recapPage = 0,
                     indexPage = 0,
                     selectedRecentBlockIndex = null,
@@ -896,6 +897,9 @@ internal class XRayReaderController(
 
     private fun isNetworkOnline(): Boolean =
         networkMonitor?.isOnline ?: true
+
+    private fun isNetworkUnmeteredWifi(): Boolean =
+        networkMonitor?.networkStateFlow?.value?.let { it.isConnected && it.isUnmeteredWifi } ?: true
 
     private fun resolveLeftStartCharOffset(state: ReaderUiState): Int {
         val pages = state.paginatedDocument?.pages

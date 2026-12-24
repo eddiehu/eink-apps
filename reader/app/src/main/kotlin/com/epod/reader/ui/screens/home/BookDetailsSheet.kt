@@ -71,6 +71,9 @@ internal fun BookDetailsSheet(
     onDismissXRayCellularConfirm: (() -> Unit)? = null,
     onOpenXRayConfig: (() -> Unit)? = null,
     xrayCellularConfirmIsFullBook: Boolean = false,
+    isOnline: Boolean = true,
+    isUnmeteredWifi: Boolean = true,
+    onIndexNowOnMetered: ((String) -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -319,11 +322,28 @@ internal fun BookDetailsSheet(
                                 targetBlocks != null &&
                                 totalBlocks > 0 &&
                                 targetBlocks < totalBlocks
+                            val isWaitingForNetwork = xrayStatus.isActiveOrPending && !isOnline
+                            val isWaitingForUnmeteredWifi = xrayStatus.isActiveOrPending &&
+                                isOnline &&
+                                !isUnmeteredWifi &&
+                                xrayBookState?.requestedOnCellular == false
                             val xrayStatusText = when (xrayStatus) {
                                 XRayBookIndexStatus.NOT_INDEXED -> if (xrayHasApiKey) "Not indexed" else "Set API key"
                                 XRayBookIndexStatus.QUEUED,
                                 XRayBookIndexStatus.INDEXING,
-                                -> if (isActiveRolling) {
+                                -> if (isWaitingForNetwork) {
+                                    if (totalBlocks > 0) {
+                                        "Offline \u00B7 $completedBlocks/${targetBlocks ?: totalBlocks}"
+                                    } else {
+                                        "Offline \u00B7 queued"
+                                    }
+                                } else if (isWaitingForUnmeteredWifi) {
+                                    if (totalBlocks > 0) {
+                                        "Waiting for Wi-Fi ($completedBlocks/${targetBlocks ?: totalBlocks})"
+                                    } else {
+                                        "Waiting for Wi-Fi"
+                                    }
+                                } else if (isActiveRolling) {
                                     "Indexing $completedBlocks/$targetBlocks (of $totalBlocks)"
                                 } else if (totalBlocks > 0) {
                                     "Indexing $completedBlocks/$totalBlocks"
@@ -437,6 +457,17 @@ internal fun BookDetailsSheet(
                                         }
                                     }
                                 }
+                            }
+                            if (isWaitingForUnmeteredWifi && onIndexNowOnMetered != null) {
+                                EInkButton(
+                                    text = "Index Now",
+                                    onClick = { onIndexNowOnMetered(book.id) },
+                                    filled = true,
+                                    minHeight = 36.dp,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                             if ((isPartialReady && stackRows) || isActiveRolling) {
                                 onIndexFullBookXRay?.let { indexFull ->

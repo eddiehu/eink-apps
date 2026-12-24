@@ -835,8 +835,8 @@ class XRayUiInteractionTest {
 
         composeRule.onNodeWithText("Book updated — re-index").assertIsDisplayed()
         composeRule.onNodeWithText("Re-index").performClick()
-        composeRule.onNodeWithText("Use cellular data?").assertIsDisplayed()
-        composeRule.onNodeWithText("Use Cellular").performClick()
+        composeRule.onNodeWithText("Use metered connection?").assertIsDisplayed()
+        composeRule.onNodeWithText("Index Now").performClick()
         assertEquals(true, cellularChoice)
     }
 
@@ -1109,7 +1109,7 @@ class XRayUiInteractionTest {
         composeRule.onNodeWithText("Offline X-Ray").assertIsDisplayed()
         composeRule.onNodeWithText("Prepare").performClick()
         assertEquals(1, prepareCalls)
-        composeRule.onNodeWithText("Use cellular data?").assertIsDisplayed()
+        composeRule.onNodeWithText("Use metered connection?").assertIsDisplayed()
         composeRule.onNodeWithText("Wi-Fi Only").performClick()
         assertEquals(false, confirmedAllowCellular)
     }
@@ -1522,5 +1522,159 @@ class XRayUiInteractionTest {
         composeRule.onNodeWithText(lastCardName).assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Artifabrian NavaniBioText.").assertIsDisplayed()
+    }
+
+    @Test
+    fun `XRayScreen and BookDetailsSheet display actionable waiting-for-Wi-Fi and offline states`() {
+        val base = previewSampleXRayState(XRayTab.CHAPTERS)
+        val queuedState = XRayBookStateEntity(
+            docId = "book_1",
+            contentHash = "abc",
+            modelId = XRayModelCatalog.FLASH_MODEL_ID,
+            status = XRayBookIndexStatus.QUEUED.name,
+            totalBlocks = 0,
+            completedBlocks = 0,
+            estimatedTokens = 0,
+            updatedAtMs = 1_000L,
+            requestedOnCellular = false,
+            targetBlocks = 8,
+        )
+        var xrayState by mutableStateOf(
+            base.copy(
+                isOnline = true,
+                isUnmeteredWifi = false,
+                bookStatesByDocId = mapOf("book_1" to queuedState),
+                recapSnapshot = base.recapSnapshot!!.copy(
+                    status = XRayBookIndexStatus.QUEUED,
+                    completedBlocks = 0,
+                    totalBlocks = 0,
+                    targetBlocks = 8,
+                    effectiveCutoff = 0,
+                ),
+            ),
+        )
+        var isOnline by mutableStateOf(true)
+        var showDetails by mutableStateOf(false)
+        var detailsBookState by mutableStateOf(queuedState)
+        var detailsUnmetered by mutableStateOf(false)
+        val meteredNowCalls = mutableListOf<String>()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                if (!showDetails) {
+                    XRayScreen(
+                        bookId = "book_1",
+                        bookTitle = "The Way of Kings",
+                        xrayState = xrayState,
+                        isOnline = isOnline,
+                        canRefineOnline = true,
+                        onBack = { showDetails = true },
+                        onOpenConfig = {},
+                        onSelectTab = {},
+                        onStepRecentBlock = {},
+                        onRecapPageChange = {},
+                        onRecapTotalPagesChange = {},
+                        onSearchQueryChanged = {},
+                        onIndexPageChange = {},
+                        onIndexTotalPagesChange = {},
+                        onOpenEntityCard = {},
+                        onDismissEntityCard = {},
+                        onPrepareOrResume = {},
+                        onIndexNowOnMetered = { meteredNowCalls += it },
+                        onPauseIndexing = {},
+                        onClearBookXRay = {},
+                        onConfirmCellular = {},
+                        onDismissCellularConfirm = {},
+                        onRefineCurrentChapter = {},
+                    )
+                } else {
+                    BookDetailsSheet(
+                        book = ReaderDocumentEntity(
+                            id = "book_1",
+                            kind = DocumentKinds.BOOK,
+                            location = DocumentLocations.LATER,
+                            shelf = "currently_reading",
+                            title = "The Way of Kings",
+                            isDownloaded = true,
+                        ),
+                        isDownloading = false,
+                        onSetStatus = { _, _ -> },
+                        onToggleFavorite = {},
+                        onOpenBook = {},
+                        onDownloadBook = {},
+                        onRemoveDownload = {},
+                        onDismiss = {},
+                        xrayBookState = detailsBookState,
+                        xrayHasApiKey = true,
+                        onPrepareOrResumeXRay = {},
+                        onPauseXRay = {},
+                        isOnline = isOnline,
+                        isUnmeteredWifi = detailsUnmetered,
+                        onIndexNowOnMetered = { meteredNowCalls += it },
+                    )
+                }
+            }
+        }
+
+        // 1. Metered Wi-Fi waiting banner + "Queued" pill + "Index Now" button & top-bar menu item
+        composeRule.onNodeWithText("Waiting for unmetered Wi-Fi").assertIsDisplayed()
+        composeRule.onNodeWithText("Connected network is metered").assertIsDisplayed()
+        composeRule.onNodeWithText("Queued").assertIsDisplayed()
+        composeRule.onNodeWithText("Index Now").assertIsDisplayed().performClick()
+        assertEquals(listOf("book_1"), meteredNowCalls)
+
+        composeRule.onNodeWithText("Queued").performClick()
+        composeRule.waitForIdle()
+        // Both header CTA and picker menu item show "Index Now" while menu is open
+        assertEquals(2, composeRule.onAllNodesWithText("Index Now").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Pause Indexing").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("X-Ray indexing status").performClick()
+        composeRule.waitForIdle()
+
+        // 2. Partial progress on metered Wi-Fi shows "Waiting for Wi-Fi (3/8)" and "3/8" pill
+        xrayState = xrayState.copy(
+            bookStatesByDocId = mapOf(
+                "book_1" to queuedState.copy(completedBlocks = 3, totalBlocks = 34, targetBlocks = 8),
+            ),
+            recapSnapshot = xrayState.recapSnapshot!!.copy(
+                completedBlocks = 3,
+                totalBlocks = 34,
+                targetBlocks = 8,
+            ),
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Waiting for Wi-Fi (3/8)").assertIsDisplayed()
+        composeRule.onNodeWithText("3/8").assertIsDisplayed()
+
+        // 3. Offline state shows "Offline" pill, offline banner, and no "Index Now" button
+        isOnline = false
+        xrayState = xrayState.copy(
+            isOnline = false,
+            bookStatesByDocId = mapOf("book_1" to queuedState),
+            recapSnapshot = xrayState.recapSnapshot!!.copy(
+                completedBlocks = 0,
+                totalBlocks = 0,
+                targetBlocks = 8,
+            ),
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Offline").assertIsDisplayed()
+        composeRule.onNodeWithText("Offline — waiting to index").assertIsDisplayed()
+        composeRule.onNodeWithText("Connect to resume indexing").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Index Now").fetchSemanticsNodes().isEmpty())
+
+        // 4. BookDetailsSheet waiting-for-Wi-Fi + "Index Now" vs offline
+        isOnline = true
+        showDetails = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Waiting for Wi-Fi").assertIsDisplayed()
+        composeRule.onNodeWithText("Pause").assertIsDisplayed()
+        composeRule.onNodeWithText("Index Now").assertIsDisplayed().performClick()
+        assertEquals(listOf("book_1", "book_1"), meteredNowCalls)
+
+        isOnline = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Offline · queued").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Index Now").fetchSemanticsNodes().isEmpty())
     }
 }

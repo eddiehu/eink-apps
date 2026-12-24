@@ -73,6 +73,8 @@ import com.epod.reader.ui.XRayUiState
 internal fun formatXRayHeaderBadge(
     snapshot: XRayRecapSnapshot?,
     bookState: XRayBookStateEntity?,
+    isOnline: Boolean = true,
+    isUnmeteredWifi: Boolean = true,
 ): String {
     val status = when {
         snapshot?.isStale == true -> XRayBookIndexStatus.STALE
@@ -88,14 +90,26 @@ internal fun formatXRayHeaderBadge(
         XRayBookIndexStatus.NOT_INDEXED -> "Not Indexed"
         XRayBookIndexStatus.QUEUED,
         XRayBookIndexStatus.INDEXING,
-        -> if (targetBlocks != null && total > 0 && targetBlocks < total) {
+        -> if (!isOnline) {
+            if (total > 0) {
+                "Offline \u00B7 queued ($completed/${targetBlocks ?: total})"
+            } else {
+                "Offline \u2014 waiting to index"
+            }
+        } else if (!isUnmeteredWifi && bookState?.requestedOnCellular == false) {
+            if (total > 0) {
+                "Waiting for Wi-Fi ($completed/${targetBlocks ?: total})"
+            } else {
+                "Waiting for unmetered Wi-Fi"
+            }
+        } else if (targetBlocks != null && total > 0 && targetBlocks < total) {
             "Indexing $completed/$targetBlocks (of $total)"
         } else if (effectiveCutoff > 0 && total > 0) {
             "Indexed through Ch. $effectiveCutoff of $total"
         } else if (total > 0) {
             "Indexing $completed/$total"
         } else {
-            "Indexing…"
+            "Indexing\u2026"
         }
         XRayBookIndexStatus.PAUSED -> if (total > 0) {
             "Paused ($completed/$total)"
@@ -151,6 +165,7 @@ fun XRayScreen(
     onRefineCurrentChapter: () -> Unit,
     modifier: Modifier = Modifier,
     onIndexFullBook: ((String) -> Unit)? = null,
+    onIndexNowOnMetered: ((String) -> Unit)? = null,
     appliedHorizontalCutoutDp: Dp = 0.dp,
     nonEInkMode: Boolean = EInkTheme.style.isTonal,
     hostedInSheet: Boolean = false,
@@ -177,9 +192,15 @@ fun XRayScreen(
             (status == XRayBookIndexStatus.READY && completedBlocks < totalBlocks) ||
                 (status.isActiveOrPending && targetBlocks != null && targetBlocks < totalBlocks)
             )
+    val isWaitingForNetwork = status.isActiveOrPending && !isOnline
+    val isWaitingForUnmeteredWifi = status.isActiveOrPending &&
+        isOnline &&
+        !xrayState.isUnmeteredWifi &&
+        bookState?.requestedOnCellular == false
+    val canIndexNowOnMetered = isWaitingForUnmeteredWifi && onIndexNowOnMetered != null
     var confirmClearBook by remember(bookId) { mutableStateOf(false) }
 
-    LaunchedEffect(status, canIndexFullBook) {
+    LaunchedEffect(status, canIndexFullBook, canIndexNowOnMetered) {
         if (pickerState.activePicker?.id == "xray_index_actions") {
             pickerState.dismiss()
         }
@@ -273,9 +294,17 @@ fun XRayScreen(
                 } else {
                     xrayState.indexTotalPages
                 }
-                val badgeText = formatXRayHeaderBadge(snapshot, bookState)
-                val menuItems = remember(canIndexFullBook, status) {
+                val badgeText = formatXRayHeaderBadge(
+                    snapshot = snapshot,
+                    bookState = bookState,
+                    isOnline = isOnline,
+                    isUnmeteredWifi = xrayState.isUnmeteredWifi,
+                )
+                val menuItems = remember(canIndexNowOnMetered, canIndexFullBook, status) {
                     buildList {
+                        if (canIndexNowOnMetered) {
+                            add(EInkPickerItem(key = "index_now_metered", label = "Index Now"))
+                        }
                         if (canIndexFullBook) {
                             add(EInkPickerItem(key = "index_full_book", label = "Index Full Book"))
                         }
@@ -298,6 +327,7 @@ fun XRayScreen(
                             minWidthDp = 176f,
                             onSelectIndex = { idx ->
                                 when (menuItems.getOrNull(idx)?.key) {
+                                    "index_now_metered" -> onIndexNowOnMetered?.invoke(bookId)
                                     "index_full_book" -> onIndexFullBook?.invoke(bookId)
                                     "pause_indexing" -> onPauseIndexing(bookId)
                                     "clear_xray" -> confirmClearBook = true
@@ -365,10 +395,11 @@ fun XRayScreen(
                         if (status == XRayBookIndexStatus.READY || status.isActiveOrPending) {
                             when {
                                 status.isActiveOrPending -> {
-                                    val statusLabel = if (totalBlocks == 0) {
-                                        "Indexing"
-                                    } else {
-                                        "$completedBlocks/${targetBlocks ?: totalBlocks}"
+                                    val statusLabel = when {
+                                        totalBlocks > 0 -> "$completedBlocks/${targetBlocks ?: totalBlocks}"
+                                        isWaitingForNetwork -> "Offline"
+                                        isWaitingForUnmeteredWifi -> "Queued"
+                                        else -> "Indexing"
                                     }
                                     EInkButton(
                                         text = statusLabel,
@@ -438,7 +469,9 @@ fun XRayScreen(
             val showActionRequiredHeader = status == XRayBookIndexStatus.NOT_INDEXED ||
                 status == XRayBookIndexStatus.PAUSED ||
                 status == XRayBookIndexStatus.FAILED ||
-                status == XRayBookIndexStatus.STALE
+                status == XRayBookIndexStatus.STALE ||
+                isWaitingForUnmeteredWifi ||
+                isWaitingForNetwork
 
             Column(
                 modifier = Modifier
@@ -466,7 +499,21 @@ fun XRayScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (status == XRayBookIndexStatus.NOT_INDEXED) {
+                            if (isWaitingForUnmeteredWifi) {
+                                BasicText(
+                                    text = "Connected network is metered",
+                                    style = EInkTypography.caption.copy(color = colors.inkSecondary),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else if (isWaitingForNetwork) {
+                                BasicText(
+                                    text = "Connect to resume indexing",
+                                    style = EInkTypography.caption.copy(color = colors.inkSecondary),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else if (status == XRayBookIndexStatus.NOT_INDEXED) {
                                 xrayState.indexingEstimate?.let { est ->
                                     val tokLabel = if (est.estimatedTotalTokens >= 1000) {
                                         "~${est.estimatedTotalTokens / 1000}k tokens"
@@ -486,8 +533,21 @@ fun XRayScreen(
                             }
                         }
 
-                        when (status) {
-                            XRayBookIndexStatus.PAUSED -> {
+                        when {
+                            isWaitingForUnmeteredWifi -> {
+                                if (onIndexNowOnMetered != null) {
+                                    EInkButton(
+                                        text = "Index Now",
+                                        onClick = { onIndexNowOnMetered(bookId) },
+                                        filled = true,
+                                        minHeight = 36.dp,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                    )
+                                }
+                            }
+                            isWaitingForNetwork -> Unit
+                            status == XRayBookIndexStatus.PAUSED -> {
                                 EInkButton(
                                     text = "Resume",
                                     onClick = { onPrepareOrResume(bookId) },
@@ -506,10 +566,9 @@ fun XRayScreen(
                                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                                 )
                             }
-                            XRayBookIndexStatus.NOT_INDEXED,
-                            XRayBookIndexStatus.FAILED,
-                            XRayBookIndexStatus.STALE,
-                            -> {
+                            status == XRayBookIndexStatus.NOT_INDEXED ||
+                            status == XRayBookIndexStatus.FAILED ||
+                            status == XRayBookIndexStatus.STALE -> {
                                 if (!xrayState.hasApiKey) {
                                     EInkButton(
                                         text = "Set API Key",

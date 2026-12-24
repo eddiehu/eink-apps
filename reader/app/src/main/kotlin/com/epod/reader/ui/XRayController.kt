@@ -70,12 +70,15 @@ internal class XRayController(
             networkMonitor?.let { monitor ->
                 launch {
                     monitor.networkStateFlow
-                        .map { it.isConnected }
+                        .map { it.isConnected to it.isUnmeteredWifi }
                         .distinctUntilChanged()
-                        .collect { online ->
+                        .collect { (online, unmeteredWifi) ->
                             updateState { cur ->
                                 cur.copy(
-                                    xrayState = cur.xrayState.copy(isOnline = online),
+                                    xrayState = cur.xrayState.copy(
+                                        isOnline = online,
+                                        isUnmeteredWifi = online && unmeteredWifi,
+                                    ),
                                     wordLookupSheet = cur.wordLookupSheet?.copy(isOnline = online),
                                 )
                             }

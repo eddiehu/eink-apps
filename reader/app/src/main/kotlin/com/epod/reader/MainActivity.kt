@@ -469,6 +469,7 @@ private fun ReaderAppShell(
                             onDismissEntityCard = viewModel::dismissXRayEntityCard,
                             onPrepareOrResume = { id -> viewModel.prepareOrResumeXRay(id) },
                             onIndexFullBook = { id -> viewModel.indexFullBookXRay(id) },
+                            onIndexNowOnMetered = { id -> viewModel.prepareOrResumeXRay(id, allowCellular = true) },
                             onPauseIndexing = viewModel::pauseXRayIndexing,
                             onClearBookXRay = viewModel::clearBookXRay,
                             onConfirmCellular = { allow ->
@@ -689,6 +690,9 @@ private fun ReaderAppShell(
                             },
                             onDismissXRayCellularConfirm = viewModel::dismissXRayCellularConfirm,
                             onOpenXRayConfig = viewModel::openXRayConfig,
+                            isOnline = state.isNetworkOnline,
+                            isUnmeteredWifi = state.isUnmeteredWifi,
+                            onIndexNowOnMeteredXRay = { id -> viewModel.prepareOrResumeXRay(id, allowCellular = true) },
                         )
                     }
 

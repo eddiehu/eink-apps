@@ -1176,6 +1176,7 @@ class XRayControllerAndViewModelTest {
         val paginated: PaginatedDocument,
         val repo: XRayIndexRepository,
         val baseXRayDao: InMemoryXRayDao,
+        val scheduler: RecordingXRaySchedulerPort,
     )
 
     private fun createRollingXRayFixture(
@@ -1226,6 +1227,7 @@ class XRayControllerAndViewModelTest {
             layoutMetrics = PageLayoutMetrics(false, 20, 20, 0, 440, 20),
         )
         val baseXRayDao = InMemoryXRayDao()
+        val scheduler = RecordingXRaySchedulerPort()
         val repo = XRayIndexRepository(
             documentDao = docDao,
             xrayDao = baseXRayDao,
@@ -1234,11 +1236,11 @@ class XRayControllerAndViewModelTest {
             preferences = prefs,
             llmClient = llm,
             networkMonitor = net,
-            scheduler = RecordingXRaySchedulerPort(),
+            scheduler = scheduler,
             parseBookTextOnly = { parsed },
             ioDispatcher = testDispatcher,
         )
-        return RollingXRayFixture(book, parsed, paginated, repo, baseXRayDao)
+        return RollingXRayFixture(book, parsed, paginated, repo, baseXRayDao, scheduler)
     }
 
     @Test
@@ -1536,6 +1538,101 @@ class XRayControllerAndViewModelTest {
                 assertNotNull(multiSheet)
                 assertEquals("jari_concept", multiSheet!!.matchedEntity?.entityId)
                 assertEquals(listOf("jari_concept", "thale_pavitar"), multiSheet.matchedEntities.map { it.entityId })
+            } finally {
+                controllerScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `metered network propagates isUnmeteredWifi false and prepareOrResumeXRay allowCellular true upgrades queued rolling and full books preserving targetBlocks`() {
+        val tempDir = tempFolder.newFolder("xray_metered_wifi_test")
+        val testDispatcher = StandardTestDispatcher()
+        runTest(testDispatcher) {
+            val controllerScope = CoroutineScope(SupervisorJob() + testDispatcher)
+            try {
+                val store = AndroidXRayCredentialStore { EphemeralMemorySharedPreferences() }.apply {
+                    setGeminiApiKey("AIzaSyMeteredWifiKey1234567890")
+                }
+                val prefs = InMemoryAppPreferences()
+                val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
+                val docDao = InMemoryReaderDocumentDao()
+                val fx = createRollingXRayFixture(tempDir, testDispatcher, store, prefs, net, docDao = docDao, baseDocDao = docDao)
+                var state = ReaderUiState(
+                    route = AppRoute.Reader(fx.book.id),
+                    activeDoc = fx.book,
+                    parsedDocument = fx.parsed,
+                    paginatedDocument = fx.paginated,
+                    currentReaderPage = 0,
+                    xrayState = XRayUiState(hasApiKey = true, isOnline = true, isUnmeteredWifi = true),
+                )
+                val controller = XRayController(
+                    scope = controllerScope,
+                    preferences = prefs,
+                    networkMonitor = net,
+                    credentialStoreProvider = { store },
+                    repositoryProvider = { fx.repo },
+                    currentState = { state },
+                    updateState = { state = it(state) },
+                    ioDispatcher = testDispatcher,
+                    defaultDispatcher = testDispatcher,
+                )
+                controller.startObservingAfterCoreReady(MutableStateFlow(true))
+                runCurrent()
+
+                // Metered network propagates isUnmeteredWifi = false to XRayUiState
+                assertTrue(state.xrayState.isOnline)
+                assertFalse(state.xrayState.isUnmeteredWifi)
+
+                // openXRay also reflects metered network state
+                controller.openXRay(fx.book.id)
+                advanceUntilIdle()
+                assertTrue(state.xrayState.isOnline)
+                assertFalse(state.xrayState.isUnmeteredWifi)
+
+                // prepareOrResumeXRay without explicit allowCellular prompts confirmation on metered network
+                controller.prepareOrResumeXRay(fx.book.id)
+                assertEquals(fx.book.id, state.xrayState.cellularConfirmDocId)
+                assertFalse(state.xrayState.cellularConfirmIsFullBook)
+
+                // Queuing Wi-Fi Only stores requestedOnCellular = false and schedules unmetered job
+                controller.confirmCellular(fx.book.id, allowCellular = false)
+                advanceUntilIdle()
+                val queuedRolling = fx.baseXRayDao.getBookState(fx.book.id)!!
+                assertEquals(XRayBookIndexStatus.QUEUED, queuedRolling.resolvedStatus)
+                assertFalse(queuedRolling.requestedOnCellular)
+                assertEquals(8, queuedRolling.targetBlocks)
+                assertTrue(fx.scheduler.scheduleCalls.last().requiresUnmetered)
+
+                // Upgrading rolling-window queued book with allowCellular = true sets requestedOnCellular = true,
+                // reschedules with requiresUnmetered = false, and preserves targetBlocks = 8
+                controller.prepareOrResumeXRay(fx.book.id, allowCellular = true)
+                advanceUntilIdle()
+                val upgradedRolling = fx.baseXRayDao.getBookState(fx.book.id)!!
+                assertEquals(XRayBookIndexStatus.QUEUED, upgradedRolling.resolvedStatus)
+                assertTrue(upgradedRolling.requestedOnCellular)
+                assertEquals(8, upgradedRolling.targetBlocks)
+                assertFalse(fx.scheduler.scheduleCalls.last().requiresUnmetered)
+
+                // Reset and queue full-book on Wi-Fi Only (targetBlocks == null, requestedOnCellular = false),
+                // then upgrade via prepareOrResumeXRay(allowCellular = true) and verify targetBlocks remains null
+                controller.clearBookXRay(fx.book.id)
+                advanceUntilIdle()
+                controller.indexFullBook(fx.book.id, allowCellular = false)
+                advanceUntilIdle()
+                val queuedFull = fx.baseXRayDao.getBookState(fx.book.id)!!
+                assertEquals(XRayBookIndexStatus.QUEUED, queuedFull.resolvedStatus)
+                assertFalse(queuedFull.requestedOnCellular)
+                assertNull(queuedFull.targetBlocks)
+                assertTrue(fx.scheduler.scheduleCalls.last().requiresUnmetered)
+
+                controller.prepareOrResumeXRay(fx.book.id, allowCellular = true)
+                advanceUntilIdle()
+                val upgradedFull = fx.baseXRayDao.getBookState(fx.book.id)!!
+                assertEquals(XRayBookIndexStatus.QUEUED, upgradedFull.resolvedStatus)
+                assertTrue(upgradedFull.requestedOnCellular)
+                assertNull(upgradedFull.targetBlocks)
+                assertFalse(fx.scheduler.scheduleCalls.last().requiresUnmetered)
             } finally {
                 controllerScope.cancel()
             }

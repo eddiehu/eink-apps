@@ -215,6 +215,9 @@ fun HomeScreen(
     onConfirmXRayCellular: ((String, Boolean) -> Unit)? = null,
     onDismissXRayCellularConfirm: (() -> Unit)? = null,
     onOpenXRayConfig: (() -> Unit)? = null,
+    isOnline: Boolean = true,
+    isUnmeteredWifi: Boolean = true,
+    onIndexNowOnMeteredXRay: ((String) -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val articleCharsPerMinute =
@@ -1027,6 +1030,9 @@ fun HomeScreen(
                         openCfg()
                     }
                 },
+                isOnline = isOnline,
+                isUnmeteredWifi = isUnmeteredWifi,
+                onIndexNowOnMetered = onIndexNowOnMeteredXRay,
             )
         }
 

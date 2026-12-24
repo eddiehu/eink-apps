@@ -180,6 +180,7 @@ data class WordLookupSheetState(
 data class XRayUiState(
     val hasApiKey: Boolean = false,
     val isOnline: Boolean = true,
+    val isUnmeteredWifi: Boolean = true,
     val modelId: String = XRayModelCatalog.DEFAULT_MODEL_ID,
     val thinkingLevel: XRayThinkingLevel = XRayThinkingLevel.AUTO,
     val autoIndexOnWifi: Boolean = false,

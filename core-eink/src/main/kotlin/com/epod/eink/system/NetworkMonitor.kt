@@ -85,12 +85,10 @@ class AndroidNetworkMonitor(context: Context) : NetworkMonitor {
     companion object {
         internal fun networkStateFromCapabilities(caps: NetworkCapabilities): NetworkState {
             val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            val isWifiOrEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
             val isUnmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             return NetworkState(
                 isConnected = hasInternet,
-                isUnmeteredWifi = hasInternet && (isWifiOrEthernet || isUnmetered),
+                isUnmeteredWifi = hasInternet && isUnmetered,
             )
         }
     }

@@ -1119,20 +1119,20 @@ internal fun XRayCellularConfirmDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 BasicText(
-                    text = "Use cellular data?",
+                    text = "Use metered connection?",
                     style = EInkTypography.headerTitle.copy(color = colors.ink),
                 )
                 BasicText(
                     text = if (isFullBook) {
-                        "Unmetered Wi-Fi is not connected. Index the full book now on cellular data or queue for Wi-Fi?"
+                        "Unmetered Wi-Fi is not connected. Index the full book now on this connection or queue for Wi-Fi?"
                     } else {
-                        "Unmetered Wi-Fi is not connected. Prepare X-Ray now on cellular data or queue for Wi-Fi?"
+                        "Unmetered Wi-Fi is not connected. Prepare X-Ray now on this connection or queue for Wi-Fi?"
                     },
                     style = EInkTypography.body.copy(color = colors.inkSecondary),
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 EInkButton(
-                    text = "Use Cellular",
+                    text = "Index Now",
                     onClick = onUseCellular,
                     filled = true,
                     minHeight = 40.dp,
