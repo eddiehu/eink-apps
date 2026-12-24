@@ -2657,5 +2657,38 @@ class ContentDownloadManagerTest {
         val overCap = dm.resolveArticleImageForDisplay(docId, "https://cdn.example.com/over_cap.png", cappedSeen)
         assertNull(overCap.localPath)
         assertEquals(com.epod.reader.engine.ImageUnavailableReason.UNAVAILABLE, overCap.unavailableReason)
+
+        // Expired .fail2 marker falls back to NOT_CACHED and hasFreshInlineFailureMarkers returns false
+        val expiredDocId = "expired_fail_doc"
+        val expiredFailUrl = "https://cdn.example.com/expired.png"
+        dm.articleInlineFailMarkerFile(expiredDocId, expiredFailUrl).apply {
+            parentFile?.mkdirs()
+            SafeKey.writeTextAtomically(
+                this,
+                (DEFAULT_TEST_NOW_MS - ContentDownloadManager.FAILURE_MARKER_TTL_MS - 1L).toString(),
+            )
+        }
+        assertFalse(dm.hasFreshInlineFailureMarkers(expiredDocId))
+        val expiredResolved = dm.resolveArticleImageForDisplay(expiredDocId, expiredFailUrl, HashSet())
+        assertNull(expiredResolved.localPath)
+        assertEquals(com.epod.reader.engine.ImageUnavailableReason.NOT_CACHED, expiredResolved.unavailableReason)
+
+        // Cached images (localPath != null) count toward seenRemoteUrls for MAX_INLINE_IMAGES_PER_ARTICLE
+        val capDocId = "cached_cap_doc"
+        val capSeen = HashSet<String>()
+        val pngBytes = ReaderTestFixtures.makeValidPngHeader(12, 12)
+        for (i in 1..ContentDownloadManager.MAX_INLINE_IMAGES_PER_ARTICLE) {
+            val cachedUrl = "https://cdn.example.com/cached_$i.png"
+            dm.articleInlineImageFile(capDocId, cachedUrl).apply {
+                parentFile?.mkdirs()
+                writeBytes(pngBytes)
+            }
+            val resolved = dm.resolveArticleImageForDisplay(capDocId, cachedUrl, capSeen)
+            assertNotNull(resolved.localPath)
+        }
+        assertEquals(ContentDownloadManager.MAX_INLINE_IMAGES_PER_ARTICLE, capSeen.size)
+        val afterCachedCap = dm.resolveArticleImageForDisplay(capDocId, "https://cdn.example.com/extra_uncached.png", capSeen)
+        assertNull(afterCachedCap.localPath)
+        assertEquals(com.epod.reader.engine.ImageUnavailableReason.UNAVAILABLE, afterCachedCap.unavailableReason)
     }
 }

@@ -158,6 +158,24 @@ class ReaderImagePlaceholderTest {
                 allowMultiline = false,
             ),
         )
+        // Downloading while online also takes precedence over isWifiOnlyBlocked
+        assertEquals(
+            "Downloading image\u2026",
+            resolveImagePlaceholderText(
+                localPath = null,
+                decodeState = null,
+                unavailableReason = ImageUnavailableReason.NOT_CACHED,
+                isAnimated = false,
+                alt = "Wifi alt",
+                title = null,
+                loadContext = ReaderImageLoadContext(
+                    isDownloadingImages = true,
+                    isOnline = true,
+                    isWifiOnlyBlocked = true,
+                ),
+                allowMultiline = true,
+            ),
+        )
     }
 
     @Test

@@ -674,8 +674,7 @@ private fun EInkImageViewerBody(
                 }
             }
 
-            val tileBitmap by produceState<DecodedBitmapState?>(
-                initialValue = warmTileBitmap,
+            val tileBitmapState = remember(
                 localPath,
                 activeTile,
                 isFullImageTile,
@@ -684,12 +683,20 @@ private fun EInkImageViewerBody(
                 expectedSrcW,
                 expectedSrcH,
             ) {
-                value = warmTileBitmap
+                mutableStateOf(warmTileBitmap)
+            }
+            LaunchedEffect(
+                localPath,
+                activeTile,
+                isFullImageTile,
+                maxOutW,
+                maxOutH,
+                expectedSrcW,
+                expectedSrcH,
+            ) {
                 if (localPath.isNullOrBlank()) {
-                    value = null
-                } else if (warmTileBitmap is DecodedBitmapState.Loaded) {
-                    value = warmTileBitmap
-                } else {
+                    tileBitmapState.value = null
+                } else if (warmTileBitmap !is DecodedBitmapState.Loaded) {
                     val loaded = withContext(Dispatchers.IO) {
                         val bmp = if (isFullImageTile && srcW <= 2048 && srcH <= 2048) {
                             loadInlineImageBitmap(localPath)
@@ -719,9 +726,10 @@ private fun EInkImageViewerBody(
                         }
                         bmp?.let { DecodedBitmapState.Loaded(it.asImageBitmap()) } ?: DecodedBitmapState.Failed
                     }
-                    value = loaded
+                    tileBitmapState.value = loaded
                 }
             }
+            val tileBitmap = tileBitmapState.value
 
             val tileDescription = remember(safeRow, safeCol, grid.rowCount, grid.colCount, zoomMode, rotated90) {
                 "Image view ${zoomMode.label}, tile ${safeRow + 1} of ${grid.rowCount}" +
@@ -849,6 +857,8 @@ private fun EInkImageViewerBody(
                                     color = colors.inkSecondary,
                                     textAlign = TextAlign.Center,
                                 ),
+                                maxLines = 6,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(16.dp),
                             )
                         } else {
@@ -1271,8 +1281,17 @@ private fun NonEInkImageViewerBody(
                                         expectedSrcH,
                                     )?.asImageBitmap()
                                 }
-                                val stripBmp by produceState<ImageBitmap?>(
-                                    initialValue = warmStrip,
+                                val stripBmpState = remember(
+                                    localPath,
+                                    strip,
+                                    maxOutW,
+                                    maxOutH,
+                                    expectedSrcW,
+                                    expectedSrcH,
+                                ) {
+                                    mutableStateOf(warmStrip)
+                                }
+                                LaunchedEffect(
                                     localPath,
                                     strip,
                                     maxOutW,
@@ -1282,7 +1301,6 @@ private fun NonEInkImageViewerBody(
                                 ) {
                                     if (warmStrip != null) {
                                         stripLoadResults[strip.rowIndex] = true
-                                        value = warmStrip
                                     } else {
                                         val loaded = withContext(Dispatchers.IO) {
                                             loadInlineImageRegionBitmap(
@@ -1298,9 +1316,10 @@ private fun NonEInkImageViewerBody(
                                             )?.asImageBitmap()
                                         }
                                         stripLoadResults[strip.rowIndex] = loaded != null
-                                        value = loaded
+                                        stripBmpState.value = loaded
                                     }
                                 }
+                                val stripBmp = stripBmpState.value
                                 Canvas(
                                     modifier = Modifier
                                         .width(itemWidthDp)
@@ -1365,6 +1384,8 @@ private fun NonEInkImageViewerBody(
                                         color = colors.inkSecondary,
                                         textAlign = TextAlign.Center,
                                     ),
+                                    maxLines = 6,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(16.dp),
                                 )
                             }
@@ -1391,21 +1412,26 @@ private fun NonEInkImageViewerBody(
                         bmp?.let { DecodedBitmapState.Loaded(it.asImageBitmap()) } ?: DecodedBitmapState.Loading
                     }
                 }
-                val fullBmp by produceState<DecodedBitmapState?>(
-                    initialValue = warmFull,
+                val fullBmpState = remember(
                     localPath,
                     srcW,
                     srcH,
                     expectedSrcW,
                     expectedSrcH,
                 ) {
-                    value = warmFull
+                    mutableStateOf(warmFull)
+                }
+                LaunchedEffect(
+                    localPath,
+                    srcW,
+                    srcH,
+                    expectedSrcW,
+                    expectedSrcH,
+                ) {
                     if (localPath.isNullOrBlank()) {
-                        value = null
-                    } else if (warmFull is DecodedBitmapState.Loaded) {
-                        value = warmFull
-                    } else {
-                        value = withContext(Dispatchers.IO) {
+                        fullBmpState.value = null
+                    } else if (warmFull !is DecodedBitmapState.Loaded) {
+                        fullBmpState.value = withContext(Dispatchers.IO) {
                             val bmp = loadInlineImageBitmap(localPath)
                                 ?: loadInlineImageRegionBitmap(
                                     localPath,
@@ -1422,6 +1448,7 @@ private fun NonEInkImageViewerBody(
                         }
                     }
                 }
+                val fullBmp = fullBmpState.value
 
                 Box(
                     modifier = gestureModifier,
@@ -1497,6 +1524,8 @@ private fun NonEInkImageViewerBody(
                                     color = colors.inkSecondary,
                                     textAlign = TextAlign.Center,
                                 ),
+                                maxLines = 6,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(16.dp),
                             )
                         } else {

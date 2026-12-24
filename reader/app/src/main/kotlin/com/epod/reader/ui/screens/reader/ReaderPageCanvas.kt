@@ -657,14 +657,12 @@ internal fun ReaderPageView(
         }
     }
 
-    val decodedImages by produceState<Map<ImageDecodeRequest, DecodedBitmapState>>(
-        initialValue = warmBitmaps,
-        key1 = pageImageRequests,
-        key2 = nonEInkMode,
-    ) {
-        value = warmBitmaps
+    val decodedImagesState = remember(pageImageRequests, nonEInkMode) {
+        mutableStateOf(warmBitmaps)
+    }
+    LaunchedEffect(pageImageRequests, nonEInkMode) {
         if (pageImageRequests.isEmpty()) {
-            value = emptyMap()
+            decodedImagesState.value = emptyMap()
         } else {
             val missingRequests = pageImageRequests.filter { warmBitmaps[it] !is DecodedBitmapState.Loaded }
             if (missingRequests.isNotEmpty()) {
@@ -694,10 +692,11 @@ internal fun ReaderPageView(
                         }
                     }
                 }
-                value = warmBitmaps + loadedMissing
+                decodedImagesState.value = warmBitmaps + loadedMissing
             }
         }
     }
+    val decodedImages = decodedImagesState.value
 
     val pageAccessibilitySummary = remember(page) {
         page.items

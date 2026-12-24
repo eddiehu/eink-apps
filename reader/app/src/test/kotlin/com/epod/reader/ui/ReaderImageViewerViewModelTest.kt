@@ -2,11 +2,13 @@ package com.epod.reader.ui
 
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
+import com.epod.reader.data.ResolvedTabBackend
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.ImageUnavailableReason
 import com.epod.reader.hasActiveReaderOverlay
@@ -18,6 +20,7 @@ import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.InMemoryAppPreferences
 import com.epod.reader.testutil.InMemoryOutboxDao
 import com.epod.reader.testutil.InMemoryReaderDocumentDao
+import com.epod.reader.testutil.ReaderTestFixtures
 import com.epod.reader.testutil.TestSyncHarness
 import com.epod.reader.testutil.testNormalizedDocument
 import com.epod.reader.ui.screens.shouldShowReaderOverlayDismissScrim
@@ -245,5 +248,229 @@ class ReaderImageViewerViewModelTest : ReaderViewModelTestBase() {
         runCurrent()
         assertFalse(vm.uiState.value.readerImageLoadContext.isOnline)
         assertFalse(vm.uiState.value.readerImageLoadContext.isWifiOnlyBlocked)
+    }
+
+    @Test
+    fun overlappingBackfillAndReload_keepsIsDownloadingImagesUntilLastJobRefreshesDoc() = runTest(testDispatcher) {
+        val imgUrl = "https://example.com/overlap.png"
+        val html = "<p>Body</p><img src=\"$imgUrl\" alt=\"Overlap alt\"/>"
+        val laterBackend = FakeLaterBackend(
+            docById = mutableMapOf(
+                "overlap_doc" to testNormalizedDocument(
+                    remoteId = "overlap_doc",
+                    tabSlot = TabSlot.LATER,
+                    location = NormalizedArticleLocation.LATER,
+                    title = "Overlap Doc",
+                    author = "Dana",
+                    htmlContent = html,
+                ),
+            ),
+        )
+        val firstGate = CompletableDeferred<Unit>()
+        val secondGate = CompletableDeferred<Unit>()
+        var streamCalls = 0
+        val assetDownloader = FakeAssetDownloader(
+            failDownloadStatusByUrl = mutableMapOf(imgUrl to 404),
+            onStreamHook = { url ->
+                if (url == imgUrl) {
+                    streamCalls++
+                    if (streamCalls == 1) firstGate.await() else secondGate.await()
+                }
+            },
+        )
+        val entity = ReaderDocumentEntity(
+            id = "overlap_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Overlap Doc",
+            author = "Dana",
+            isDownloaded = false,
+        )
+        val harness = createHarness(
+            laterBackend = laterBackend,
+            assetDownloader = assetDownloader,
+            initialDocs = listOf(entity),
+        )
+        val vm = harness.viewModel
+        advanceUntilIdle()
+
+        vm.openDocument(entity)
+        runCurrent()
+        assertTrue(vm.uiState.value.isDownloadingImages)
+        assertEquals(1, streamCalls)
+
+        // Trigger overlapping reloadActiveDocumentImagesIfOpen() via setNonEInkMode while first backfill is in-flight
+        vm.setNonEInkMode(true)
+        runCurrent()
+        assertTrue(vm.uiState.value.isDownloadingImages)
+        assertEquals(2, streamCalls)
+
+        // Complete first backfill while reloadActiveDocumentImagesIfOpen() is still waiting on secondGate
+        firstGate.complete(Unit)
+        runCurrent()
+        assertTrue(
+            "isDownloadingImages must stay true while overlapping reload job is active",
+            vm.uiState.value.isDownloadingImages,
+        )
+
+        // Complete second backfill -> clears isDownloadingImages and refreshes parsedDocument
+        secondGate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isDownloadingImages)
+        val refreshedImg = vm.uiState.value.parsedDocument!!.blocks.filterIsInstance<DocBlock.ImageBlock>().single()
+        assertEquals(ImageUnavailableReason.DOWNLOAD_FAILED, refreshedImg.unavailableReason)
+    }
+
+    @Test
+    fun reloadActiveDocumentImagesViaSetNonEInkMode_tracksIsDownloadingImagesAndRefreshesDoc() = runTest(testDispatcher) {
+        val imgUrl = "https://example.com/reload_img.png"
+        val html = "<p>Cached article</p><img src=\"$imgUrl\" alt=\"Reload alt\"/>"
+        val gate = CompletableDeferred<Unit>()
+        val assetDownloader = FakeAssetDownloader(
+            binaryAssets = mutableMapOf(imgUrl to ReaderTestFixtures.makeValidPngHeader(120, 80)),
+            onStreamHook = { url ->
+                if (url == imgUrl) gate.await()
+            },
+        )
+        var initialEntity = ReaderDocumentEntity(
+            id = "reload_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Reload Doc",
+            author = "Dana",
+            isDownloaded = true,
+        )
+        val harness = createHarness(
+            assetDownloader = assetDownloader,
+            initialDocs = listOf(initialEntity),
+        )
+        val htmlFile = harness.downloadManager.articleHtmlFile("reload_doc").apply {
+            parentFile?.mkdirs()
+            writeText(html)
+        }
+        initialEntity = initialEntity.copy(localContentPath = htmlFile.absolutePath)
+        harness.documentDao.upsert(initialEntity)
+
+        // Open while offline first so initial backfill does not run
+        harness.networkMonitor.setState(isConnected = false, isUnmeteredWifi = false)
+        val vm = harness.viewModel
+        advanceUntilIdle()
+
+        vm.openDocument(initialEntity)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isDownloadingImages)
+        assertNull(vm.uiState.value.parsedDocument!!.blocks.filterIsInstance<DocBlock.ImageBlock>().single().localPath)
+
+        // Go back online and toggle non-E-Ink mode -> triggers reloadActiveDocumentImagesIfOpen()
+        harness.networkMonitor.setState(isConnected = true, isUnmeteredWifi = true)
+        vm.setNonEInkMode(true)
+        runCurrent()
+        assertTrue(vm.uiState.value.isDownloadingImages)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isDownloadingImages)
+        val refreshedImg = vm.uiState.value.parsedDocument!!.blocks.filterIsInstance<DocBlock.ImageBlock>().single()
+        assertNotNull(refreshedImg.localPath)
+    }
+
+    @Test
+    fun cachedArticleOnMeteredCellularWithWifiOnly_doesNotAutoBackfillAndMarksWifiOnlyBlocked() = runTest(testDispatcher) {
+        val imgUrl = "https://example.com/wifi_blocked.png"
+        val html = "<p>Cached article</p><img src=\"$imgUrl\" alt=\"Wifi alt\"/>"
+        var streamCalled = false
+        val assetDownloader = FakeAssetDownloader(
+            binaryAssets = mutableMapOf(imgUrl to ReaderTestFixtures.makeValidPngHeader(80, 60)),
+            onStreamHook = { streamCalled = true },
+        )
+        val entity = ReaderDocumentEntity(
+            id = "wifi_blocked_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Wifi Blocked Doc",
+            author = "Dana",
+            isDownloaded = true,
+        )
+        val harness = createHarness(
+            assetDownloader = assetDownloader,
+            initialDocs = listOf(entity),
+            downloadManagerOverride = { syncHarness ->
+                ContentDownloadManager(
+                    filesRootDir = syncHarness.filesDir,
+                    cacheRootDir = syncHarness.cacheDir,
+                    assetDownloader = assetDownloader,
+                    resolveBackend = { tab, accountId ->
+                        val acc = syncHarness.accountStore.accountFor(accountId) ?: return@ContentDownloadManager null
+                        ResolvedTabBackend(
+                            account = acc,
+                            feedBackend = if (tab == TabSlot.FEED) syncHarness.feedBackend else null,
+                            laterBackend = if (tab == TabSlot.LATER) syncHarness.laterBackend else null,
+                            booksBackend = if (tab == TabSlot.BOOKS) syncHarness.booksBackend else null,
+                        )
+                    },
+                    documentDao = syncHarness.documentDao,
+                    artworkRepository = syncHarness.artworkRepository,
+                    ioDispatcher = testDispatcher,
+                    canAutoBackfill = {
+                        syncHarness.networkMonitor.canDownload(
+                            wifiOnly = syncHarness.preferences.wifiOnlyDownloadsFlow.value,
+                        )
+                    },
+                )
+            },
+        )
+        val htmlFile = harness.downloadManager.articleHtmlFile("wifi_blocked_doc").apply {
+            parentFile?.mkdirs()
+            writeText(html)
+        }
+        val readyEntity = entity.copy(localContentPath = htmlFile.absolutePath)
+        harness.documentDao.upsert(readyEntity)
+        harness.preferences.setWifiOnlyDownloads(true)
+        harness.networkMonitor.setState(isConnected = true, isUnmeteredWifi = false)
+
+        val vm = harness.viewModel
+        advanceUntilIdle()
+        vm.openDocument(readyEntity)
+        advanceUntilIdle()
+
+        assertFalse(streamCalled)
+        assertFalse(vm.uiState.value.isDownloadingImages)
+        assertTrue(vm.uiState.value.readerImageLoadContext.isOnline)
+        assertTrue(vm.uiState.value.readerImageLoadContext.isWifiOnlyBlocked)
+    }
+
+    @Test
+    fun openingBook_setsIsLocalBookAndKeepsIsDownloadingImagesFalse() = runTest(testDispatcher) {
+        val epubBytes = ReaderTestFixtures.minimalEpubBytes(
+            title = "Local Book",
+            chapters = listOf("Ch1" to "<html><body><p>Hello</p><img src=\"images/missing.png\"/></body></html>"),
+            includeNav = false,
+        )
+        val bookEntity = ReaderDocumentEntity(
+            id = "local_book_doc",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Local Book",
+            author = "Dana",
+            isDownloaded = true,
+        )
+        val harness = createHarness(initialDocs = listOf(bookEntity))
+        val epubFile = harness.downloadManager.bookEpubFile("local_book_doc").apply {
+            parentFile?.mkdirs()
+            writeBytes(epubBytes)
+        }
+        val readyBook = bookEntity.copy(localContentPath = epubFile.absolutePath)
+        harness.documentDao.upsert(readyBook)
+
+        val vm = harness.viewModel
+        advanceUntilIdle()
+        vm.openDocument(readyBook)
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.readerImageLoadContext.isLocalBook)
+        assertFalse(vm.uiState.value.isDownloadingImages)
+        assertFalse(vm.uiState.value.readerImageLoadContext.isDownloadingImages)
+        val img = vm.uiState.value.parsedDocument!!.blocks.filterIsInstance<DocBlock.ImageBlock>().single()
+        assertEquals(ImageUnavailableReason.UNAVAILABLE, img.unavailableReason)
     }
 }

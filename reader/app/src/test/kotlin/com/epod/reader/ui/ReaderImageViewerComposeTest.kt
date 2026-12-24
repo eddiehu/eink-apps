@@ -6,6 +6,7 @@ import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.doubleClick
@@ -470,5 +471,157 @@ class ReaderImageViewerComposeTest {
         composeRule.onNodeWithContentDescription("Close image viewer").performClick()
         composeRule.waitForIdle()
         assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun readerScreen_forwardsNonDefaultImageLoadContextToImageViewerSheet() {
+        val parsed = ParsedDocument.create(
+            docId = "screen_ctx_doc",
+            title = "Screen Context Test",
+            author = "Tester",
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("Intro line.")),
+                DocBlock.ImageBlock(
+                    src = "https://example.com/downloading.png",
+                    alt = "Should be hidden while downloading",
+                    title = null,
+                    localPath = null,
+                    intrinsicWidth = 320,
+                    intrinsicHeight = 240,
+                ),
+            ),
+        )
+        val formatting = ReaderFormatting()
+        val paginated = PageLayoutEngine(DeterministicTestMeasurer()).paginate(
+            doc = parsed,
+            viewportWidthPx = 480,
+            viewportHeightPx = 800,
+            formatting = formatting,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+        )
+        val doc = ReaderDocumentEntity(
+            id = "screen_ctx_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Screen Context Test",
+            author = "Tester",
+            isDownloaded = true,
+        )
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                ReaderScreen(
+                    doc = doc,
+                    parsedDocument = parsed,
+                    paginatedDocument = paginated,
+                    currentPage = 0,
+                    formatting = formatting,
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = false,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    activeImageBlockIndex = 1,
+                    activeImageTitle = "Downloading Image",
+                    activeImageColPage = 0,
+                    activeImageRowPage = 0,
+                    imageLoadContext = ReaderImageLoadContext(
+                        isDownloadingImages = true,
+                        isOnline = true,
+                    ),
+                    onViewportMeasured = { _, _, _, _, _, _ -> },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Downloading image\u2026").assertIsDisplayed()
+        composeRule.onNodeWithText("Should be hidden while downloading", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun nonEInkSingleImageViewer_transitionsLoadingToFailedAndResetsSynchronouslyOnSwitch() {
+        val singleGate = CompletableDeferred<Bitmap?>()
+        val secondGate = CompletableDeferred<Bitmap?>()
+        var activePath by mutableStateOf("/cache/first_single.png")
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderImageViewerSheet(
+                    image = DocBlock.ImageBlock(
+                        src = "https://example.com/single.png",
+                        alt = "Single image alt",
+                        title = null,
+                        localPath = activePath,
+                        intrinsicWidth = 320,
+                        intrinsicHeight = 240,
+                    ),
+                    titleLabel = "Single Image",
+                    colPage = 0,
+                    rowPage = 0,
+                    nonEInkMode = true,
+                    horizontalCutoutInset = 0.dp,
+                    onColPageChange = {},
+                    onRowPageChange = {},
+                    onReportPageBounds = { _, _ -> },
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { path ->
+                        if (path == "/cache/first_single.png") singleGate.await() else secondGate.await()
+                    },
+                    peekInlineImageRegionBitmap = { _, _, _, _, _, _, _, _, _ -> null },
+                    loadInlineImageRegionBitmap = { path, _, _, _, _, _, _, _, _ ->
+                        if (path == "/cache/first_single.png") singleGate.await() else secondGate.await()
+                    },
+                    onDismiss = {},
+                    computeLayoutAsync = false,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Unable to render image", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Single image alt", substring = true).assertDoesNotExist()
+
+        singleGate.complete(null)
+        composeRule.waitUntil(timeoutMillis = 2_000L) {
+            composeRule.onAllNodesWithText("Unable to render image\nSingle image alt")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithText("Unable to render image\nSingle image alt").assertIsDisplayed()
+
+        // Switching to a new Loading localPath must immediately clear the previous Failed state with zero 1-frame flash
+        composeRule.runOnUiThread {
+            activePath = "/cache/second_loading.png"
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Unable to render image", substring = true).assertDoesNotExist()
+        secondGate.complete(null)
+        composeRule.waitUntil(timeoutMillis = 2_000L) {
+            composeRule.onAllNodesWithText("Unable to render image\nSingle image alt")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
     }
 }
