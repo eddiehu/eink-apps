@@ -392,6 +392,7 @@ internal class HtmlBlockParseSession(
                 intrinsicWidth = resolved?.intrinsicWidth ?: 0,
                 intrinsicHeight = resolved?.intrinsicHeight ?: 0,
                 isAnimated = resolved?.isAnimated == true || GifFirstFrameExtractor.isLikelyAnimatedUrl(finalSrc),
+                unavailableReason = resolved?.unavailableReason ?: ImageUnavailableReason.NOT_CACHED,
             ),
         )
     }
@@ -1768,6 +1769,7 @@ internal class HtmlBlockParseSession(
                         isAnimated = isAnimated,
                         isInlineGlyph = inlineGlyph,
                         linkUrl = activeLinkUrl,
+                        unavailableReason = resolved?.unavailableReason ?: ImageUnavailableReason.NOT_CACHED,
                     ),
                 )
             }
@@ -1829,6 +1831,7 @@ internal class HtmlBlockParseSession(
                         intrinsicWidth = if ((resolved?.intrinsicWidth ?: 0) > 0) resolved!!.intrinsicWidth else attrW,
                         intrinsicHeight = if ((resolved?.intrinsicHeight ?: 0) > 0) resolved!!.intrinsicHeight else attrH,
                         isAnimated = isAnimated,
+                        unavailableReason = resolved?.unavailableReason ?: ImageUnavailableReason.NOT_CACHED,
                     ),
                 )
             } else if (tableParser.hasActiveCell && tableParser.canAddBlockToActiveCell()) {

@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -22,6 +23,7 @@ import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.engine.DocBlock
+import com.epod.reader.engine.ImageUnavailableReason
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
@@ -31,6 +33,7 @@ import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.ui.screens.ReaderImageViewerSheet
 import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.createPreviewComicStripBitmap
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -184,7 +187,7 @@ class ReaderImageViewerComposeTest {
         var dismissed = 0
         var backDispatcher: OnBackPressedDispatcher? = null
 
-        // 1. Non-E-Ink tall strip with null decode shows "Image unavailable offline" instead of blank tiles
+        // 1. Non-E-Ink tall strip with null decode shows "Unable to render image" instead of blank tiles
         composeRule.setContent {
             backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
             EInkTheme(nightMode = false, nonEInkMode = true) {
@@ -216,7 +219,7 @@ class ReaderImageViewerComposeTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Image unavailable offline").assertIsDisplayed()
+        composeRule.onNodeWithText("Unable to render image").assertIsDisplayed()
 
         // Standalone BackHandler (hostedInModal = false) invokes onDismiss
         composeRule.runOnUiThread {
@@ -224,6 +227,122 @@ class ReaderImageViewerComposeTest {
         }
         composeRule.waitForIdle()
         assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun imageViewerSheet_downloadingPrecedenceTerminalAltTextAndBlankLocalDecode() {
+        // 1. Downloading takes precedence over alt/title text
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                ReaderImageViewerSheet(
+                    image = DocBlock.ImageBlock(
+                        src = "https://example.com/loading.png",
+                        alt = "Chart alt text",
+                        title = null,
+                        localPath = null,
+                        intrinsicWidth = 320,
+                        intrinsicHeight = 240,
+                    ),
+                    titleLabel = "Pending Image",
+                    colPage = 0,
+                    rowPage = 0,
+                    nonEInkMode = false,
+                    horizontalCutoutInset = 0.dp,
+                    onColPageChange = {},
+                    onRowPageChange = {},
+                    onReportPageBounds = { _, _ -> },
+                    onDismiss = {},
+                    computeLayoutAsync = false,
+                    imageLoadContext = ReaderImageLoadContext(
+                        isDownloadingImages = true,
+                        isOnline = true,
+                    ),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Downloading image\u2026").assertIsDisplayed()
+        composeRule.onNodeWithText("Chart alt text", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun imageViewerSheet_rendersTerminalStateWithAltTextAndSkipsTextDuringLocalDecode() {
+        // 1. Terminal offline state renders WITH alt text
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                ReaderImageViewerSheet(
+                    image = DocBlock.ImageBlock(
+                        src = "https://example.com/offline.png",
+                        alt = "Offline diagram alt",
+                        title = null,
+                        localPath = null,
+                        intrinsicWidth = 320,
+                        intrinsicHeight = 240,
+                        unavailableReason = ImageUnavailableReason.NOT_CACHED,
+                    ),
+                    titleLabel = "Offline Image",
+                    colPage = 0,
+                    rowPage = 0,
+                    nonEInkMode = false,
+                    horizontalCutoutInset = 0.dp,
+                    onColPageChange = {},
+                    onRowPageChange = {},
+                    onReportPageBounds = { _, _ -> },
+                    onDismiss = {},
+                    computeLayoutAsync = false,
+                    imageLoadContext = ReaderImageLoadContext(isOnline = false),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Image unavailable offline\nOffline diagram alt").assertIsDisplayed()
+    }
+
+    @Test
+    fun imageViewerSheet_skipsPlaceholderTextWhileLocalDecodeIsInFlight() {
+        val decodeGate = CompletableDeferred<Bitmap?>()
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                ReaderImageViewerSheet(
+                    image = DocBlock.ImageBlock(
+                        src = "https://example.com/cached.png",
+                        alt = "Cached diagram alt",
+                        title = null,
+                        localPath = "/cache/cached.png",
+                        intrinsicWidth = 320,
+                        intrinsicHeight = 240,
+                    ),
+                    titleLabel = "Cached Image",
+                    colPage = 0,
+                    rowPage = 0,
+                    nonEInkMode = false,
+                    horizontalCutoutInset = 0.dp,
+                    onColPageChange = {},
+                    onRowPageChange = {},
+                    onReportPageBounds = { _, _ -> },
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { decodeGate.await() },
+                    peekInlineImageRegionBitmap = { _, _, _, _, _, _, _, _, _ -> null },
+                    loadInlineImageRegionBitmap = { _, _, _, _, _, _, _, _, _ -> decodeGate.await() },
+                    onDismiss = {},
+                    computeLayoutAsync = false,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        // While decode is suspended, no placeholder status or alt text should be rendered in the body
+        composeRule.onNodeWithText("Unable to render image", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Image unavailable", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Cached diagram alt", substring = true).assertDoesNotExist()
+
+        // Once decode finishes with null, terminal render-failed state appears with alt text
+        decodeGate.complete(null)
+        composeRule.waitUntil(timeoutMillis = 2_000L) {
+            composeRule.onAllNodesWithText("Unable to render image\nCached diagram alt")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithText("Unable to render image\nCached diagram alt").assertIsDisplayed()
     }
 
     @Test

@@ -33,6 +33,7 @@ import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.PendingExternalShareEvent
+import com.epod.reader.ui.ReaderImageLoadContext
 import com.epod.reader.ui.ReaderReturnAnchor
 import com.epod.reader.ui.ReaderShareSheetState
 import com.epod.reader.ui.WordLookupSheetState
@@ -116,6 +117,7 @@ internal fun BoxScope.ReaderOverlaysHost(
     onExplainWordOnline: () -> Unit = {},
     onDismissWordLookup: () -> Unit = {},
     onDismissToast: () -> Unit,
+    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
 ) {
     val latestOnConsumePendingExternalShare by rememberUpdatedState(onConsumePendingExternalShare)
     LaunchedEffect(pendingExternalShare?.seq) {
@@ -290,6 +292,7 @@ internal fun BoxScope.ReaderOverlaysHost(
             formatting = formatting,
             readingFontSelection = readingFontSelection,
             userFonts = userFonts,
+            imageLoadContext = imageLoadContext,
         )
     }
 

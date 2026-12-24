@@ -1231,6 +1231,7 @@ internal class HtmlTableParser {
                             intrinsicWidth = if (resolved.intrinsicWidth > 0) resolved.intrinsicWidth else blk.intrinsicWidth,
                             intrinsicHeight = if (resolved.intrinsicHeight > 0) resolved.intrinsicHeight else blk.intrinsicHeight,
                             isAnimated = isAnimated,
+                            unavailableReason = resolved.unavailableReason,
                         )
                     } else if (hasAnimatedLinkUrl && !blk.isAnimated) {
                         blk.copy(isAnimated = true)

@@ -55,6 +55,7 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
+import com.epod.reader.ui.ReaderImageLoadContext
 import com.epod.reader.ui.WordLookupSheetState
 import com.epod.reader.ui.components.ReaderDrawPaints
 import com.epod.reader.ui.components.ReaderPageView
@@ -179,6 +180,7 @@ internal fun ReaderPaginatedViewport(
     peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
     loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
+    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
     onConfirmPendingAction: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -269,6 +271,7 @@ internal fun ReaderPaginatedViewport(
             peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
             loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
             loadAnimatedMediaFile = loadAnimatedMediaFile,
+            imageLoadContext = imageLoadContext,
             onConfirmPendingAction = onConfirmPendingAction,
             onMarkFeedUnseen = onMarkFeedUnseen,
             onToggleFavorite = onToggleFavorite,
@@ -899,6 +902,7 @@ private fun ReaderPaginatedSpreadContent(
     peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
+    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
     onConfirmPendingAction: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -929,6 +933,7 @@ private fun ReaderPaginatedSpreadContent(
                 peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
                 loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
                 loadAnimatedMediaFile = loadAnimatedMediaFile,
+                imageLoadContext = imageLoadContext,
                 onConfirmPendingAction = onConfirmPendingAction,
                 onMarkFeedUnseen = onMarkFeedUnseen,
                 onToggleFavorite = onToggleFavorite,
@@ -959,6 +964,7 @@ private fun ReaderPaginatedSpreadContent(
                         peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
                         loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
                         loadAnimatedMediaFile = loadAnimatedMediaFile,
+                        imageLoadContext = imageLoadContext,
                         onConfirmPendingAction = onConfirmPendingAction,
                         onMarkFeedUnseen = onMarkFeedUnseen,
                         onToggleFavorite = onToggleFavorite,
@@ -984,6 +990,7 @@ private fun ReaderPaginatedSpreadContent(
             peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
             loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
             loadAnimatedMediaFile = loadAnimatedMediaFile,
+            imageLoadContext = imageLoadContext,
             onConfirmPendingAction = onConfirmPendingAction,
             onMarkFeedUnseen = onMarkFeedUnseen,
             onToggleFavorite = onToggleFavorite,
@@ -1009,6 +1016,7 @@ private fun ReaderPaneSlot(
     peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
+    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
     onConfirmPendingAction: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -1031,6 +1039,7 @@ private fun ReaderPaneSlot(
             peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
             loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
             loadAnimatedMediaFile = loadAnimatedMediaFile,
+            imageLoadContext = imageLoadContext,
             modifier = Modifier.fillMaxSize(),
         )
         if (page.isFinalPage && doc != null) {

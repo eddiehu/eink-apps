@@ -49,6 +49,7 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.XRayWordHitTester
+import com.epod.reader.ui.ReaderImageLoadContext
 import com.epod.reader.ui.WordLookupSheetState
 import com.epod.reader.ui.components.PageTapHit
 import com.epod.reader.ui.components.ReaderPageView
@@ -118,6 +119,7 @@ internal fun ReaderContinuousViewport(
     peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
     loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
+    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
 ) {
     val colors = EInkTheme.colors
     var activeScrollAnchor by remember(
@@ -552,6 +554,7 @@ internal fun ReaderContinuousViewport(
                                 peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
                                 loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
                                 loadAnimatedMediaFile = loadAnimatedMediaFile,
+                                imageLoadContext = imageLoadContext,
                                 modifier = Modifier.fillMaxSize(),
                                 isScrollableMode = true,
                                 wideTableScrollOffsets = wideTableScrollOffsets,

@@ -1573,6 +1573,57 @@ class EpubArchiveAndCssParserTest {
         )
     }
 
+    @Test
+    fun epubParser_marksMissingImageAssetsAsUnavailable() {
+        val tempDir = tempFolder.newFolder("epub_missing_img")
+        val epubFile = File(tempDir, "missing_img.epub")
+        writeZip(
+            dest = epubFile,
+            entries = mapOf(
+                "META-INF/container.xml" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                      <rootfiles>
+                        <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                      </rootfiles>
+                    </container>
+                """.trimIndent().toByteArray(),
+                "OEBPS/content.opf" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <package version="3.0" xmlns="http://www.idpf.org/2007/opf">
+                      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                        <dc:title>Missing Asset Book</dc:title>
+                      </metadata>
+                      <manifest>
+                        <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                      </manifest>
+                      <spine><itemref idref="ch1"/></spine>
+                    </package>
+                """.trimIndent().toByteArray(),
+                "OEBPS/ch1.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml">
+                      <body>
+                        <img src="images/nonexistent.png" alt="Missing figure"/>
+                        <img src="images/missing_anim.gif" alt="Missing animation"/>
+                      </body>
+                    </html>
+                """.trimIndent().toByteArray(),
+            ),
+        )
+
+        val result = EpubParser.parse(
+            docId = "book_missing_img",
+            epubFile = epubFile,
+            assetCacheRootDir = File(tempDir, "cache"),
+        )
+        val images = result.document.blocks.filterIsInstance<DocBlock.ImageBlock>()
+        assertEquals(2, images.size)
+        assertTrue(images.all { it.localPath == null })
+        assertTrue(images.all { it.unavailableReason == ImageUnavailableReason.UNAVAILABLE })
+        assertFalse(images[0].isAnimated)
+        assertTrue(images[1].isAnimated)
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

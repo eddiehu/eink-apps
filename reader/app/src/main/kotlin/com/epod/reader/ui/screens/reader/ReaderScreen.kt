@@ -71,6 +71,7 @@ import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.PendingExternalShareEvent
+import com.epod.reader.ui.ReaderImageLoadContext
 import com.epod.reader.ui.ReaderReturnAnchor
 import com.epod.reader.ui.ReaderShareSheetState
 import com.epod.reader.ui.WordLookupSheetState
@@ -161,6 +162,7 @@ private data class ReaderMediaAndChromeInputs(
     val peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     val loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     val loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
+    val imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
     val toastMessage: String?,
     val overlayTopInset: Dp,
     val statusClockBatteryLabelOverride: String?,
@@ -370,6 +372,7 @@ fun ReaderScreen(
     peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
     loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File? = { _, _, _ -> null },
+    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
     showFetchFullArticle: Boolean = false,
     isFetchingFullArticle: Boolean = false,
     onFetchFullArticle: () -> Unit = {},
@@ -461,6 +464,7 @@ fun ReaderScreen(
             peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
             loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
             loadAnimatedMediaFile = loadAnimatedMediaFile,
+            imageLoadContext = imageLoadContext,
             toastMessage = toastMessage,
             overlayTopInset = overlayTopInset,
             statusClockBatteryLabelOverride = statusClockBatteryLabelOverride,
@@ -1132,6 +1136,7 @@ private fun ReaderScreenContent(
                             peekInlineImageRegionBitmap = mediaInputs.peekInlineImageRegionBitmap,
                             loadInlineImageRegionBitmap = mediaInputs.loadInlineImageRegionBitmap,
                             loadAnimatedMediaFile = mediaInputs.loadAnimatedMediaFile,
+                            imageLoadContext = mediaInputs.imageLoadContext,
                             onConfirmPendingAction = callbacks.onConfirmPendingAction,
                             onMarkFeedUnseen = callbacks.onMarkFeedUnseen,
                             onToggleFavorite = callbacks.onToggleFavorite,
@@ -1198,6 +1203,7 @@ private fun ReaderScreenContent(
                             peekInlineImageRegionBitmap = mediaInputs.peekInlineImageRegionBitmap,
                             loadInlineImageRegionBitmap = mediaInputs.loadInlineImageRegionBitmap,
                             loadAnimatedMediaFile = mediaInputs.loadAnimatedMediaFile,
+                            imageLoadContext = mediaInputs.imageLoadContext,
                         )
                     }
                 }
@@ -1456,6 +1462,7 @@ private fun ReaderScreenContent(
             onExplainWordOnline = callbacks.onExplainWordOnline,
             onDismissWordLookup = callbacks.onDismissWordLookup,
             onDismissToast = callbacks.onDismissToast,
+            imageLoadContext = mediaInputs.imageLoadContext,
         )
     }
     }

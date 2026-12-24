@@ -19,6 +19,7 @@ import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.ImageAltText
+import com.epod.reader.engine.ImageUnavailableReason
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
@@ -186,6 +187,7 @@ internal class ReaderDocumentOpenHelper(
                     laterArticles = nextLaterArticles,
                     continueReadingLaterArticle = nextContinueLater,
                     isDownloadingDocument = !initialActiveDoc.isDownloaded,
+                    isDownloadingImages = false,
                     isLoadingDocument = true,
                     documentLoadError = null,
                     parsedDocument = null,
@@ -305,6 +307,19 @@ internal class ReaderDocumentOpenHelper(
                     } else {
                         latestEntity
                     }
+                    val hasUncachedRetryableImages = parsed.blocks.any {
+                        it is DocBlock.ImageBlock &&
+                            it.localPath == null &&
+                            it.unavailableReason == ImageUnavailableReason.NOT_CACHED
+                    }
+                    val attemptedImageDownload = hasUncachedRetryableImages &&
+                        isNetworkOnline() &&
+                        (!hasLocal || downloadManager.canAutoBackfillNow())
+                    if (attemptedImageDownload) {
+                        uiState.update { cur ->
+                            if (cur.activeDoc?.id != doc.id) cur else cur.copy(isDownloadingImages = true)
+                        }
+                    }
                     val backfilledImages = try {
                         downloadManager.backfillMissingInlineImages(
                             doc = entityForImageBackfill,
@@ -314,8 +329,16 @@ internal class ReaderDocumentOpenHelper(
                         throw e
                     } catch (_: Throwable) {
                         false
+                    } finally {
+                        if (attemptedImageDownload) {
+                            uiState.update { cur ->
+                                if (cur.activeDoc?.id != doc.id) cur else cur.copy(isDownloadingImages = false)
+                            }
+                        }
                     }
-                    if ((backfilledSourceUrl != null || backfilledImages) &&
+                    val hasFreshFailureMarkersAfterAttempt = attemptedImageDownload &&
+                        withContext(ioDispatcher) { downloadManager.hasFreshInlineFailureMarkers(doc.id) }
+                    if ((backfilledSourceUrl != null || backfilledImages || hasFreshFailureMarkersAfterAttempt) &&
                         uiState.value.activeDoc?.id == doc.id
                     ) {
                         val refreshedEntity = withContext(ioDispatcher) {
@@ -377,6 +400,7 @@ internal class ReaderDocumentOpenHelper(
                     } else {
                         cur.copy(
                             isDownloadingDocument = false,
+                            isDownloadingImages = false,
                             isLoadingDocument = false,
                             documentLoadError = err.message ?: "Unable to load document.",
                             activeTableBlockIndex = null,
@@ -2322,6 +2346,7 @@ internal class ReaderDocumentOpenHelper(
                     paginatedDocument = null,
                     isLoadingDocument = false,
                     isDownloadingDocument = false,
+                    isDownloadingImages = false,
                     documentLoadError = null,
                     pendingExternalShare = null,
                     xrayState = cur.xrayState.withoutActiveBookTransientState(),
@@ -2442,27 +2467,50 @@ internal class ReaderDocumentOpenHelper(
     }
 
     fun reloadActiveDocumentImagesIfOpen() {
-        val doc = uiState.value.activeDoc ?: return
-        if (uiState.value.parsedDocument == null) return
+        val state = uiState.value
+        val doc = state.activeDoc ?: return
+        val parsed = state.parsedDocument ?: return
         reloadImagesJob?.cancel()
         reloadImagesJob = scope.launch {
-            if (!doc.isBook) {
-                runCatching { downloadManager.backfillMissingInlineImages(doc) }
-                    .onFailure { if (it is CancellationException) throw it }
-            }
-            val refreshed = runCatching {
-                downloadManager.loadParsedDocument(
-                    doc = doc,
-                    readingCharsPerMinute = preferences.readingCharsPerMinute(doc.footerItemType()),
-                )
-            }
-                .onFailure { if (it is CancellationException) throw it }
-                .getOrNull() ?: return@launch
-            if (uiState.value.activeDoc?.id == doc.id) {
-                uiState.update { cur ->
-                    if (cur.activeDoc?.id != doc.id) cur else cur.copy(parsedDocument = refreshed)
+            var setDownloading = false
+            try {
+                if (!doc.isBook) {
+                    val hasUncachedRetryableImages = parsed.blocks.any {
+                        it is DocBlock.ImageBlock &&
+                            it.localPath == null &&
+                            it.unavailableReason == ImageUnavailableReason.NOT_CACHED
+                    }
+                    setDownloading = hasUncachedRetryableImages &&
+                        isNetworkOnline() &&
+                        downloadManager.canAutoBackfillNow()
+                    if (setDownloading) {
+                        uiState.update { cur ->
+                            if (cur.activeDoc?.id != doc.id) cur else cur.copy(isDownloadingImages = true)
+                        }
+                    }
+                    runCatching { downloadManager.backfillMissingInlineImages(doc) }
+                        .onFailure { if (it is CancellationException) throw it }
                 }
-                repaginateLastViewportIfOpen()
+                val refreshed = runCatching {
+                    downloadManager.loadParsedDocument(
+                        doc = doc,
+                        readingCharsPerMinute = preferences.readingCharsPerMinute(doc.footerItemType()),
+                    )
+                }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull() ?: return@launch
+                if (uiState.value.activeDoc?.id == doc.id) {
+                    uiState.update { cur ->
+                        if (cur.activeDoc?.id != doc.id) cur else cur.copy(parsedDocument = refreshed)
+                    }
+                    repaginateLastViewportIfOpen()
+                }
+            } finally {
+                if (setDownloading) {
+                    uiState.update { cur ->
+                        if (cur.activeDoc?.id != doc.id) cur else cur.copy(isDownloadingImages = false)
+                    }
+                }
             }
         }
     }

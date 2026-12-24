@@ -1099,6 +1099,7 @@ private fun ReaderRouteHost(
         peekInlineImageRegionBitmap = viewModel::peekLocalFileRegionBitmap,
         loadInlineImageRegionBitmap = viewModel::loadInlineImageRegionBitmap,
         loadAnimatedMediaFile = viewModel::loadAnimatedMediaFile,
+        imageLoadContext = state.readerImageLoadContext,
         showFetchFullArticle = state.activeDoc?.let { active ->
             shouldShowFetchFullArticle(
                 doc = active,

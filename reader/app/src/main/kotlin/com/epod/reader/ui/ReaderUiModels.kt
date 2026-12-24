@@ -130,6 +130,13 @@ data class PendingExternalShareEvent(
     val url: String,
 )
 
+data class ReaderImageLoadContext(
+    val isDownloadingImages: Boolean = false,
+    val isOnline: Boolean = false,
+    val isWifiOnlyBlocked: Boolean = false,
+    val isLocalBook: Boolean = false,
+)
+
 data class ReaderReturnAnchor(
     val charOffset: Int,
     val sourcePageNumber: Int? = null,
@@ -341,6 +348,9 @@ data class ReaderUiState(
     val storageStats: StorageStats = StorageStats(0, 0, 0L, 0L, 0L),
     val activeDoc: ReaderDocumentEntity? = null,
     val isDownloadingDocument: Boolean = false,
+    val isDownloadingImages: Boolean = false,
+    val isNetworkOnline: Boolean = false,
+    val isUnmeteredWifi: Boolean = false,
     val isLoadingDocument: Boolean = false,
     val documentLoadError: String? = null,
     val parsedDocument: ParsedDocument? = null,
@@ -380,6 +390,14 @@ data class ReaderUiState(
 ) {
     val activeFootnote: FootnoteDefinition?
         get() = activeFootnoteId?.let { parsedDocument?.footnotes?.get(it) }
+
+    val readerImageLoadContext: ReaderImageLoadContext
+        get() = ReaderImageLoadContext(
+            isDownloadingImages = isDownloadingImages,
+            isOnline = isNetworkOnline,
+            isWifiOnlyBlocked = isNetworkOnline && wifiOnlyDownloads && !isUnmeteredWifi,
+            isLocalBook = activeDoc?.isBook == true,
+        )
 
     val hasAnyConfiguredTab: Boolean
         get() = accountSnapshot.tabBindings.values.any { it != null }

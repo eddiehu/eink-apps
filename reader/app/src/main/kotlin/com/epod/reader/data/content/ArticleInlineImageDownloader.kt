@@ -12,6 +12,7 @@ import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.ExtractedInlineMedia
 import com.epod.reader.engine.GifFirstFrameExtractor
 import com.epod.reader.engine.HtmlBlockParser
+import com.epod.reader.engine.ImageUnavailableReason
 import com.epod.reader.engine.ResolvedImageAsset
 import java.io.File
 import java.io.IOException
@@ -193,6 +194,74 @@ internal class ArticleInlineImageDownloader(
             isAnimated = hasAnimatedMarker || GifFirstFrameExtractor.isLikelyAnimatedUrl(trimmed),
         )
     }
+
+    fun resolveArticleImageForDisplay(
+        docId: String,
+        rawSrc: String,
+        seenRemoteUrls: MutableSet<String>? = null,
+    ): ResolvedImageAsset {
+        val trimmed = rawSrc.trim()
+        if (!isSupportedHttpMediaUrl(trimmed, ContentDownloadManager.MAX_IMAGE_URL_CHARS)) {
+            return ResolvedImageAsset(
+                resolvedSrc = trimmed,
+                localPath = null,
+                isAnimated = GifFirstFrameExtractor.isLikelyAnimatedUrl(trimmed),
+                unavailableReason = ImageUnavailableReason.UNAVAILABLE,
+            )
+        }
+        val cached = resolveCachedArticleImage(docId, trimmed)
+        if (cached != null) {
+            if (seenRemoteUrls != null &&
+                trimmed !in seenRemoteUrls &&
+                seenRemoteUrls.size < ContentDownloadManager.MAX_INLINE_IMAGES_PER_ARTICLE
+            ) {
+                seenRemoteUrls.add(trimmed)
+            }
+            return cached
+        }
+        if (seenRemoteUrls != null && trimmed !in seenRemoteUrls) {
+            if (seenRemoteUrls.size >= ContentDownloadManager.MAX_INLINE_IMAGES_PER_ARTICLE) {
+                return ResolvedImageAsset(
+                    resolvedSrc = trimmed,
+                    localPath = null,
+                    isAnimated = GifFirstFrameExtractor.isLikelyAnimatedUrl(trimmed),
+                    unavailableReason = ImageUnavailableReason.UNAVAILABLE,
+                )
+            }
+            seenRemoteUrls.add(trimmed)
+        }
+        val failMarkerFile = runCatching {
+            SafeKey.resolveChildFile(
+                articleImagesDir(docId),
+                trimmed,
+                ContentDownloadManager.INLINE_FAIL_MARKER_SUFFIX,
+            )
+        }.getOrNull()
+        val reason = if (failMarkerFile != null && hasFreshFailureMarker(failMarkerFile)) {
+            ImageUnavailableReason.DOWNLOAD_FAILED
+        } else {
+            ImageUnavailableReason.NOT_CACHED
+        }
+        return ResolvedImageAsset(
+            resolvedSrc = trimmed,
+            localPath = null,
+            isAnimated = GifFirstFrameExtractor.isLikelyAnimatedUrl(trimmed),
+            unavailableReason = reason,
+        )
+    }
+
+    fun hasFreshInlineFailureMarkers(docId: String): Boolean {
+        val imgDir = articleImagesDir(docId)
+        val files = imgDir.listFiles() ?: return false
+        val now = nowMs()
+        return files.any { file ->
+            file.isFile &&
+                file.name.endsWith(ContentDownloadManager.INLINE_FAIL_MARKER_SUFFIX) &&
+                hasFreshFailureMarker(file, now)
+        }
+    }
+
+    fun canAutoBackfillNow(): Boolean = canAutoBackfill()
 
     /** Inline images + embed-card thumbnails (http(s) only), deduped and capped per article. */
     fun collectRemoteInlineImageUrls(blocks: List<DocBlock>): List<String> =

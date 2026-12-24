@@ -2594,4 +2594,68 @@ class ContentDownloadManagerTest {
         assertEquals(listOf(protoUrl, siteRelUrl), imgs.map { it.src })
         assertTrue(imgs.all { !it.localPath.isNullOrBlank() })
     }
+
+    @Test
+    fun resolveArticleImageForDisplay_classifiesNotCachedDownloadFailedCapAndInvalidWhilePreservingResolveCachedNull() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = tempFolder.newFolder("cdm_display_reasons")
+        val filesDir = File(tempDir, "files").apply { mkdirs() }
+        val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+        val coversDir = File(filesDir, "covers").apply { mkdirs() }
+        val assetDownloader = FakeAssetDownloader()
+        val artworkRepo = MonochromeArtworkRepository(
+            coversDir = coversDir,
+            assetDownloader = assetDownloader,
+            ioDispatcher = ioDispatcher,
+            imageTranscoder = { raw, _, _ -> raw },
+        )
+        val dm = ContentDownloadManager(
+            filesRootDir = filesDir,
+            cacheRootDir = cacheDir,
+            assetDownloader = assetDownloader,
+            resolveBackend = { _, _ -> null },
+            documentDao = InMemoryReaderDocumentDao(),
+            artworkRepository = artworkRepo,
+            ioDispatcher = ioDispatcher,
+            nowMs = { DEFAULT_TEST_NOW_MS },
+        )
+
+        val docId = "display_doc"
+        val notCachedUrl = "https://cdn.example.com/pending.png"
+        val failedGifUrl = "https://cdn.example.com/broken.gif"
+        val invalidUrl = "data:image/png;base64,AAAA"
+
+        // Fresh .fail2 marker for failedGifUrl
+        dm.articleInlineFailMarkerFile(docId, failedGifUrl).apply {
+            parentFile?.mkdirs()
+            SafeKey.writeTextAtomically(this, DEFAULT_TEST_NOW_MS.toString())
+        }
+
+        // resolveCachedArticleImage MUST still return null when uncached or invalid
+        assertNull(dm.resolveCachedArticleImage(docId, notCachedUrl))
+        assertNull(dm.resolveCachedArticleImage(docId, failedGifUrl))
+        assertNull(dm.resolveCachedArticleImage(docId, invalidUrl))
+
+        val seenUrls = HashSet<String>()
+        val notCached = dm.resolveArticleImageForDisplay(docId, notCachedUrl, seenUrls)
+        assertNull(notCached.localPath)
+        assertEquals(com.epod.reader.engine.ImageUnavailableReason.NOT_CACHED, notCached.unavailableReason)
+
+        val failed = dm.resolveArticleImageForDisplay(docId, failedGifUrl, seenUrls)
+        assertNull(failed.localPath)
+        assertTrue(failed.isAnimated)
+        assertEquals(com.epod.reader.engine.ImageUnavailableReason.DOWNLOAD_FAILED, failed.unavailableReason)
+        assertTrue(dm.hasFreshInlineFailureMarkers(docId))
+
+        val invalid = dm.resolveArticleImageForDisplay(docId, invalidUrl, seenUrls)
+        assertNull(invalid.localPath)
+        assertEquals(com.epod.reader.engine.ImageUnavailableReason.UNAVAILABLE, invalid.unavailableReason)
+
+        // Exceeding MAX_INLINE_IMAGES_PER_ARTICLE marks trailing images as UNAVAILABLE
+        val cappedSeen = (1..ContentDownloadManager.MAX_INLINE_IMAGES_PER_ARTICLE)
+            .mapTo(HashSet()) { "https://cdn.example.com/$it.png" }
+        val overCap = dm.resolveArticleImageForDisplay(docId, "https://cdn.example.com/over_cap.png", cappedSeen)
+        assertNull(overCap.localPath)
+        assertEquals(com.epod.reader.engine.ImageUnavailableReason.UNAVAILABLE, overCap.unavailableReason)
+    }
 }

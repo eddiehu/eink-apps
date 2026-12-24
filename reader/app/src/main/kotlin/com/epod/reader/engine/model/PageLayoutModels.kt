@@ -221,6 +221,7 @@ sealed interface PageSlice {
         val isTallImageStrip: Boolean = false,
         val intrinsicWidthPx: Int = 0,
         val intrinsicHeightPx: Int = 0,
+        val unavailableReason: ImageUnavailableReason = ImageUnavailableReason.NOT_CACHED,
     ) : PageSlice
 
     /**
@@ -481,6 +482,7 @@ fun computeContentStamp(doc: ParsedDocument): Int {
                 h = 31 * h + if (block.isAnimated) 1 else 0
                 h = 31 * h + if (block.isInlineGlyph) 1 else 0
                 h = 31 * h + (block.linkUrl?.hashCode() ?: 0)
+                h = 31 * h + block.unavailableReason.ordinal
             }
             is DocBlock.EmbedBlock -> {
                 h = 31 * h + 2

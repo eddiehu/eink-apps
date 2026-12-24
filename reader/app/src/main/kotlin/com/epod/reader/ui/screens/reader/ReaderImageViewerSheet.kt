@@ -93,6 +93,7 @@ import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.ImageGutterResolver
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.resolveImageAltDisplay
+import com.epod.reader.ui.ReaderImageLoadContext
 import com.epod.reader.ui.components.RotateRightGlyph
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -146,6 +147,7 @@ internal fun ReaderImageViewerSheet(
         weight = formatting.fontWeight,
     ),
     userFonts: List<EInkFontFamily> = emptyList(),
+    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -237,6 +239,7 @@ internal fun ReaderImageViewerSheet(
                 formatting = formatting,
                 readingFontSelection = readingFontSelection,
                 userFonts = userFonts,
+                imageLoadContext = imageLoadContext,
                 peekInlineImageBitmap = peekInlineImageBitmap,
                 loadInlineImageBitmap = loadInlineImageBitmap,
                 peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
@@ -263,6 +266,7 @@ internal fun ReaderImageViewerSheet(
                 formatting = formatting,
                 readingFontSelection = readingFontSelection,
                 userFonts = userFonts,
+                imageLoadContext = imageLoadContext,
                 peekInlineImageBitmap = peekInlineImageBitmap,
                 loadInlineImageBitmap = loadInlineImageBitmap,
                 peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
@@ -482,6 +486,7 @@ private fun EInkImageViewerBody(
     formatting: ReaderFormatting,
     readingFontSelection: EInkFontSelection,
     userFonts: List<EInkFontFamily>,
+    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
     peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
@@ -665,11 +670,11 @@ private fun EInkImageViewerBody(
                             expectedSrcH,
                         ) ?: if (isFullImageTile) peekInlineImageBitmap(localPath) else null
                     }
-                    bmp?.asImageBitmap()
+                    bmp?.let { DecodedBitmapState.Loaded(it.asImageBitmap()) } ?: DecodedBitmapState.Loading
                 }
             }
 
-            val tileBitmap by produceState<ImageBitmap?>(
+            val tileBitmap by produceState<DecodedBitmapState?>(
                 initialValue = warmTileBitmap,
                 localPath,
                 activeTile,
@@ -679,9 +684,10 @@ private fun EInkImageViewerBody(
                 expectedSrcW,
                 expectedSrcH,
             ) {
+                value = warmTileBitmap
                 if (localPath.isNullOrBlank()) {
                     value = null
-                } else if (warmTileBitmap != null) {
+                } else if (warmTileBitmap is DecodedBitmapState.Loaded) {
                     value = warmTileBitmap
                 } else {
                     val loaded = withContext(Dispatchers.IO) {
@@ -711,7 +717,7 @@ private fun EInkImageViewerBody(
                                 expectedSrcH,
                             ) ?: if (isFullImageTile) loadInlineImageBitmap(localPath) else null
                         }
-                        bmp?.asImageBitmap()
+                        bmp?.let { DecodedBitmapState.Loaded(it.asImageBitmap()) } ?: DecodedBitmapState.Failed
                     }
                     value = loaded
                 }
@@ -753,7 +759,7 @@ private fun EInkImageViewerBody(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val activeBmp = tileBitmap
+                    val activeBmp = (tileBitmap as? DecodedBitmapState.Loaded)?.bitmap
                     if (activeBmp != null) {
                         Canvas(
                             modifier = Modifier
@@ -826,15 +832,32 @@ private fun EInkImageViewerBody(
                             }
                         }
                     } else {
-                        BasicText(
-                            text = altDisplay?.primary
-                                ?: if (image.isAnimated) "GIF unavailable offline" else "Image unavailable offline",
-                            style = EInkTypography.body.copy(
-                                color = colors.inkSecondary,
-                                textAlign = TextAlign.Center,
-                            ),
-                            modifier = Modifier.padding(16.dp),
+                        val placeholderText = resolveImagePlaceholderText(
+                            localPath = localPath,
+                            decodeState = tileBitmap,
+                            unavailableReason = image.unavailableReason,
+                            isAnimated = image.isAnimated,
+                            alt = image.alt,
+                            title = image.title,
+                            loadContext = imageLoadContext,
+                            allowMultiline = true,
                         )
+                        if (placeholderText != null) {
+                            BasicText(
+                                text = placeholderText,
+                                style = EInkTypography.body.copy(
+                                    color = colors.inkSecondary,
+                                    textAlign = TextAlign.Center,
+                                ),
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(colors.surfaceSubtle),
+                            )
+                        }
                     }
                 }
 
@@ -1025,6 +1048,7 @@ private fun NonEInkImageViewerBody(
     formatting: ReaderFormatting,
     readingFontSelection: EInkFontSelection,
     userFonts: List<EInkFontFamily>,
+    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
     peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
@@ -1318,30 +1342,43 @@ private fun NonEInkImageViewerBody(
                         }
                     }
                     if (allAttemptedStripsFailed) {
+                        val placeholderText = resolveImagePlaceholderText(
+                            localPath = localPath,
+                            decodeState = DecodedBitmapState.Failed,
+                            unavailableReason = image.unavailableReason,
+                            isAnimated = image.isAnimated,
+                            alt = image.alt,
+                            title = image.title,
+                            loadContext = imageLoadContext,
+                            allowMultiline = true,
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(colors.background),
                             contentAlignment = Alignment.Center,
                         ) {
-                            BasicText(
-                                text = altDisplay?.primary
-                                    ?: if (image.isAnimated) "GIF unavailable offline" else "Image unavailable offline",
-                                style = EInkTypography.body.copy(
-                                    color = colors.inkSecondary,
-                                    textAlign = TextAlign.Center,
-                                ),
-                                modifier = Modifier.padding(16.dp),
-                            )
+                            if (placeholderText != null) {
+                                BasicText(
+                                    text = placeholderText,
+                                    style = EInkTypography.body.copy(
+                                        color = colors.inkSecondary,
+                                        textAlign = TextAlign.Center,
+                                    ),
+                                    modifier = Modifier.padding(16.dp),
+                                )
+                            }
                         }
                     }
                 }
             } else {
                 val warmFull = remember(localPath, srcW, srcH, expectedSrcW, expectedSrcH) {
-                    localPath?.let { path ->
-                        peekInlineImageBitmap(path)?.asImageBitmap()
+                    if (localPath.isNullOrBlank()) {
+                        null
+                    } else {
+                        val bmp = peekInlineImageBitmap(localPath)
                             ?: peekInlineImageRegionBitmap(
-                                path,
+                                localPath,
                                 0,
                                 0,
                                 srcW,
@@ -1350,10 +1387,11 @@ private fun NonEInkImageViewerBody(
                                 srcH.coerceIn(64, 2048),
                                 expectedSrcW,
                                 expectedSrcH,
-                            )?.asImageBitmap()
+                            )
+                        bmp?.let { DecodedBitmapState.Loaded(it.asImageBitmap()) } ?: DecodedBitmapState.Loading
                     }
                 }
-                val fullBmp by produceState<ImageBitmap?>(
+                val fullBmp by produceState<DecodedBitmapState?>(
                     initialValue = warmFull,
                     localPath,
                     srcW,
@@ -1361,26 +1399,26 @@ private fun NonEInkImageViewerBody(
                     expectedSrcW,
                     expectedSrcH,
                 ) {
+                    value = warmFull
                     if (localPath.isNullOrBlank()) {
                         value = null
-                    } else if (warmFull != null) {
+                    } else if (warmFull is DecodedBitmapState.Loaded) {
                         value = warmFull
                     } else {
                         value = withContext(Dispatchers.IO) {
-                            (
-                                loadInlineImageBitmap(localPath)
-                                    ?: loadInlineImageRegionBitmap(
-                                        localPath,
-                                        0,
-                                        0,
-                                        srcW,
-                                        srcH,
-                                        srcW.coerceIn(64, 2048),
-                                        srcH.coerceIn(64, 2048),
-                                        expectedSrcW,
-                                        expectedSrcH,
-                                    )
-                                )?.asImageBitmap()
+                            val bmp = loadInlineImageBitmap(localPath)
+                                ?: loadInlineImageRegionBitmap(
+                                    localPath,
+                                    0,
+                                    0,
+                                    srcW,
+                                    srcH,
+                                    srcW.coerceIn(64, 2048),
+                                    srcH.coerceIn(64, 2048),
+                                    expectedSrcW,
+                                    expectedSrcH,
+                                )
+                            bmp?.let { DecodedBitmapState.Loaded(it.asImageBitmap()) } ?: DecodedBitmapState.Failed
                         }
                     }
                 }
@@ -1389,7 +1427,7 @@ private fun NonEInkImageViewerBody(
                     modifier = gestureModifier,
                     contentAlignment = Alignment.Center,
                 ) {
-                    val bmp = fullBmp
+                    val bmp = (fullBmp as? DecodedBitmapState.Loaded)?.bitmap
                     if (bmp != null) {
                         Canvas(
                             modifier = Modifier
@@ -1442,15 +1480,32 @@ private fun NonEInkImageViewerBody(
                             }
                         }
                     } else {
-                        BasicText(
-                            text = altDisplay?.primary
-                                ?: if (image.isAnimated) "GIF unavailable offline" else "Image unavailable offline",
-                            style = EInkTypography.body.copy(
-                                color = colors.inkSecondary,
-                                textAlign = TextAlign.Center,
-                            ),
-                            modifier = Modifier.padding(16.dp),
+                        val placeholderText = resolveImagePlaceholderText(
+                            localPath = localPath,
+                            decodeState = fullBmp,
+                            unavailableReason = image.unavailableReason,
+                            isAnimated = image.isAnimated,
+                            alt = image.alt,
+                            title = image.title,
+                            loadContext = imageLoadContext,
+                            allowMultiline = true,
                         )
+                        if (placeholderText != null) {
+                            BasicText(
+                                text = placeholderText,
+                                style = EInkTypography.body.copy(
+                                    color = colors.inkSecondary,
+                                    textAlign = TextAlign.Center,
+                                ),
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(colors.surfaceSubtle),
+                            )
+                        }
                     }
                 }
             }

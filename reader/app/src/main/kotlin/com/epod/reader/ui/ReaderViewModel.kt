@@ -170,6 +170,13 @@ class ReaderViewModel(
     private val initialReadingTabKey = initialTab.toPreferenceKey()
     private val initialLastReadBookId = preferences.lastReadBookIdFlow.value
     private val initialLastReadLaterArticleId = preferences.lastReadLaterArticleIdFlow.value
+    private val initialNetworkState = networkMonitor?.networkStateFlow?.value
+    private val initialNetworkOnline = initialNetworkState?.isConnected ?: syncCoordinator.isOnline
+    private val initialUnmeteredWifi = if (initialNetworkState != null) {
+        initialNetworkState.isConnected && initialNetworkState.isUnmeteredWifi
+    } else {
+        syncCoordinator.isOnline
+    }
     private val _uiState = MutableStateFlow(
         applyAccountSnapshotToState(
             state = ReaderUiState(
@@ -192,6 +199,8 @@ class ReaderViewModel(
             darkAppIcon = preferences.darkAppIconFlow.value,
             launcherIconStyle = preferences.launcherIconStyleFlow.value,
             wifiOnlyDownloads = preferences.wifiOnlyDownloadsFlow.value,
+            isNetworkOnline = initialNetworkOnline,
+            isUnmeteredWifi = initialUnmeteredWifi,
             postSessionsToFeed = preferences.postSessionsToFeedFlow.value,
             nonEInkMode = preferences.nonEInkModeFlow.value,
             lightColorTheme = preferences.lightColorThemeFlow.value,
@@ -453,7 +462,18 @@ class ReaderViewModel(
         viewModelScope.launch {
             monitor.networkStateFlow
                 .collect { netState ->
+                    val onlineNow = netState.isConnected
                     val wifiNow = netState.isConnected && netState.isUnmeteredWifi
+                    _uiState.update { cur ->
+                        if (cur.isNetworkOnline == onlineNow && cur.isUnmeteredWifi == wifiNow) {
+                            cur
+                        } else {
+                            cur.copy(
+                                isNetworkOnline = onlineNow,
+                                isUnmeteredWifi = wifiNow,
+                            )
+                        }
+                    }
                     if (wifiNow && !wasUnmeteredWifi) {
                         wasUnmeteredWifi = true
                         wifiReconnectJob?.cancel()

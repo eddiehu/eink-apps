@@ -63,6 +63,9 @@ import com.epod.reader.engine.TableRenderMode
 import com.epod.reader.engine.TextSliceRole
 import com.epod.reader.engine.computePageQuoteBarRuns
 import com.epod.reader.engine.resolveImageAltDisplay
+import com.epod.reader.ui.ReaderImageLoadContext
+import com.epod.reader.ui.screens.DecodedBitmapState
+import com.epod.reader.ui.screens.resolveImagePlaceholderText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -611,6 +614,7 @@ internal fun ReaderPageView(
     onOpenFootnote: (String) -> Unit = {},
     onJumpToBacklink: (Int, Int) -> Unit = { _, _ -> },
     onOpenLink: (String) -> Unit = {},
+    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -627,7 +631,7 @@ internal fun ReaderPageView(
     }
 
     val warmBitmaps = remember(pageImageRequests, nonEInkMode) {
-        buildMap {
+        buildMap<ImageDecodeRequest, DecodedBitmapState> {
             for (req in pageImageRequests) {
                 val bmp = if (req.isRegion) {
                     peekInlineImageRegionBitmap(
@@ -645,26 +649,27 @@ internal fun ReaderPageView(
                     peekInlineImageBitmap(req.path)
                 }
                 if (bmp != null) {
-                    put(req, bmp.asImageBitmap())
+                    put(req, DecodedBitmapState.Loaded(bmp.asImageBitmap()))
+                } else {
+                    put(req, DecodedBitmapState.Loading)
                 }
             }
         }
     }
 
-    val decodedImages by produceState<Map<ImageDecodeRequest, ImageBitmap>>(
+    val decodedImages by produceState<Map<ImageDecodeRequest, DecodedBitmapState>>(
         initialValue = warmBitmaps,
         key1 = pageImageRequests,
         key2 = nonEInkMode,
     ) {
+        value = warmBitmaps
         if (pageImageRequests.isEmpty()) {
             value = emptyMap()
         } else {
-            val missingRequests = pageImageRequests.filterNot { it in warmBitmaps }
-            if (missingRequests.isEmpty()) {
-                value = warmBitmaps
-            } else {
+            val missingRequests = pageImageRequests.filter { warmBitmaps[it] !is DecodedBitmapState.Loaded }
+            if (missingRequests.isNotEmpty()) {
                 val loadedMissing = withContext(Dispatchers.IO) {
-                    buildMap {
+                    buildMap<ImageDecodeRequest, DecodedBitmapState> {
                         for (req in missingRequests) {
                             val bmp = if (req.isRegion) {
                                 loadInlineImageRegionBitmap(
@@ -682,7 +687,9 @@ internal fun ReaderPageView(
                                 loadInlineImageBitmap(req.path)
                             }
                             if (bmp != null) {
-                                put(req, bmp.asImageBitmap())
+                                put(req, DecodedBitmapState.Loaded(bmp.asImageBitmap()))
+                            } else {
+                                put(req, DecodedBitmapState.Failed)
                             }
                         }
                     }
@@ -734,7 +741,13 @@ internal fun ReaderPageView(
     }
 
     val density = LocalDensity.current
-    val imagePlaceholderLayouts = remember(page, decodedImages, paints.fallbackTextPaint, density.density) {
+    val imagePlaceholderLayouts = remember(
+        page,
+        decodedImages,
+        imageLoadContext,
+        paints.fallbackTextPaint,
+        density.density,
+    ) {
         val padPx = with(density) { 8.dp.toPx().toInt() }
         val lineHeight = (
             paints.fallbackTextPaint.fontMetrics.descent -
@@ -744,20 +757,31 @@ internal fun ReaderPageView(
             page.items.forEachIndexed { index, slice ->
                 if (slice is PageSlice.ImageSlice) {
                     val req = slice.toDecodeRequest()
-                    if (req == null || decodedImages[req] == null) {
+                    val decodeState = req?.let { decodedImages[it] }
+                    if (decodeState !is DecodedBitmapState.Loaded) {
                         val availW = (slice.widthPx - padPx * 2).coerceAtLeast(0)
                         val availH = (slice.heightPx - padPx * 2).coerceAtLeast(0)
                         if (availW >= 16 && availH >= 14) {
-                            val label = resolveImageAltDisplay(slice.alt, slice.title)?.primary
-                                ?: if (slice.isAnimated) "GIF unavailable offline" else "Image unavailable offline"
                             val maxLines = (availH / lineHeight).toInt().coerceIn(1, 4)
-                            val layout = StaticLayout.Builder
-                                .obtain(label, 0, label.length, paints.fallbackTextPaint, availW)
-                                .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                                .setMaxLines(maxLines)
-                                .setEllipsize(TextUtils.TruncateAt.END)
-                                .build()
-                            put(index, layout to padPx)
+                            val label = resolveImagePlaceholderText(
+                                localPath = slice.localPath,
+                                decodeState = decodeState,
+                                unavailableReason = slice.unavailableReason,
+                                isAnimated = slice.isAnimated,
+                                alt = slice.alt,
+                                title = slice.title,
+                                loadContext = imageLoadContext,
+                                allowMultiline = maxLines >= 2,
+                            )
+                            if (label != null) {
+                                val layout = StaticLayout.Builder
+                                    .obtain(label, 0, label.length, paints.fallbackTextPaint, availW)
+                                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                                    .setMaxLines(maxLines)
+                                    .setEllipsize(TextUtils.TruncateAt.END)
+                                    .build()
+                                put(index, layout to padPx)
+                            }
                         }
                     }
                 }
@@ -861,7 +885,7 @@ internal fun ReaderPageView(
                         }
 
                         is PageSlice.ImageSlice -> {
-                            val img = slice.toDecodeRequest()?.let { decodedImages[it] }
+                            val img = (slice.toDecodeRequest()?.let { decodedImages[it] } as? DecodedBitmapState.Loaded)?.bitmap
                             if (img != null) {
                                 drawImage(
                                     image = img,
@@ -1006,7 +1030,9 @@ internal fun ReaderPageView(
                             val cachedEmbed = embedCachedLayouts[sliceIndex]
                             drawEmbedSlice(
                                 slice = slice,
-                                thumbnail = slice.thumbnailLocalPath?.let { decodedImages[ImageDecodeRequest(path = it)] },
+                                thumbnail = slice.thumbnailLocalPath?.let {
+                                    (decodedImages[ImageDecodeRequest(path = it)] as? DecodedBitmapState.Loaded)?.bitmap
+                                },
                                 metrics = paints.embedMetrics,
                                 canOpenExternalUrls = canOpenExternalUrls,
                                 surfaceColor = colors.surface,

@@ -172,6 +172,7 @@ sealed interface DocBlock {
         /** Emoji/glyph image without usable alt text; laid out at ~text size instead of full width. */
         val isInlineGlyph: Boolean = false,
         val linkUrl: String? = null,
+        val unavailableReason: ImageUnavailableReason = ImageUnavailableReason.NOT_CACHED,
     ) : DocBlock
 
     /**
@@ -257,6 +258,8 @@ data class TableRow(
 )
 
 enum class EmbedKind { YOUTUBE, VIMEO, TWITTER, SPOTIFY, SOCIAL, VIDEO, AUDIO, GENERIC }
+
+enum class ImageUnavailableReason { NOT_CACHED, DOWNLOAD_FAILED, UNAVAILABLE }
 
 enum class TextSliceRole { BODY, HEADING, META, CAPTION, BLOCKQUOTE, CODE_BLOCK }
 

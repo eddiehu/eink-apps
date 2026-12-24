@@ -187,8 +187,8 @@ object EpubParser {
             val parsedCssCache = HashMap<String, EpubCssStylesheet>()
             var totalCssBytes = 0L
 
-            fun resolveChapterImage(chapterDir: String, rawImgSrc: String): ResolvedImageAsset? =
-                if (rawImgSrc.startsWith("http://", ignoreCase = true) ||
+            fun resolveChapterImage(chapterDir: String, rawImgSrc: String): ResolvedImageAsset {
+                val asset = if (rawImgSrc.startsWith("http://", ignoreCase = true) ||
                     rawImgSrc.startsWith("https://", ignoreCase = true) ||
                     rawImgSrc.startsWith("data:", ignoreCase = true)
                 ) {
@@ -198,6 +198,13 @@ object EpubParser {
                     val imgZipPath = resolveRelativeZipPath(chapterDir, cleanHref)
                     extractImageEntry(imgZipPath)
                 }
+                return asset ?: ResolvedImageAsset(
+                    resolvedSrc = rawImgSrc,
+                    localPath = null,
+                    isAnimated = GifFirstFrameExtractor.isLikelyAnimatedUrl(rawImgSrc),
+                    unavailableReason = ImageUnavailableReason.UNAVAILABLE,
+                )
+            }
 
             for (spineIdRef in opfData.spineIdRefs) {
                 if (isCancelled()) {

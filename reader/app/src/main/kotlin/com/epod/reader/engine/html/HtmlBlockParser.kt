@@ -27,6 +27,7 @@ data class ResolvedImageAsset(
     val intrinsicWidth: Int = 0,
     val intrinsicHeight: Int = 0,
     val isAnimated: Boolean = false,
+    val unavailableReason: ImageUnavailableReason = ImageUnavailableReason.NOT_CACHED,
 )
 
 data class HtmlParseResult(

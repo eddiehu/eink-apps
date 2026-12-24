@@ -569,12 +569,13 @@ class ContentDownloadManager(
                 )
             } else {
                 val html = readBoundedHtmlFile(contentFile, MAX_HTML_BYTES)
+                val seenRemoteUrls = HashSet<String>()
                 val parsed = HtmlBlockParser.parseDocument(
                     docId = ensured.id,
                     title = ensured.title,
                     author = ensured.author.takeIf { it.isNotBlank() },
                     html = html,
-                    imageResolver = { src -> resolveCachedArticleImage(ensured.id, src) },
+                    imageResolver = { src -> resolveArticleImageForDisplay(ensured.id, src, seenRemoteUrls) },
                     baseUrl = ensured.sourceUrl,
                 )
                 val docForMeta = if (ensured.charCount > 0) {
@@ -681,6 +682,19 @@ class ContentDownloadManager(
 
     fun resolveCachedArticleImage(docId: String, rawSrc: String): ResolvedImageAsset? =
         inlineImageDownloader.resolveCachedArticleImage(docId, rawSrc)
+
+    fun resolveArticleImageForDisplay(
+        docId: String,
+        rawSrc: String,
+        seenRemoteUrls: MutableSet<String>? = null,
+    ): ResolvedImageAsset =
+        inlineImageDownloader.resolveArticleImageForDisplay(docId, rawSrc, seenRemoteUrls)
+
+    fun hasFreshInlineFailureMarkers(docId: String): Boolean =
+        inlineImageDownloader.hasFreshInlineFailureMarkers(docId)
+
+    fun canAutoBackfillNow(): Boolean =
+        inlineImageDownloader.canAutoBackfillNow()
 
     suspend fun getOrFetchAnimatedMediaFile(
         src: String,
