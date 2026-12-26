@@ -102,6 +102,7 @@ import com.epod.reader.ui.screens.computeFootnotePagerBarHeightDp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -2313,5 +2314,77 @@ class ReaderUiInteractionTest {
         assertEquals(0.8f, formatting.lineHeightMultiplier, 0.0001f)
         composeRule.onNodeWithText("0.8x").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Decrease line spacing").assertIsEnabled()
+    }
+
+    @Test
+    fun `FormattingSheet opens compact font picker with width stepper and summary shows font name only`() {
+        var selection by mutableStateOf(
+            EInkFontSelection(
+                fontId = "noto_serif",
+                weight = com.epod.eink.ui.font.EInkFontWeight.SEMIBOLD,
+                widthPercent = 85,
+            ),
+        )
+        var formatting by mutableStateOf(
+            ReaderFormatting(
+                fontFamily = com.epod.reader.engine.ReaderFontFamily.SERIF,
+                fontId = "noto_serif",
+                fontWeight = com.epod.eink.ui.font.EInkFontWeight.SEMIBOLD,
+                fontWidthPercent = 85,
+            ),
+        )
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = false) {
+                EInkPickerHost {
+                    FormattingSheet(
+                        formatting = formatting,
+                        nightModeSetting = NightModeSetting.OFF,
+                        readingFontSelection = selection,
+                        readingTabDisplayName = "Books",
+                        onSetReadingFontSelection = { next ->
+                            selection = next
+                            formatting = formatting.copy(
+                                fontId = next.fontId,
+                                fontWeight = next.weight,
+                                fontWidthPercent = next.widthPercent,
+                            )
+                        },
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // FormattingSheet summary shows font name only (no weight or width suffix)
+        composeRule.onNodeWithContentDescription("Font: Noto Serif").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Font (Books)").assertIsDisplayed()
+        composeRule.onNodeWithText("Mono").assertDoesNotExist()
+        composeRule.onNodeWithText("WEIGHT").assertIsDisplayed()
+        composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
+        composeRule.onNodeWithText("85%").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Decrease font width").performClick()
+        composeRule.waitForIdle()
+        assertEquals(80, selection.widthPercent)
+        assertEquals(80, formatting.fontWidthPercent)
+        composeRule.onNodeWithText("80%").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Reset font width to 100%").performClick()
+        composeRule.waitForIdle()
+        assertNull(selection.widthPercent)
+        assertNull(formatting.fontWidthPercent)
+
+        composeRule.onNodeWithText("Font (Books)").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Font: Noto Serif").assertIsDisplayed()
     }
 }

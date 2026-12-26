@@ -67,7 +67,7 @@ class EInkFontPickerTest {
     }
 
     @Test
-    fun `formatFontSelectionSummary appends Med only when weight is MEDIUM and font supportsMedium`() {
+    fun `formatFontSelectionSummary returns font displayName only and falls back legacy bundled mono`() {
         assertEquals(
             "Jost",
             formatFontSelectionSummary(
@@ -77,7 +77,7 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
-            "Jost · Med",
+            "Jost",
             formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "jost", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
@@ -93,7 +93,7 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
-            "System Sans · Med",
+            "System Sans",
             formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "system_sans", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
@@ -101,7 +101,7 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
-            "Bitter · Med",
+            "Bitter",
             formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "bitter", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
@@ -109,7 +109,7 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
-            "Bitter · Semi",
+            "Bitter",
             formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "bitter", weight = EInkFontWeight.SEMIBOLD),
                 userFonts = emptyList(),
@@ -117,23 +117,23 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
-            "Noto Serif · Semi",
+            "Noto Serif",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "noto_serif", weight = EInkFontWeight.SEMIBOLD),
+                selection = EInkFontSelection(fontId = "noto_serif", weight = EInkFontWeight.SEMIBOLD, widthPercent = 85),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
             ),
         )
         assertEquals(
-            "Roboto · Semi",
+            "Roboto",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "roboto", weight = EInkFontWeight.SEMIBOLD),
+                selection = EInkFontSelection(fontId = "roboto", weight = EInkFontWeight.SEMIBOLD, widthPercent = 80),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
             ),
         )
         assertEquals(
-            "System Sans · Med",
+            "System Sans",
             formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "system_sans", weight = EInkFontWeight.SEMIBOLD),
                 userFonts = emptyList(),
@@ -151,14 +151,6 @@ class EInkFontPickerTest {
         assertEquals(
             "Atkinson Hyperlegible Next",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "atkinson_hyperlegible_next", weight = EInkFontWeight.REGULAR),
-                userFonts = emptyList(),
-                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-            ),
-        )
-        assertEquals(
-            "Atkinson Hyperlegible Next · Med",
-            formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "atkinson_hyperlegible_next", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
@@ -167,24 +159,7 @@ class EInkFontPickerTest {
         assertEquals(
             "Inter",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "inter", weight = EInkFontWeight.REGULAR),
-                userFonts = emptyList(),
-                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-            ),
-        )
-        assertEquals(
-            "Inter · Med",
-            formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "inter", weight = EInkFontWeight.MEDIUM),
-                userFonts = emptyList(),
-                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-            ),
-        )
-        // 400-only fonts (Lato, PT Serif, Hack, System Serif, System Mono, supportsMedium = false) omit Med suffix
-        assertEquals(
-            "Lato",
-            formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "lato", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
@@ -205,8 +180,9 @@ class EInkFontPickerTest {
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
             ),
         )
+        // Legacy saved bundled mono fonts fall back to selectable default (Lato for UI, Literata for Reading)
         assertEquals(
-            "System Mono",
+            "Literata",
             formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "system_mono", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
@@ -214,11 +190,19 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
-            "Hack",
+            "Literata",
             formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "hack", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            ),
+        )
+        assertEquals(
+            "Lato",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "hack", weight = EInkFontWeight.REGULAR),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
         )
         // Removed bundled font IDs fall back cleanly to default UI / Reading font
@@ -232,7 +216,7 @@ class EInkFontPickerTest {
                 ),
             )
             assertEquals(
-                "Literata · Med",
+                "Literata",
                 formatFontSelectionSummary(
                     selection = EInkFontSelection(fontId = removedId, weight = EInkFontWeight.MEDIUM),
                     userFonts = emptyList(),
@@ -244,26 +228,27 @@ class EInkFontPickerTest {
         assertEquals(
             "Literata",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "missing_custom", weight = EInkFontWeight.REGULAR),
-                userFonts = emptyList(),
-                fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
-            ),
-        )
-        assertEquals(
-            "Literata · Med",
-            formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "missing_custom", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
             ),
         )
-        // User font with medium support
+        // User font (including custom MONO) renders its own name without weight/width suffixes
         val customMed = fakeUserFont("custom_med", "Custom Serif").copy(supportsMedium = true)
         assertEquals(
-            "Custom Serif · Med",
+            "Custom Serif",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "custom_med", weight = EInkFontWeight.MEDIUM),
+                selection = EInkFontSelection(fontId = "custom_med", weight = EInkFontWeight.MEDIUM, widthPercent = 85),
                 userFonts = listOf(customMed),
+                fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            ),
+        )
+        val customMono = fakeUserFont("custom_mono", "JetBrains Custom").copy(category = EInkFontCategory.MONO)
+        assertEquals(
+            "JetBrains Custom",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "custom_mono", weight = EInkFontWeight.REGULAR),
+                userFonts = listOf(customMono),
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
             ),
         )
@@ -513,7 +498,7 @@ class EInkFontPickerTest {
     }
 
     @Test
-    fun `formatUiFontSelectionSummary omits default 100pct and strips medium UI weight`() {
+    fun `formatUiFontSelectionSummary returns font displayName only without scale weight or width suffixes`() {
         assertEquals(
             "Lato",
             formatUiFontSelectionSummary(
@@ -529,9 +514,16 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
-            "Jost · 120%",
+            "Jost",
             formatUiFontSelectionSummary(
                 selection = EInkFontSelection("jost", EInkFontWeight.MEDIUM),
+                uiFontScalePercent = 120,
+            ),
+        )
+        assertEquals(
+            "Roboto",
+            formatUiFontSelectionSummary(
+                selection = EInkFontSelection("roboto", EInkFontWeight.REGULAR, widthPercent = 80),
                 uiFontScalePercent = 120,
             ),
         )
@@ -539,21 +531,21 @@ class EInkFontPickerTest {
             "System Sans",
             formatUiFontSelectionSummary(
                 selection = EInkFontSelection("system_sans", EInkFontWeight.MEDIUM),
-                uiFontScalePercent = 100,
-            ),
-        )
-        assertEquals(
-            "System Sans · 120%",
-            formatUiFontSelectionSummary(
-                selection = EInkFontSelection("system_sans", EInkFontWeight.MEDIUM),
                 uiFontScalePercent = 120,
             ),
         )
         assertEquals(
-            "Lato · 85%",
+            "Lato",
             formatUiFontSelectionSummary(
                 selection = EInkFontSelection("missing_font", EInkFontWeight.REGULAR),
                 uiFontScalePercent = 85,
+            ),
+        )
+        assertEquals(
+            "Lato",
+            formatUiFontSelectionSummary(
+                selection = EInkFontSelection("system_mono", EInkFontWeight.REGULAR),
+                uiFontScalePercent = 115,
             ),
         )
     }

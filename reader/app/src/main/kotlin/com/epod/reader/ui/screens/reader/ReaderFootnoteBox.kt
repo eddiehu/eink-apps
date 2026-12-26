@@ -356,7 +356,7 @@ internal fun ReaderFootnoteBox(
     }
 
     val resolvedReadingFont = remember(readingFontSelection.fontId, userFonts) {
-        EInkFontCatalog.resolveOrFallback(
+        EInkFontCatalog.resolveSelectableOrFallback(
             fontId = readingFontSelection.fontId,
             userFonts = userFonts,
             fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
@@ -365,6 +365,7 @@ internal fun ReaderFootnoteBox(
     val bodyFontFamily = rememberResolvedComposeFontFamily(
         family = resolvedReadingFont,
         preferredWeight = readingFontSelection.weight,
+        preferredWidthPercent = readingFontSelection.widthPercent,
         customFontGeneration = formatting.customFontGeneration,
     )
     val monoFontEntry = remember(userFonts) {

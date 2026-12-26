@@ -20,6 +20,7 @@ import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.EInkFontWidthRange
 import com.epod.eink.ui.font.PlatformSlotComposeFont
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -135,22 +136,31 @@ class CoreEInkVariableFontNativeGraphicsTest {
             assertEquals("$fontId Android Semi-Bold ink matches Compose", semiBoldInk, measureSampleInk(androidSemiBoldTf))
         }
 
-        // Verify wdth axis tuning narrows Noto Serif (90) and Roboto (90) relative to default wdth=100
-        for ((fontId, expectedWdth) in listOf("noto_serif" to 90f, "roboto" to 90f)) {
+        // Verify wdth axis defaults to 100 and narrows Noto Serif (65..100) and Roboto (75..100)
+        // in both Android Typeface and Compose FontFamily resolution
+        for ((fontId, narrowPercent) in listOf("noto_serif" to 70, "roboto" to 75)) {
             val family = EInkFontCatalog.findById(fontId)!!
-            val src = family.source as EInkFontSource.VariableResources
-            val tunedTf = family.resolveAndroidTypefaceOrNull(context, EInkFontWeight.REGULAR, Typeface.NORMAL)!!
-            val defaultWdthTf = android.graphics.fonts.Font.Builder(context.resources, src.uprightVfRes)
-                .setWeight(400)
-                .setFontVariationSettings("'wght' 400, 'wdth' 100")
-                .build()
-                .let { android.graphics.fonts.FontFamily.Builder(it).build() }
-                .let { Typeface.CustomFallbackBuilder(it).build() }
-            val tunedAdvance = Paint().apply { textSize = 48f; typeface = tunedTf }.measureText("Hamburgefonstiv")
-            val wideAdvance = Paint().apply { textSize = 48f; typeface = defaultWdthTf }.measureText("Hamburgefonstiv")
+            val defaultTf = family.resolveAndroidTypefaceOrNull(context, EInkFontWeight.REGULAR, Typeface.NORMAL, preferredWidthPercent = null)!!
+            val explicit100Tf = family.resolveAndroidTypefaceOrNull(context, EInkFontWeight.REGULAR, Typeface.NORMAL, preferredWidthPercent = 100)!!
+            val narrowTf = family.resolveAndroidTypefaceOrNull(context, EInkFontWeight.REGULAR, Typeface.NORMAL, preferredWidthPercent = narrowPercent)!!
+            val defaultAdvance = Paint().apply { textSize = 48f; typeface = defaultTf }.measureText("Hamburgefonstiv")
+            val explicit100Advance = Paint().apply { textSize = 48f; typeface = explicit100Tf }.measureText("Hamburgefonstiv")
+            val narrowAdvance = Paint().apply { textSize = 48f; typeface = narrowTf }.measureText("Hamburgefonstiv")
+            assertEquals("$fontId default width must equal 100%", explicit100Advance, defaultAdvance, 0.01f)
             assertTrue(
-                "$fontId (wdth=$expectedWdth) advance $tunedAdvance must be narrower than wdth=100 ($wideAdvance)",
-                tunedAdvance < wideAdvance,
+                "$fontId (wdth=$narrowPercent) advance $narrowAdvance must be narrower than wdth=100 ($defaultAdvance)",
+                narrowAdvance < defaultAdvance,
+            )
+
+            val composeWide = family.toComposeFontFamily(EInkFontWeight.REGULAR, context, preferredWidthPercent = 100)
+            val composeNarrow = family.toComposeFontFamily(EInkFontWeight.REGULAR, context, preferredWidthPercent = narrowPercent)
+            val composeWideTf = resolver.resolveAsTypeface(composeWide, FontWeight.Normal, FontStyle.Normal).value
+            val composeNarrowTf = resolver.resolveAsTypeface(composeNarrow, FontWeight.Normal, FontStyle.Normal).value
+            val composeWideAdvance = Paint().apply { textSize = 48f; typeface = composeWideTf }.measureText("Hamburgefonstiv")
+            val composeNarrowAdvance = Paint().apply { textSize = 48f; typeface = composeNarrowTf }.measureText("Hamburgefonstiv")
+            assertTrue(
+                "$fontId Compose wdth=$narrowPercent ($composeNarrowAdvance) must be narrower than 100 ($composeWideAdvance)",
+                composeNarrowAdvance < composeWideAdvance,
             )
         }
 
@@ -315,6 +325,48 @@ class CoreEInkVariableFontNativeGraphicsTest {
             assertTrue(
                 "Custom static Med Normal ink (${measureCustomInk(userStaticMedNormal)}) must exceed Regular ink (${measureCustomInk(userStaticRegNormal)})",
                 measureCustomInk(userStaticMedNormal) > measureCustomInk(userStaticRegNormal),
+            )
+
+            // Custom variable-width font (both wght+wdth and wdth-only modes) narrows advance width
+            val customRoboto = File(tempRoot, "CustomRoboto.ttf")
+            File(resFontDir, "roboto_vf.ttf").copyTo(customRoboto, overwrite = true)
+            val customWdthRange = EInkFontWidthRange(75, 100, 100)
+            val customWdthOnlyFamily = EInkFontFamily(
+                id = "user_roboto_wdth_only",
+                displayName = "User Roboto Width",
+                category = EInkFontCategory.SANS,
+                isUserFont = true,
+                supportsMedium = false,
+                widthRange = customWdthRange,
+                source = EInkFontSource.CustomFiles(
+                    regularFile = customRoboto,
+                    isVariableUpright = false,
+                    isVariableWdthUpright = true,
+                    uprightWidthRange = customWdthRange,
+                    fileStamp = 4L,
+                ),
+            )
+            val customWideTf = customWdthOnlyFamily.resolveAndroidTypefaceOrNull(context, EInkFontWeight.REGULAR, Typeface.NORMAL, preferredWidthPercent = 100)!!
+            val customNarrowTf = customWdthOnlyFamily.resolveAndroidTypefaceOrNull(context, EInkFontWeight.REGULAR, Typeface.NORMAL, preferredWidthPercent = 75)!!
+            val customWideAdv = Paint().apply { textSize = 48f; typeface = customWideTf }.measureText("Hamburgefonstiv")
+            val customNarrowAdv = Paint().apply { textSize = 48f; typeface = customNarrowTf }.measureText("Hamburgefonstiv")
+            assertTrue(
+                "Custom wdth-only VF at 75% ($customNarrowAdv) must be narrower than 100% ($customWideAdv)",
+                customNarrowAdv < customWideAdv,
+            )
+            val customComposeWide = customWdthOnlyFamily.toComposeFontFamily(EInkFontWeight.REGULAR, context, preferredWidthPercent = 100)
+            val customComposeNarrow = customWdthOnlyFamily.toComposeFontFamily(EInkFontWeight.REGULAR, context, preferredWidthPercent = 75)
+            val customComposeWideAdv = Paint().apply {
+                textSize = 48f
+                typeface = resolver.resolveAsTypeface(customComposeWide, FontWeight.Normal, FontStyle.Normal).value
+            }.measureText("Hamburgefonstiv")
+            val customComposeNarrowAdv = Paint().apply {
+                textSize = 48f
+                typeface = resolver.resolveAsTypeface(customComposeNarrow, FontWeight.Normal, FontStyle.Normal).value
+            }.measureText("Hamburgefonstiv")
+            assertTrue(
+                "Custom wdth-only Compose VF at 75% ($customComposeNarrowAdv) must be narrower than 100% ($customComposeWideAdv)",
+                customComposeNarrowAdv < customComposeWideAdv,
             )
         } finally {
             tempRoot.deleteRecursively()

@@ -9,6 +9,16 @@ object EInkFontCatalog {
     const val DEFAULT_READING_SANS_ID = "lato"
     const val DEFAULT_READING_MONO_ID = "hack"
 
+    private val NOTO_SERIF_WIDTH_RANGE: EInkFontWidthRange? =
+        EInkFontWidthRange.fromAxisBounds(62.5f, 100f, 100f)
+    private val ROBOTO_WIDTH_RANGE: EInkFontWidthRange? =
+        EInkFontWidthRange.fromAxisBounds(75f, 100f, 100f)
+
+    val selectableCategories: List<EInkFontCategory> = listOf(
+        EInkFontCategory.SERIF,
+        EInkFontCategory.SANS,
+    )
+
     val bundledFonts: List<EInkFontFamily> = listOf(
         // Serif (6)
         EInkFontFamily(
@@ -51,6 +61,7 @@ object EInkFontCatalog {
             isUserFont = false,
             supportsMedium = true,
             supportsSemiBold = true,
+            widthRange = NOTO_SERIF_WIDTH_RANGE,
             source = EInkFontSource.VariableResources(
                 uprightVfRes = R.font.noto_serif_vf,
                 italicVfRes = R.font.noto_serif_italic_vf,
@@ -58,7 +69,7 @@ object EInkFontCatalog {
                 maxWeight = 900,
                 supportsMedium = true,
                 supportsSemiBold = true,
-                width = 90f,
+                widthRange = NOTO_SERIF_WIDTH_RANGE,
             ),
         ),
         EInkFontFamily(
@@ -171,6 +182,7 @@ object EInkFontCatalog {
             isUserFont = false,
             supportsMedium = true,
             supportsSemiBold = true,
+            widthRange = ROBOTO_WIDTH_RANGE,
             source = EInkFontSource.VariableResources(
                 uprightVfRes = R.font.roboto_vf,
                 italicVfRes = R.font.roboto_italic_vf,
@@ -178,7 +190,7 @@ object EInkFontCatalog {
                 maxWeight = 900,
                 supportsMedium = true,
                 supportsSemiBold = true,
-                width = 90f,
+                widthRange = ROBOTO_WIDTH_RANGE,
             ),
         ),
         EInkFontFamily(
@@ -242,12 +254,35 @@ object EInkFontCatalog {
             ?: bundledById[DEFAULT_UI_FONT_ID]
             ?: bundledFonts.first()
 
+    fun resolveSelectableOrFallback(
+        fontId: String,
+        userFonts: List<EInkFontFamily> = emptyList(),
+        fallbackId: String = DEFAULT_UI_FONT_ID,
+    ): EInkFontFamily {
+        val resolved = findById(fontId, userFonts)
+        if (resolved != null && (resolved.isUserFont || resolved.category != EInkFontCategory.MONO)) {
+            return resolved
+        }
+        return bundledById[fallbackId]?.takeIf { it.category != EInkFontCategory.MONO }
+            ?: bundledById[DEFAULT_UI_FONT_ID]
+            ?: bundledFonts.first()
+    }
+
+    fun selectableCategoryFor(family: EInkFontFamily): EInkFontCategory =
+        if (family.category == EInkFontCategory.SERIF) EInkFontCategory.SERIF else EInkFontCategory.SANS
+
     fun fontsForCategory(
         category: EInkFontCategory,
         userFonts: List<EInkFontFamily> = emptyList(),
     ): List<EInkFontFamily> {
         val sortedUser = userFonts
-            .filter { it.category == category }
+            .filter { userFont ->
+                if (category == EInkFontCategory.SANS) {
+                    userFont.category == EInkFontCategory.SANS || userFont.category == EInkFontCategory.MONO
+                } else {
+                    userFont.category == category
+                }
+            }
             .sortedWith(alphabeticalComparator)
         val sortedBundled = bundledFonts
             .filter { it.category == category }

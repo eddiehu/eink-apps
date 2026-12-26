@@ -94,6 +94,7 @@ fun FormattingSheet(
     readingFontSelection: EInkFontSelection = EInkFontSelection(
         fontId = formatting.fontId,
         weight = formatting.fontWeight,
+        widthPercent = formatting.fontWidthPercent,
     ),
     userFonts: List<EInkFontFamily> = emptyList(),
     readingTabDisplayName: String = "Feed",
@@ -228,7 +229,7 @@ fun FormattingSheet(
                     fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
                 )
                 val resolvedReadingFont = remember(readingFontSelection.fontId, userFonts) {
-                    EInkFontCatalog.resolveOrFallback(
+                    EInkFontCatalog.resolveSelectableOrFallback(
                         fontId = readingFontSelection.fontId,
                         userFonts = userFonts,
                         fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
@@ -237,6 +238,7 @@ fun FormattingSheet(
                 val readingFontFamily = rememberResolvedComposeFontFamily(
                     family = resolvedReadingFont,
                     preferredWeight = readingFontSelection.weight,
+                    preferredWidthPercent = readingFontSelection.widthPercent,
                     customFontGeneration = formatting.customFontGeneration,
                 )
                 val fontControl: @Composable (Boolean) -> Unit = { _ ->

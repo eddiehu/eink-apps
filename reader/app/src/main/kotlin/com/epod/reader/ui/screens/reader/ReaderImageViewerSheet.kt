@@ -189,6 +189,7 @@ internal fun ReaderImageViewerSheet(
     readingFontSelection: EInkFontSelection = EInkFontSelection(
         fontId = formatting.fontId,
         weight = formatting.fontWeight,
+        widthPercent = formatting.fontWidthPercent,
     ),
     userFonts: List<EInkFontFamily> = emptyList(),
     imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
@@ -420,7 +421,7 @@ private fun ImageViewerAltCard(
         }
     }
     val resolvedReadingFont = remember(readingFontSelection.fontId, userFonts) {
-        EInkFontCatalog.resolveOrFallback(
+        EInkFontCatalog.resolveSelectableOrFallback(
             fontId = readingFontSelection.fontId,
             userFonts = userFonts,
             fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
@@ -429,6 +430,7 @@ private fun ImageViewerAltCard(
     val bodyFontFamily = rememberResolvedComposeFontFamily(
         family = resolvedReadingFont,
         preferredWeight = readingFontSelection.weight,
+        preferredWidthPercent = readingFontSelection.widthPercent,
         customFontGeneration = formatting.customFontGeneration,
     )
     val altFontSizeSp = (formatting.fontSizeSp * 0.90f).coerceIn(13f, 20f).sp

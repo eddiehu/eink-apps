@@ -353,6 +353,7 @@ fun ReaderScreen(
     readingFontSelection: EInkFontSelection = EInkFontSelection(
         fontId = formatting.fontId,
         weight = formatting.fontWeight,
+        widthPercent = formatting.fontWidthPercent,
     ),
     userFonts: List<EInkFontFamily> = emptyList(),
     readingTabDisplayName: String = "Feed",

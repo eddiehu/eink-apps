@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
 class AndroidStaticLayoutMeasurer internal constructor(
     context: Context? = null,
     private val userFontsProvider: () -> List<EInkFontFamily> = { emptyList() },
-    private val typefaceLoader: (EInkFontFamily, EInkFontWeight, Int) -> Typeface?,
+    private val typefaceLoader: (EInkFontFamily, EInkFontWeight, Int?, Int) -> Typeface?,
 ) : ParagraphMeasurer {
 
     constructor(
@@ -33,11 +33,12 @@ class AndroidStaticLayoutMeasurer internal constructor(
     ) : this(
         context = context,
         userFontsProvider = userFontsProvider,
-        typefaceLoader = { family, weight, style ->
+        typefaceLoader = { family, weight, widthPercent, style ->
             family.resolveAndroidTypefaceOrNull(
                 context = context?.applicationContext ?: context,
                 preferredWeight = weight,
                 styleFlags = style,
+                preferredWidthPercent = widthPercent,
             )
         },
     )
@@ -57,6 +58,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
     private data class TypefaceKey(
         val fontId: String,
         val fontWeight: EInkFontWeight,
+        val fontWidthPercent: Int? = null,
         val styleFlags: Int,
         val isUserFont: Boolean,
         val customFontGeneration: Long,
@@ -65,6 +67,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
     internal data class PaintKey(
         val fontId: String,
         val fontWeight: EInkFontWeight,
+        val fontWidthPercent: Int? = null,
         val styleFlags: Int,
         val textSizeBits: Int,
         val customFontGeneration: Long,
@@ -75,8 +78,10 @@ class AndroidStaticLayoutMeasurer internal constructor(
         val baseStyle: Int,
         val effectiveFontId: String,
         val effectiveWeight: EInkFontWeight,
+        val effectiveWidthPercent: Int? = null,
         val codeFontId: String,
         val codeFontWeight: EInkFontWeight,
+        val codeFontWidthPercent: Int? = null,
         val generation: Long,
     )
 
@@ -136,12 +141,15 @@ class AndroidStaticLayoutMeasurer internal constructor(
         } else {
             EInkFontCatalog.DEFAULT_READING_MONO_ID to EInkFontWeight.REGULAR
         }
+        val effectiveWidthPercent = if (style.isCodeBlock) null else style.fontWidthPercent
         return ResolvedMeasurementStyle(
             baseStyle = baseStyle,
             effectiveFontId = effectiveFontId,
             effectiveWeight = effectiveWeight,
+            effectiveWidthPercent = effectiveWidthPercent,
             codeFontId = codeFontId,
             codeFontWeight = codeFontWeight,
+            codeFontWidthPercent = null,
             generation = style.customFontGeneration,
         )
     }
@@ -157,6 +165,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
             return createTextPaint(
                 fontId = resolvedStyle.effectiveFontId,
                 fontWeight = resolvedStyle.effectiveWeight,
+                fontWidthPercent = resolvedStyle.effectiveWidthPercent,
                 baseStyle = resolvedStyle.baseStyle,
                 textSizePx = textSizePx,
                 customFontGeneration = resolvedStyle.generation,
@@ -167,6 +176,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
         val key = PaintKey(
             fontId = resolvedStyle.effectiveFontId,
             fontWeight = resolvedStyle.effectiveWeight,
+            fontWidthPercent = resolvedStyle.effectiveWidthPercent,
             styleFlags = resolvedStyle.baseStyle,
             textSizeBits = textSizePx.toRawBits(),
             customFontGeneration = resolvedStyle.generation,
@@ -176,6 +186,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
             createTextPaint(
                 fontId = resolvedStyle.effectiveFontId,
                 fontWeight = resolvedStyle.effectiveWeight,
+                fontWidthPercent = resolvedStyle.effectiveWidthPercent,
                 baseStyle = resolvedStyle.baseStyle,
                 textSizePx = textSizePx,
                 customFontGeneration = resolvedStyle.generation,
@@ -214,6 +225,8 @@ class AndroidStaticLayoutMeasurer internal constructor(
             applyPublisherTextTransform = style.applyPublisherTextTransform,
             applyPublisherTextDecorations = style.applyPublisherTextDecorations,
             userFontsOverride = userFontsOverride,
+            baseFontWidthPercent = resolvedStyle.effectiveWidthPercent,
+            codeFontWidthPercent = resolvedStyle.codeFontWidthPercent,
         )
         val len = spannable.length
         if (len == 0) return 0
@@ -263,6 +276,8 @@ class AndroidStaticLayoutMeasurer internal constructor(
             applyPublisherTextTransform = request.style.applyPublisherTextTransform,
             applyPublisherTextDecorations = request.style.applyPublisherTextDecorations,
             userFontsOverride = userFontsOverride,
+            baseFontWidthPercent = resolvedStyle.effectiveWidthPercent,
+            codeFontWidthPercent = resolvedStyle.codeFontWidthPercent,
         )
         val effectiveAlignment = request.style.alignment
         val justify = request.style.justify &&
@@ -309,6 +324,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
     private fun createTextPaint(
         fontId: String,
         fontWeight: EInkFontWeight,
+        fontWidthPercent: Int? = null,
         baseStyle: Int,
         textSizePx: Float,
         customFontGeneration: Long,
@@ -321,7 +337,14 @@ class AndroidStaticLayoutMeasurer internal constructor(
         isElegantTextHeight = false
         fontFeatureSettings = if (tabularFigures) "kern, liga, tnum" else "kern, liga"
         textSize = textSizePx
-        typeface = resolveTypefaceOrNull(fontId, fontWeight, baseStyle, customFontGeneration, userFontsOverride)
+        typeface = resolveTypefaceOrNull(
+            fontId = fontId,
+            fontWeight = fontWeight,
+            style = baseStyle,
+            customFontGeneration = customFontGeneration,
+            userFontsOverride = userFontsOverride,
+            fontWidthPercent = fontWidthPercent,
+        )
     }
 
     internal fun resolveTypefaceOrNull(
@@ -330,16 +353,19 @@ class AndroidStaticLayoutMeasurer internal constructor(
         style: Int,
         customFontGeneration: Long = 0L,
         userFontsOverride: List<EInkFontFamily>? = null,
+        fontWidthPercent: Int? = null,
     ): Typeface? {
         val family = EInkFontCatalog.resolveOrFallback(
             fontId = fontId,
             userFonts = userFontsOverride ?: userFontsProvider(),
             fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
         )
+        val effectiveWidth = family.effectiveWidthPercent(fontWidthPercent)
         val effectiveGen = if (family.isUserFont) customFontGeneration else 0L
         val key = TypefaceKey(
             fontId = family.id,
             fontWeight = fontWeight,
+            fontWidthPercent = effectiveWidth,
             styleFlags = style,
             isUserFont = family.isUserFont,
             customFontGeneration = effectiveGen,
@@ -361,7 +387,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
             }
         }
 
-        val resolved = typefaceLoader(family, fontWeight, style)
+        val resolved = typefaceLoader(family, fontWeight, effectiveWidth, style)
 
         synchronized(cacheLock) {
             if (!family.isUserFont || customFontGeneration >= newestGeneration) {
@@ -382,10 +408,12 @@ class AndroidStaticLayoutMeasurer internal constructor(
         style: Int,
         isUserFont: Boolean,
         customFontGeneration: Long = 0L,
+        fontWidthPercent: Int? = null,
     ): Boolean = synchronized(cacheLock) {
         val key = TypefaceKey(
             fontId = fontId,
             fontWeight = fontWeight,
+            fontWidthPercent = fontWidthPercent,
             styleFlags = style,
             isUserFont = isUserFont,
             customFontGeneration = if (isUserFont) customFontGeneration else 0L,
@@ -424,6 +452,8 @@ class AndroidStaticLayoutMeasurer internal constructor(
         applyPublisherTextDecorations: Boolean = false,
         onSpanAdded: ((Any, Int, Int) -> Unit)? = null,
         userFontsOverride: List<EInkFontFamily>? = null,
+        baseFontWidthPercent: Int? = null,
+        codeFontWidthPercent: Int? = null,
     ): SpannableStringBuilder {
         val hasBold = rich.spans.any {
             it.style == InlineStyle.BOLD && (!it.fromCss || applyPublisherTextDecorations)
@@ -438,6 +468,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 style = (baseStyle or Typeface.BOLD) and Typeface.BOLD_ITALIC,
                 customFontGeneration = customFontGeneration,
                 userFontsOverride = userFontsOverride,
+                fontWidthPercent = baseFontWidthPercent,
             )
         } else {
             null
@@ -449,6 +480,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 style = (baseStyle or Typeface.ITALIC) and Typeface.BOLD_ITALIC,
                 customFontGeneration = customFontGeneration,
                 userFontsOverride = userFontsOverride,
+                fontWidthPercent = baseFontWidthPercent,
             )
         } else {
             null
@@ -460,6 +492,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 style = Typeface.BOLD_ITALIC,
                 customFontGeneration = customFontGeneration,
                 userFontsOverride = userFontsOverride,
+                fontWidthPercent = baseFontWidthPercent,
             )
         } else {
             null
@@ -551,6 +584,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                         style = Typeface.NORMAL,
                         customFontGeneration = customFontGeneration,
                         userFontsOverride = userFontsOverride,
+                        fontWidthPercent = codeFontWidthPercent,
                     )
                     addSpan(ResolvedTypefaceSpan(monoTf, overrideFamily = true), s, e)
                 }

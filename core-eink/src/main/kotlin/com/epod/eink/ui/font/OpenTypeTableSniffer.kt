@@ -18,6 +18,10 @@ data class SniffedFontFile(
     val isVariableWght: Boolean,
     val wghtMin: Float?,
     val wghtMax: Float?,
+    val isVariableWdth: Boolean = false,
+    val wdthMin: Float? = null,
+    val wdthDefault: Float? = null,
+    val wdthMax: Float? = null,
 )
 
 object OpenTypeTableSniffer {
@@ -239,8 +243,11 @@ object OpenTypeTableSniffer {
             subLower.contains("italic") ||
             subLower.contains("oblique")
 
-        val wghtRange = parseFvarWghtAxis(fvarBytes)
-        val isVariableWght = wghtRange != null && wghtRange.second > wghtRange.first
+        val fvarAxes = parseFvarAxes(fvarBytes)
+        val wghtBounds = fvarAxes.wght
+        val isVariableWght = wghtBounds != null && wghtBounds.max > wghtBounds.min
+        val wdthBounds = fvarAxes.wdth
+        val isVariableWdth = wdthBounds != null && wdthBounds.min > 0f && wdthBounds.max > wdthBounds.min
 
         val category = classifyCategory(
             familyName = familyName,
@@ -257,8 +264,12 @@ object OpenTypeTableSniffer {
             usWeightClass = usWeightClass,
             isItalic = isItalic,
             isVariableWght = isVariableWght,
-            wghtMin = wghtRange?.first,
-            wghtMax = wghtRange?.second,
+            wghtMin = wghtBounds?.min,
+            wghtMax = wghtBounds?.max,
+            isVariableWdth = isVariableWdth,
+            wdthMin = wdthBounds?.min,
+            wdthDefault = wdthBounds?.default,
+            wdthMax = wdthBounds?.max,
         )
     }
 
@@ -350,6 +361,12 @@ object OpenTypeTableSniffer {
             val italicMinW = italicCandidate?.wghtMin?.roundToInt()?.coerceIn(100, 900) ?: 400
             val italicMaxW = italicCandidate?.wghtMax?.roundToInt()?.coerceIn(italicMinW, 1000) ?: 700
 
+            val uprightWidthRange = resolveWidthRange(regularCandidate)
+            val italicWidthRange = italicCandidate?.let(::resolveWidthRange)
+            val isVariableWdthUpright = uprightWidthRange != null
+            val isVariableWdthItalic = italicWidthRange != null
+            val familyWidthRange = resolveFamilyWidthRange(uprightWidthRange, italicWidthRange)
+
             val supportsMedium = files.any { f ->
                 val staticMedium = !f.isVariableWght && f.usWeightClass in 450..560
                 val variableMedium = f.isVariableWght &&
@@ -394,6 +411,10 @@ object OpenTypeTableSniffer {
                 semiBoldFile = semiBoldCandidate?.file,
                 semiBoldItalicFile = semiBoldItalicCandidate?.file,
                 supportsSemiBold = supportsSemiBold,
+                uprightWidthRange = uprightWidthRange,
+                italicWidthRange = italicWidthRange,
+                isVariableWdthUpright = isVariableWdthUpright,
+                isVariableWdthItalic = isVariableWdthItalic,
             )
 
             families += EInkFontFamily(
@@ -404,6 +425,7 @@ object OpenTypeTableSniffer {
                 supportsMedium = supportsMedium,
                 source = source,
                 supportsSemiBold = supportsSemiBold,
+                widthRange = familyWidthRange,
             )
         }
 
@@ -425,24 +447,54 @@ object OpenTypeTableSniffer {
         return EInkFontCategory.entries.first { it in topCategories }
     }
 
-    private fun pickRegularUpright(uprights: List<SniffedFontFile>): SniffedFontFile? {
-        if (uprights.isEmpty()) return null
-        uprights.firstOrNull { it.isVariableWght && (it.wghtMin ?: 1000f) <= 400f && (it.wghtMax ?: 0f) >= 400f }
-            ?.let { return it }
-        return uprights.minWithOrNull(
-            compareBy<SniffedFontFile> { it.usWeightClass >= 570 }
-                .thenBy { abs(it.usWeightClass - 400) }
-                .thenBy { it.file.name },
-        )
+    private fun resolveWidthRange(file: SniffedFontFile): EInkFontWidthRange? {
+        if (!file.isVariableWdth) return null
+        val min = file.wdthMin ?: return null
+        val max = file.wdthMax ?: return null
+        val def = file.wdthDefault ?: EInkFontWidth.DEFAULT_PERCENT.toFloat()
+        return EInkFontWidthRange.fromAxisBounds(minAxis = min, maxAxis = max, defaultAxis = def)
     }
 
-    private fun pickRegularItalic(italics: List<SniffedFontFile>): SniffedFontFile? {
-        if (italics.isEmpty()) return null
-        italics.firstOrNull { it.isVariableWght && (it.wghtMin ?: 1000f) <= 400f && (it.wghtMax ?: 0f) >= 400f }
-            ?.let { return it }
-        return italics.minWithOrNull(
+    private fun resolveFamilyWidthRange(
+        upright: EInkFontWidthRange?,
+        italic: EInkFontWidthRange?,
+    ): EInkFontWidthRange? {
+        if (upright == null) return italic
+        if (italic == null) return upright
+        val min = maxOf(upright.minPercent, italic.minPercent)
+        val max = minOf(upright.maxPercent, italic.maxPercent)
+        return if (max > min) {
+            EInkFontWidthRange(
+                minPercent = min,
+                maxPercent = max,
+                defaultPercent = upright.defaultPercent.coerceIn(min, max),
+            )
+        } else {
+            upright
+        }
+    }
+
+    private fun pickRegularUpright(uprights: List<SniffedFontFile>): SniffedFontFile? =
+        pickRegularCandidate(uprights)
+
+    private fun pickRegularItalic(italics: List<SniffedFontFile>): SniffedFontFile? =
+        pickRegularCandidate(italics)
+
+    private fun pickRegularCandidate(candidates: List<SniffedFontFile>): SniffedFontFile? {
+        if (candidates.isEmpty()) return null
+        val variableWght = candidates.filter {
+            it.isVariableWght && (it.wghtMin ?: 1000f) <= 400f && (it.wghtMax ?: 0f) >= 400f
+        }
+        if (variableWght.isNotEmpty()) {
+            return variableWght.minWithOrNull(
+                compareBy<SniffedFontFile> { !it.isVariableWdth }
+                    .thenBy { it.file.name },
+            )
+        }
+        return candidates.minWithOrNull(
             compareBy<SniffedFontFile> { it.usWeightClass >= 570 }
                 .thenBy { abs(it.usWeightClass - 400) }
+                .thenBy { !it.isVariableWdth }
                 .thenBy { it.file.name },
         )
     }
@@ -555,25 +607,44 @@ object OpenTypeTableSniffer {
         )
     }
 
-    private fun parseFvarWghtAxis(fvarBytes: ByteArray?): Pair<Float, Float>? {
-        if (fvarBytes == null || fvarBytes.size < 16) return null
+    private data class ParsedAxisBounds(
+        val min: Float,
+        val default: Float,
+        val max: Float,
+    )
+
+    private data class ParsedFvarAxes(
+        val wght: ParsedAxisBounds? = null,
+        val wdth: ParsedAxisBounds? = null,
+    )
+
+    private fun parseFvarAxes(fvarBytes: ByteArray?): ParsedFvarAxes {
+        if (fvarBytes == null || fvarBytes.size < 16) return ParsedFvarAxes()
         val axesArrayOffset = readUInt16(fvarBytes, 4)
         val axisCount = readUInt16(fvarBytes, 8)
         val axisSize = readUInt16(fvarBytes, 10)
-        if (axisSize < 20 || axisCount <= 0) return null
+        if (axisSize < 20 || axisCount <= 0) return ParsedFvarAxes()
 
+        var wght: ParsedAxisBounds? = null
+        var wdth: ParsedAxisBounds? = null
         val safeCount = minOf(axisCount, 32)
         for (i in 0 until safeCount) {
             val pos = axesArrayOffset + i * axisSize
             if (pos + 20 > fvarBytes.size) break
             val tag = String(fvarBytes, pos, 4, StandardCharsets.ISO_8859_1)
-            if (tag == "wght") {
+            if (tag == "wght" && wght == null) {
                 val minVal = readInt32(fvarBytes, pos + 4) / 65536f
+                val defVal = readInt32(fvarBytes, pos + 8) / 65536f
                 val maxVal = readInt32(fvarBytes, pos + 12) / 65536f
-                return minVal to maxVal
+                wght = ParsedAxisBounds(min = minVal, default = defVal, max = maxVal)
+            } else if (tag == "wdth" && wdth == null) {
+                val minVal = readInt32(fvarBytes, pos + 4) / 65536f
+                val defVal = readInt32(fvarBytes, pos + 8) / 65536f
+                val maxVal = readInt32(fvarBytes, pos + 12) / 65536f
+                wdth = ParsedAxisBounds(min = minVal, default = defVal, max = maxVal)
             }
         }
-        return null
+        return ParsedFvarAxes(wght = wght, wdth = wdth)
     }
 
     private fun resolveCleanFamilyName(

@@ -61,7 +61,7 @@ suspend fun syncBootstrapAndPrewarmUiFont(
     beforeUiFontPrewarm?.invoke()
     fontsWarm?.join()
     val uiSel = prefs.uiFontSelectionFlow.value
-    val uiFamily = EInkFontCatalog.resolveOrFallback(
+    val uiFamily = EInkFontCatalog.resolveSelectableOrFallback(
         fontId = uiSel.fontId,
         userFonts = customFontStore.state.value.userFonts,
         fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
@@ -70,5 +70,6 @@ suspend fun syncBootstrapAndPrewarmUiFont(
         family = uiFamily,
         preferredWeight = EInkFontWeight.REGULAR,
         context = appContext,
+        preferredWidthPercent = uiSel.widthPercent,
     )
 }

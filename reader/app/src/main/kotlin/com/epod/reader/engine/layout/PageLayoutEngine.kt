@@ -1015,6 +1015,7 @@ class PageLayoutEngine(
                                     justify = false,
                                     fontId = formatting.fontId,
                                     fontWeight = formatting.fontWeight,
+                                    fontWidthPercent = formatting.fontWidthPercent,
                                     customFontGeneration = formatting.customFontGeneration,
                                 ),
                                 maxWidthPx = innerWidthPx,

@@ -484,7 +484,7 @@ fun buildEInkTypography(
     context: Context? = null,
     relaxedWeights: Boolean = false,
 ): EInkTypographySpec {
-    val resolvedFamily = EInkFontCatalog.resolveOrFallback(
+    val resolvedFamily = EInkFontCatalog.resolveSelectableOrFallback(
         fontId = selection.fontId,
         userFonts = userFonts,
         fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
@@ -492,6 +492,7 @@ fun buildEInkTypography(
     val composeFontFamily = resolvedFamily.toComposeFontFamily(
         preferredWeight = EInkFontWeight.REGULAR,
         context = context,
+        preferredWidthPercent = selection.widthPercent,
     )
     return buildEInkTypography(composeFontFamily, relaxedWeights = relaxedWeights)
 }
@@ -721,7 +722,7 @@ fun EInkTheme(
         darkTheme = darkColorTheme,
     )
     val resolvedUiFamily = remember(uiFontSelection.fontId, userFonts, customFontGeneration) {
-        EInkFontCatalog.resolveOrFallback(
+        EInkFontCatalog.resolveSelectableOrFallback(
             fontId = uiFontSelection.fontId,
             userFonts = userFonts,
             fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
@@ -731,6 +732,7 @@ fun EInkTheme(
         family = resolvedUiFamily,
         preferredWeight = EInkFontWeight.REGULAR,
         customFontGeneration = customFontGeneration,
+        preferredWidthPercent = uiFontSelection.widthPercent,
     )
     val typographySpec = remember(composeFontFamily, nonEInkMode) {
         buildEInkTypography(composeFontFamily, relaxedWeights = nonEInkMode)
