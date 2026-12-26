@@ -2,6 +2,7 @@ package com.epod.podcasts.data
 
 import com.epod.eink.storage.SafeKey
 import com.epod.eink.system.NetworkMonitor
+import com.epod.eink.system.NetworkState
 import com.epod.podcasts.api.PocketCastsApiClient
 import java.io.File
 import java.io.FileOutputStream
@@ -135,6 +136,7 @@ class EpisodeDownloadManager(
     private val failureStateByUuid = ConcurrentHashMap<String, DownloadFailureState>()
     private var downloadQueueJob: Job? = null
     private var drainRerunRequested: Boolean = false
+    private var lastReconciledPolicy: Pair<NetworkState, Boolean>? = null
 
     private val activeDownloadLock = Any()
 
@@ -172,10 +174,17 @@ class EpisodeDownloadManager(
                 appPreferences.wifiOnlyDownloadsFlow,
             ) { networkState, wifiOnly ->
                 networkState to wifiOnly
-            }.distinctUntilChanged().collect {
-                val queue = localStore.getQueue()
-                if (queue.isNotEmpty()) {
-                    reconcileWithQueue(queue)
+            }.distinctUntilChanged().collect { policy ->
+                reconcileMutex.withLock {
+                    if (lastReconciledPolicy == policy) {
+                        return@withLock
+                    }
+                    val queue = localStore.getQueue()
+                    if (queue.isNotEmpty()) {
+                        reconcileWithQueueLocked(queue)
+                    } else {
+                        lastReconciledPolicy = policy
+                    }
                 }
             }
         }
@@ -221,6 +230,7 @@ class EpisodeDownloadManager(
         }
         jobToCancel?.cancelAndJoin()
         reconcileMutex.withLock {
+            cancelledUuids.clear()
             failureStateByUuid.clear()
             episodesDir.listFiles()?.forEach { it.delete() }
             refreshStorageStats()
@@ -257,86 +267,93 @@ class EpisodeDownloadManager(
     override suspend fun reconcileWithQueue(queue: List<QueuedEpisodeEntity>) {
         withContext(ioDispatcher) {
             reconcileMutex.withLock {
-                episodesDir.mkdirs()
-                val stemByUuid = LinkedHashMap<String, String>(queue.size)
-                val allowedStems = HashSet<String>(queue.size)
-                val allowedUuids = HashSet<String>(queue.size)
-                for (episode in queue) {
-                    allowedUuids.add(episode.uuid)
-                    val stem = SafeKey.toSafeFileStem(episode.uuid)
-                    stemByUuid[episode.uuid] = stem
-                    allowedStems.add(stem)
-                }
-                cancelledUuids.removeAll(allowedUuids)
-                failureStateByUuid.keys.retainAll(allowedUuids)
-                activeDownloadUuid?.takeIf { it !in allowedUuids }?.let(cancelledUuids::add)
-                cancelActiveDownloadIf { it !in allowedUuids }
+                reconcileWithQueueLocked(queue)
+            }
+        }
+    }
 
-                // 1. Single directory snapshot: prune orphaned files and index ready .audio files + storage stats
-                val (readyAudioByStem, snapshotStats) = pruneAndSnapshotDirectory(allowedStems)
+    private suspend fun reconcileWithQueueLocked(queue: List<QueuedEpisodeEntity>) {
+        episodesDir.mkdirs()
+        val stemByUuid = LinkedHashMap<String, String>(queue.size)
+        val allowedStems = HashSet<String>(queue.size)
+        val allowedUuids = HashSet<String>(queue.size)
+        for (episode in queue) {
+            allowedUuids.add(episode.uuid)
+            val stem = SafeKey.toSafeFileStem(episode.uuid)
+            stemByUuid[episode.uuid] = stem
+            allowedStems.add(stem)
+        }
+        cancelledUuids.removeAll(allowedUuids)
+        failureStateByUuid.keys.retainAll(allowedUuids)
+        activeDownloadUuid?.takeIf { it !in allowedUuids }?.let(cancelledUuids::add)
+        cancelActiveDownloadIf { it !in allowedUuids }
 
-                // 2. Sync DB status for episodes on disk and recover transient FAILED / orphaned DOWNLOADING states
-                val pendingUpdates = ArrayList<PendingDownloadStateUpdate>()
-                for (episode in queue) {
-                    val readyAudioFile = readyAudioByStem[stemByUuid[episode.uuid]]
-                    if (readyAudioFile != null) {
-                        failureStateByUuid.remove(episode.uuid)
-                        if (episode.downloadStatus != DownloadStatus.DOWNLOADED ||
-                            episode.localAudioPath != readyAudioFile.absolutePath
-                        ) {
-                            pendingUpdates.add(
-                                PendingDownloadStateUpdate(
-                                    uuid = episode.uuid,
-                                    status = DownloadStatus.DOWNLOADED,
-                                    progressPct = 100,
-                                    localAudioPath = readyAudioFile.absolutePath,
-                                ),
-                            )
-                        }
-                    } else if (
-                        episode.downloadStatus == DownloadStatus.DOWNLOADED ||
-                        (episode.downloadStatus == DownloadStatus.FAILED && isEligibleForRetry(episode.uuid)) ||
-                        (episode.downloadStatus == DownloadStatus.DOWNLOADING && activeDownloadUuid != episode.uuid)
-                    ) {
-                        pendingUpdates.add(
-                            PendingDownloadStateUpdate(
-                                uuid = episode.uuid,
-                                status = DownloadStatus.PENDING,
-                                progressPct = 0,
-                                localAudioPath = null,
-                            ),
-                        )
-                    }
-                }
-                if (pendingUpdates.isNotEmpty()) {
-                    localStore.withTransaction {
-                        for (update in pendingUpdates) {
-                            localStore.updateDownloadState(
-                                uuid = update.uuid,
-                                status = update.status,
-                                progressPct = update.progressPct,
-                                localAudioPath = update.localAudioPath,
-                            )
-                        }
-                    }
-                }
-                _storageStatsFlow.value = snapshotStats
+        // 1. Single directory snapshot: prune orphaned files and index ready .audio files + storage stats
+        val (readyAudioByStem, snapshotStats) = pruneAndSnapshotDirectory(allowedStems)
 
-                // 3. Kick off sequential queue-order download worker if network policy permits
-                if (!networkMonitor.canDownload(appPreferences.wifiOnlyDownloadsFlow.value)) {
-                    drainRerunRequested = false
-                    downloadQueueJob?.cancel()
-                    return@withLock
+        // 2. Sync DB status for episodes on disk and recover transient FAILED / orphaned DOWNLOADING states
+        val pendingUpdates = ArrayList<PendingDownloadStateUpdate>()
+        for (episode in queue) {
+            val readyAudioFile = readyAudioByStem[stemByUuid[episode.uuid]]
+            if (readyAudioFile != null) {
+                failureStateByUuid.remove(episode.uuid)
+                if (episode.downloadStatus != DownloadStatus.DOWNLOADED ||
+                    episode.localAudioPath != readyAudioFile.absolutePath
+                ) {
+                    pendingUpdates.add(
+                        PendingDownloadStateUpdate(
+                            uuid = episode.uuid,
+                            status = DownloadStatus.DOWNLOADED,
+                            progressPct = 100,
+                            localAudioPath = readyAudioFile.absolutePath,
+                        ),
+                    )
                 }
+            } else if (
+                episode.downloadStatus == DownloadStatus.DOWNLOADED ||
+                (episode.downloadStatus == DownloadStatus.FAILED && isEligibleForRetry(episode.uuid)) ||
+                (episode.downloadStatus == DownloadStatus.DOWNLOADING && activeDownloadUuid != episode.uuid)
+            ) {
+                pendingUpdates.add(
+                    PendingDownloadStateUpdate(
+                        uuid = episode.uuid,
+                        status = DownloadStatus.PENDING,
+                        progressPct = 0,
+                        localAudioPath = null,
+                    ),
+                )
+            }
+        }
+        if (pendingUpdates.isNotEmpty()) {
+            localStore.withTransaction {
+                for (update in pendingUpdates) {
+                    localStore.updateDownloadState(
+                        uuid = update.uuid,
+                        status = update.status,
+                        progressPct = update.progressPct,
+                        localAudioPath = update.localAudioPath,
+                    )
+                }
+            }
+        }
+        _storageStatsFlow.value = snapshotStats
 
-                if (downloadQueueJob?.isActive == true) {
-                    drainRerunRequested = true
-                } else {
-                    drainRerunRequested = false
-                    downloadQueueJob = scope.launch(ioDispatcher) {
-                        runDownloadQueueLoop()
-                    }
-                }
+        // 3. Kick off sequential queue-order download worker if network policy permits
+        val currentNetworkState = networkMonitor.networkStateFlow.value
+        val currentWifiOnly = appPreferences.wifiOnlyDownloadsFlow.value
+        lastReconciledPolicy = currentNetworkState to currentWifiOnly
+        if (!networkMonitor.canDownload(currentWifiOnly)) {
+            drainRerunRequested = false
+            downloadQueueJob?.cancel()
+            return
+        }
+
+        if (downloadQueueJob?.isActive == true) {
+            drainRerunRequested = true
+        } else {
+            drainRerunRequested = false
+            downloadQueueJob = scope.launch(ioDispatcher) {
+                runDownloadQueueLoop()
             }
         }
     }
@@ -456,8 +473,10 @@ class EpisodeDownloadManager(
             partFile.delete()
             partMetaFile.delete()
             audioFile.delete()
-            cancelledUuids.remove(uuid)
             val stillInQueue = localStore.getEpisode(uuid) != null
+            if (!stillInQueue) {
+                cancelledUuids.remove(uuid)
+            }
             if (stillInQueue) {
                 localStore.updateDownloadState(uuid, DownloadStatus.PENDING, 0, null)
                 if (wasRequeuedAfterCancel) {
@@ -725,7 +744,9 @@ class EpisodeDownloadManager(
                     partFile.delete()
                     partMetaFile.delete()
                     audioFile.delete()
-                    cancelledUuids.remove(uuid)
+                    if (localStore.getEpisode(uuid) == null) {
+                        cancelledUuids.remove(uuid)
+                    }
                 } else {
                     localStore.updateDownloadState(uuid, DownloadStatus.PENDING, 0, null)
                 }

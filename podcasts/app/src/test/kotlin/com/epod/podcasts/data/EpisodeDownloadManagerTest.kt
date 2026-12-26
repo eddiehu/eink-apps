@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -562,7 +563,7 @@ class EpisodeDownloadManagerTest {
                     queue.firstOrNull { it.uuid == "ep-2" }?.downloadStatus == DownloadStatus.DOWNLOADED
                 }
             }
-            testJob.cancel()
+            testJob.cancelAndJoin()
 
             assertFalse(bgStreamTimedOut.get())
             assertFalse(File(tempDir, "ep-1.audio").exists())
@@ -773,7 +774,7 @@ class EpisodeDownloadManagerTest {
                         queue.firstOrNull { it.uuid == "ep-empty" }?.downloadStatus == DownloadStatus.FAILED
                     }
                 }
-                testJob.cancel()
+                testJob.cancelAndJoin()
 
                 assertFalse(bgStreamTimedOut.get())
                 assertFalse(File(tempDir, "ep-removed.audio").exists())
@@ -889,7 +890,6 @@ class EpisodeDownloadManagerTest {
                 assertTrue(File(tempDir, "ep-pause.part").exists())
 
                 // 2. Upfront Content-Length > maxEpisodeAudioBytes marks FAILED immediately
-                network.setState(isConnected = true, isUnmeteredWifi = true)
                 val epHuge = QueuedEpisodeEntity(
                     uuid = "ep-huge",
                     queuePosition = 0,
@@ -897,6 +897,7 @@ class EpisodeDownloadManagerTest {
                     enclosureUrl = "https://cdn.example.com/ep-huge.mp3",
                 )
                 localStore.replaceQueue(listOf(epHuge))
+                network.setState(isConnected = true, isUnmeteredWifi = true)
                 manager.reconcileWithQueue(listOf(epHuge))
                 kotlinx.coroutines.withTimeout(2_000L) {
                     localStore.observeQueue().first { queue ->
@@ -904,7 +905,7 @@ class EpisodeDownloadManagerTest {
                     }
                 }
                 assertFalse(File(tempDir, "ep-huge.audio").exists())
-                testJob.cancel()
+                testJob.cancelAndJoin()
 
                 // 3. Stale DOWNLOADING state recovers back to PENDING when no active download matches
                 network.setState(isConnected = false, isUnmeteredWifi = false)
@@ -1482,6 +1483,156 @@ class EpisodeDownloadManagerTest {
                 testServer.shutdown()
                 client.dispatcher.executorService.shutdown()
                 client.connectionPool.evictAll()
+            }
+        }
+
+    @Test
+    fun `deleteEpisodeFiles stays cancelled across queued drain rerun until an explicit subsequent reconcileWithQueue`() =
+        runBlocking {
+            val ep1ChunkRead = CountDownLatch(1)
+            val allowEp1Continue = CountDownLatch(1)
+            val ep2Downloaded = AtomicBoolean(false)
+            val rerunPassCheckedQueue = CountDownLatch(1)
+            val ep1Attempts = java.util.concurrent.atomic.AtomicInteger(0)
+            val ep2Payload = "EP2-PAYLOAD".encodeToByteArray()
+
+            val client = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    if (chain.request().url.encodedPath == "/ep-1.mp3") {
+                        val attempt = ep1Attempts.incrementAndGet()
+                        val stream = object : InputStream() {
+                            private var step = 0
+                            override fun read(): Int = 0
+                            override fun read(b: ByteArray, off: Int, len: Int): Int = when (step++) {
+                                0 -> {
+                                    if (attempt == 1) {
+                                        ep1ChunkRead.countDown()
+                                    }
+                                    minOf(len, 256)
+                                }
+                                1 -> {
+                                    if (attempt == 1) {
+                                        allowEp1Continue.await(2, TimeUnit.SECONDS)
+                                    }
+                                    minOf(len, 256)
+                                }
+                                else -> -1
+                            }
+                        }
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(
+                                object : ResponseBody() {
+                                    override fun contentType() = "audio/mpeg".toMediaType()
+                                    override fun contentLength(): Long = 512L
+                                    override fun source(): BufferedSource = stream.source().buffer()
+                                },
+                            )
+                            .build()
+                    } else {
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(ep2Payload.toResponseBody("audio/mpeg".toMediaType()))
+                            .build()
+                    }
+                }
+                .build()
+
+            val baseStore = InMemoryPodcastLocalStore()
+            val postEp2QueueReads = java.util.concurrent.atomic.AtomicInteger(0)
+            val localStore = object : PodcastLocalStore by baseStore {
+                override suspend fun updateDownloadState(
+                    uuid: String,
+                    status: DownloadStatus,
+                    progressPct: Int,
+                    localAudioPath: String?,
+                ) {
+                    baseStore.updateDownloadState(uuid, status, progressPct, localAudioPath)
+                    if (uuid == "ep-2" && status == DownloadStatus.DOWNLOADED) {
+                        ep2Downloaded.set(true)
+                    }
+                }
+
+                override suspend fun getQueue(): List<QueuedEpisodeEntity> {
+                    val queue = baseStore.getQueue()
+                    if (ep2Downloaded.get() && postEp2QueueReads.incrementAndGet() >= 2) {
+                        // Read #1 ends pass 1; read #2 runs inside the queued pass 2 rerun.
+                        rerunPassCheckedQueue.countDown()
+                    }
+                    return queue
+                }
+            }
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val testJob = Job()
+            val testScope = CoroutineScope(testJob + Dispatchers.IO)
+            try {
+                val manager = EpisodeDownloadManager(
+                    episodesDir = tempDir,
+                    localStore = localStore,
+                    appPreferences = prefs,
+                    networkMonitor = network,
+                    httpClient = client,
+                    scope = testScope,
+                    ioDispatcher = Dispatchers.IO,
+                )
+
+                val ep1 = QueuedEpisodeEntity(
+                    uuid = "ep-1",
+                    queuePosition = 0,
+                    podcastUuid = "pod-1",
+                    enclosureUrl = "https://cdn.example.com/ep-1.mp3",
+                )
+                val ep2 = QueuedEpisodeEntity(
+                    uuid = "ep-2",
+                    queuePosition = 1,
+                    podcastUuid = "pod-1",
+                    enclosureUrl = "https://cdn.example.com/ep-2.mp3",
+                )
+                localStore.replaceQueue(listOf(ep1, ep2))
+                manager.reconcileWithQueue(listOf(ep1, ep2))
+                assertTrue(ep1ChunkRead.await(2, TimeUnit.SECONDS))
+
+                // A second reconcileWithQueue while ep-1 is in flight sets drainRerunRequested = true.
+                manager.reconcileWithQueue(listOf(ep1, ep2))
+
+                // Cancelling ep-1 must keep ep-1 skipped across the already-queued rerun pass while ep-2 finishes.
+                manager.deleteEpisodeFiles("ep-1")
+                allowEp1Continue.countDown()
+
+                kotlinx.coroutines.withTimeout(2_000L) {
+                    localStore.observeQueue().first { queue ->
+                        queue.firstOrNull { it.uuid == "ep-2" }?.downloadStatus == DownloadStatus.DOWNLOADED
+                    }
+                }
+                assertTrue(
+                    "Expected queued rerun pass to inspect queue after ep-2 finished",
+                    rerunPassCheckedQueue.await(2, TimeUnit.SECONDS),
+                )
+                assertEquals(1, ep1Attempts.get())
+                assertFalse(File(tempDir, "ep-1.audio").exists())
+                assertFalse(File(tempDir, "ep-1.part").exists())
+
+                // Explicitly re-queueing ep-1 later clears cancellation and downloads it cleanly.
+                localStore.replaceQueue(listOf(ep1, ep2))
+                manager.reconcileWithQueue(listOf(ep1, ep2))
+                kotlinx.coroutines.withTimeout(2_000L) {
+                    localStore.observeQueue().first { queue ->
+                        queue.firstOrNull { it.uuid == "ep-1" }?.downloadStatus == DownloadStatus.DOWNLOADED
+                    }
+                }
+                assertEquals(2, ep1Attempts.get())
+                assertTrue(File(tempDir, "ep-1.audio").exists())
+                testJob.cancelAndJoin()
+            } finally {
+                allowEp1Continue.countDown()
+                testJob.cancel()
             }
         }
 }
