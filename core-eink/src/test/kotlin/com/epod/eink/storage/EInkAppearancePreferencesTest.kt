@@ -260,4 +260,43 @@ class EInkAppearancePreferencesTest {
         assertEquals(LauncherIconStyle.WHITE, memory.appearanceStateFlow.value.launcherIconStyle)
         assertFalse(memory.appearanceStateFlow.value.darkAppIcon)
     }
+
+    @Test
+    fun `corrupt and out-of-range persisted uiFont width values recover safely`() {
+        val corruptBacking = EphemeralMemorySharedPreferences()
+        corruptBacking.edit()
+            .putString(EInkFontSelection.KEY_UI_FONT_ID, "roboto")
+            .putString(EInkFontSelection.KEY_UI_FONT_WIDTH, "not-an-int")
+            .apply()
+        val corruptPrefs = SharedPrefsEInkAppearancePreferences(
+            prefs = corruptBacking,
+            defaultMuditaKompaktMode = false,
+        )
+        assertEquals(
+            EInkFontSelection("roboto", EInkFontWeight.REGULAR, widthPercent = null),
+            corruptPrefs.uiFontSelectionFlow.value,
+        )
+
+        val lowBacking = EphemeralMemorySharedPreferences()
+        lowBacking.edit()
+            .putString(EInkFontSelection.KEY_UI_FONT_ID, "roboto")
+            .putInt(EInkFontSelection.KEY_UI_FONT_WIDTH, -10)
+            .apply()
+        val lowPrefs = SharedPrefsEInkAppearancePreferences(
+            prefs = lowBacking,
+            defaultMuditaKompaktMode = false,
+        )
+        assertEquals(25, lowPrefs.uiFontSelectionFlow.value.widthPercent)
+
+        val highBacking = EphemeralMemorySharedPreferences()
+        highBacking.edit()
+            .putString(EInkFontSelection.KEY_UI_FONT_ID, "roboto")
+            .putInt(EInkFontSelection.KEY_UI_FONT_WIDTH, 500)
+            .apply()
+        val highPrefs = SharedPrefsEInkAppearancePreferences(
+            prefs = highBacking,
+            defaultMuditaKompaktMode = false,
+        )
+        assertEquals(200, highPrefs.uiFontSelectionFlow.value.widthPercent)
+    }
 }

@@ -979,6 +979,7 @@ internal fun resolveAndroidTypefaceOrNullImpl(
         else -> Typeface.NORMAL
     }
     val effective = family.effectiveWeight(preferredWeight)
+    val effectiveWidth = family.effectiveWidthPercent(preferredWidthPercent)
     val fallbackBase = when (family.category) {
         EInkFontCategory.SERIF -> Typeface.SERIF
         EInkFontCategory.SANS -> Typeface.SANS_SERIF
@@ -1025,7 +1026,7 @@ internal fun resolveAndroidTypefaceOrNullImpl(
             if (appCtx == null) {
                 null
             } else {
-                val spec = resolveVariableResourceSpec(src, effective, isBold, isItalic, preferredWidthPercent)
+                val spec = resolveVariableResourceSpec(src, effective, isBold, isItalic, effectiveWidth)
                 val built = buildVariableResourceTypeface(appCtx, spec)
                     ?: runCatching { ResourcesCompat.getFont(appCtx, spec.resId) }.getOrNull()
                 applyMissingStyleIfNeeded(built, spec.missingStyleFlags)
@@ -1037,23 +1038,11 @@ internal fun resolveAndroidTypefaceOrNullImpl(
             if (!chosen.file.isFile) {
                 null
             } else {
-                val targetWght = if (chosen.isVariable) {
-                    if (isBold) {
-                        resolveVariableBoldWeight(effective, chosen.minWeight, chosen.maxWeight)
-                    } else {
-                        effective.cssWeight.coerceIn(chosen.minWeight, chosen.maxWeight)
-                    }
-                } else {
-                    null
-                }
-                val targetWdth = if (chosen.isVariableWdth) {
-                    chosen.widthRange?.effectivePercent(preferredWidthPercent)?.toFloat()
-                } else {
-                    null
-                }
-                val varSettings = buildFontVariationSettingsString(
-                    weight = targetWght,
-                    width = targetWdth,
+                val varSettings = resolveCustomFileVariationSettings(
+                    chosen = chosen,
+                    effectiveWeight = effective,
+                    effectiveWidthPercent = effectiveWidth,
+                    isBold = isBold,
                 )
                 val built = if (varSettings.isNotEmpty()) {
                     runCatching {
@@ -1070,6 +1059,32 @@ internal fun resolveAndroidTypefaceOrNullImpl(
     }
 
     return resolved ?: runCatching { Typeface.create(fallbackBase, cleanFlags) }.getOrNull() ?: fallbackBase
+}
+
+internal fun resolveCustomFileVariationSettings(
+    chosen: ChosenCustomFile,
+    effectiveWeight: EInkFontWeight,
+    effectiveWidthPercent: Int?,
+    isBold: Boolean,
+): String {
+    val targetWght = if (chosen.isVariable) {
+        if (isBold) {
+            resolveVariableBoldWeight(effectiveWeight, chosen.minWeight, chosen.maxWeight)
+        } else {
+            effectiveWeight.cssWeight.coerceIn(chosen.minWeight, chosen.maxWeight)
+        }
+    } else {
+        null
+    }
+    val targetWdth = if (chosen.isVariableWdth) {
+        chosen.widthRange?.effectivePercent(effectiveWidthPercent)?.toFloat()
+    } else {
+        null
+    }
+    return buildFontVariationSettingsString(
+        weight = targetWght,
+        width = targetWdth,
+    )
 }
 
 internal fun selectStaticResource(

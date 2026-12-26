@@ -149,8 +149,9 @@ data class EInkFontSelection(
             val rawId = prefs.getString(fontIdKey, null)?.trim()?.takeIf { it.isNotEmpty() } ?: defaultFontId
             val rawWeight = EInkFontWeight.fromStorageKey(prefs.getString(weightKey, null))
             val rawWidth = if (widthKey != null && prefs.contains(widthKey)) {
-                runCatching { prefs.getInt(widthKey, EInkFontWidth.DEFAULT_PERCENT) }
+                runCatching { prefs.getInt(widthKey, Int.MIN_VALUE) }
                     .getOrNull()
+                    ?.takeIf { it != Int.MIN_VALUE }
                     ?.let(EInkFontWidth::normalizePercent)
             } else {
                 null

@@ -1276,6 +1276,115 @@ class OpenTypeTableSnifferAndCatalogTest {
         val dualSlots = resolveCustomFileSlots(dualSrc, EInkFontWeight.MEDIUM, preferredWidthPercent = 80)
         assertTrue(dualSlots.all { it.width == 80f && it.variationWeight != null })
 
+        // Asymmetric upright (65..125 def 100) vs italic (75..100 def 90) clamps consistently via family effectiveWidthPercent
+        val asymItalic = OpenTypeTableSniffer.sniffBytes(
+            buildMinimalSfnt(
+                family1 = "AsymAxis",
+                subfamily2 = "Italic",
+                fsSelection = 0x01,
+                fvarWghtRange = 100f to 900f,
+                fvarWdthAxis = Triple(75f, 90f, 100f),
+            ),
+            File(dir, "AsymAxis-Italic-VF.ttf"),
+        )!!
+        val asymUpright = OpenTypeTableSniffer.sniffBytes(
+            buildMinimalSfnt(
+                family1 = "AsymAxis",
+                fvarWghtRange = 100f to 900f,
+                fvarWdthAxis = Triple(62.5f, 100f, 125f),
+            ),
+            File(dir, "AsymAxis-VF.ttf"),
+        )!!
+        val asymFamily = OpenTypeTableSniffer.groupFontFilesIntoFamilies(listOf(asymUpright, asymItalic)).single()
+        val asymSrc = asymFamily.source as EInkFontSource.CustomFiles
+        assertEquals(EInkFontWidthRange(75, 100, 100), asymFamily.widthRange)
+        val eff65 = asymFamily.effectiveWidthPercent(65)
+        val effNull = asymFamily.effectiveWidthPercent(null)
+        assertEquals(75, eff65)
+        assertEquals(100, effNull)
+        assertEquals(
+            "'wght' 400, 'wdth' 75",
+            resolveCustomFileVariationSettings(
+                chosen = selectCustomFile(asymSrc, EInkFontWeight.REGULAR, isBold = false, isItalic = false),
+                effectiveWeight = EInkFontWeight.REGULAR,
+                effectiveWidthPercent = eff65,
+                isBold = false,
+            ),
+        )
+        assertEquals(
+            "'wght' 400, 'wdth' 100",
+            resolveCustomFileVariationSettings(
+                chosen = selectCustomFile(asymSrc, EInkFontWeight.REGULAR, isBold = false, isItalic = true),
+                effectiveWeight = EInkFontWeight.REGULAR,
+                effectiveWidthPercent = effNull,
+                isBold = false,
+            ),
+        )
+
+        // Malformed/edge fvar tables: truncated axis record, degenerate wdth bounds, and wdth-before-wght ordering
+        fun buildRawFvarTable(axisCount: Int, axesBody: ByteArray): ByteArray {
+            val out = ByteArrayOutputStream()
+            writeUInt16(out, 1); writeUInt16(out, 0) // major/minor
+            writeUInt16(out, 16) // axesArrayOffset
+            writeUInt16(out, 2) // reserved
+            writeUInt16(out, axisCount)
+            writeUInt16(out, 20) // axisSize
+            writeUInt16(out, 0); writeUInt16(out, 0) // instances
+            out.write(axesBody)
+            return out.toByteArray()
+        }
+        fun axisBytes(tag: String, min: Float, def: Float, max: Float): ByteArray {
+            val out = ByteArrayOutputStream()
+            out.write(tag.toByteArray(StandardCharsets.ISO_8859_1))
+            writeInt32(out, (min * 65536f).toInt())
+            writeInt32(out, (def * 65536f).toInt())
+            writeInt32(out, (max * 65536f).toInt())
+            writeUInt16(out, 0); writeUInt16(out, 256)
+            return out.toByteArray()
+        }
+        // Truncated wdth axis record (< 20 bytes)
+        val truncatedFvar = buildSfntWithTables(
+            mapOf(
+                "name" to buildRawNameTable(listOf(RawNameRecord(3, 1, 0x0409, 1, "TruncWdth".toByteArray(StandardCharsets.UTF_16BE)))),
+                "fvar" to buildRawFvarTable(1, axisBytes("wdth", 75f, 100f, 125f).copyOf(10)),
+            ),
+        )
+        val truncSniffed = OpenTypeTableSniffer.sniffBytes(truncatedFvar, File(dir, "TruncWdth.ttf"))!!
+        assertFalse(truncSniffed.isVariableWdth)
+        assertNull(truncSniffed.wdthMin)
+
+        // Degenerate wdth bounds (min <= 0 and max <= min)
+        val negWdth = OpenTypeTableSniffer.sniffBytes(
+            buildMinimalSfnt(family1 = "NegWdth", fvarWdthAxis = Triple(-10f, 100f, 100f)),
+            File(dir, "NegWdth.ttf"),
+        )!!
+        assertFalse(negWdth.isVariableWdth)
+        val flatWdth = OpenTypeTableSniffer.sniffBytes(
+            buildMinimalSfnt(family1 = "FlatWdth", fvarWdthAxis = Triple(100f, 100f, 100f)),
+            File(dir, "FlatWdth.ttf"),
+        )!!
+        assertFalse(flatWdth.isVariableWdth)
+
+        // wdth appearing before wght in fvar
+        val wdthFirstSfnt = buildSfntWithTables(
+            mapOf(
+                "name" to buildRawNameTable(listOf(RawNameRecord(3, 1, 0x0409, 1, "WdthFirst".toByteArray(StandardCharsets.UTF_16BE)))),
+                "fvar" to buildFvarTable(
+                    listOf(
+                        FvarAxisSpec("wdth", 75f, 100f, 125f),
+                        FvarAxisSpec("wght", 200f, 400f, 800f),
+                    ),
+                ),
+            ),
+        )
+        val wdthFirstSniffed = OpenTypeTableSniffer.sniffBytes(wdthFirstSfnt, File(dir, "WdthFirst.ttf"))!!
+        assertTrue(wdthFirstSniffed.isVariableWdth)
+        assertTrue(wdthFirstSniffed.isVariableWght)
+        assertEquals(75f, wdthFirstSniffed.wdthMin!!, 0.01f)
+        assertEquals(125f, wdthFirstSniffed.wdthMax!!, 0.01f)
+        assertEquals(200f, wdthFirstSniffed.wghtMin!!, 0.01f)
+        assertEquals(800f, wdthFirstSniffed.wghtMax!!, 0.01f)
+
         // 4. CustomFontStore manifest persists wdth columns and reads legacy 9-column manifests
         val manifestDir = tempFolder.newFolder("wdth_manifest")
         val keptVf = File(manifestDir, "FlexWidth.ttf").apply {
