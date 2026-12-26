@@ -34,6 +34,11 @@ object MonochromeLuminanceConverter {
     const val MAX_INLINE_DECODE_DIM_PX = 2_048
     internal const val COLOR_ARTWORK_JPEG_QUALITY = 88
     const val PREVIEW_IMAGE_JPEG_QUALITY = 80
+    const val VIEWER_COLOR_JPEG_QUALITY = 92
+    const val VIEWER_MAX_STANDARD_DIM_PX = 3_200
+    const val VIEWER_TALL_BASE_WIDTH_PX = 2_048
+    const val VIEWER_STANDARD_MAX_PIXELS = 12_000_000L
+    const val VIEWER_TALL_MAX_PIXELS = 16_000_000L
 
     data class ClampedRegionPx(
         val left: Int,
@@ -43,6 +48,46 @@ object MonochromeLuminanceConverter {
     ) {
         val width: Int get() = right - left
         val height: Int get() = bottom - top
+    }
+
+    fun computeViewerTargetBounds(
+        srcWidthPx: Int,
+        srcHeightPx: Int,
+    ): Pair<Int, Int> {
+        if (srcWidthPx <= 0 || srcHeightPx <= 0) {
+            return VIEWER_MAX_STANDARD_DIM_PX to VIEWER_MAX_STANDARD_DIM_PX
+        }
+        if (srcHeightPx.toLong() > srcWidthPx.toLong() * 2L) {
+            return computeTallAwareTargetBounds(
+                srcWidthPx = srcWidthPx,
+                srcHeightPx = srcHeightPx,
+                baseMaxWidthPx = VIEWER_TALL_BASE_WIDTH_PX,
+                baseMaxHeightPx = VIEWER_MAX_STANDARD_DIM_PX,
+                maxTallHeightPx = MAX_TALL_OUTPUT_HEIGHT_PX,
+                maxTotalPixels = VIEWER_TALL_MAX_PIXELS,
+            )
+        }
+        val dimScale = minOf(
+            1.0,
+            VIEWER_MAX_STANDARD_DIM_PX.toDouble() / srcWidthPx.toDouble(),
+            VIEWER_MAX_STANDARD_DIM_PX.toDouble() / srcHeightPx.toDouble(),
+        )
+        val srcPixels = srcWidthPx.toDouble() * srcHeightPx.toDouble()
+        val pixelScale = if (srcPixels > VIEWER_STANDARD_MAX_PIXELS.toDouble()) {
+            sqrt(VIEWER_STANDARD_MAX_PIXELS.toDouble() / srcPixels)
+        } else {
+            1.0
+        }
+        val scale = minOf(dimScale, pixelScale)
+        if (scale >= 1.0) {
+            return srcWidthPx to srcHeightPx
+        }
+        var targetW = floor(srcWidthPx.toDouble() * scale).toInt().coerceIn(1, VIEWER_MAX_STANDARD_DIM_PX)
+        var targetH = floor(srcHeightPx.toDouble() * scale).toInt().coerceIn(1, VIEWER_MAX_STANDARD_DIM_PX)
+        if (targetW.toLong() * targetH.toLong() > VIEWER_STANDARD_MAX_PIXELS) {
+            if (targetW >= targetH && targetW > 1) targetW-- else if (targetH > 1) targetH--
+        }
+        return targetW to targetH
     }
 
     fun computeTallAwareTargetBounds(

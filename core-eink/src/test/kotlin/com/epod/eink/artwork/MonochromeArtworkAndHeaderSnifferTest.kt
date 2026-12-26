@@ -662,4 +662,42 @@ class MonochromeArtworkAndHeaderSnifferTest {
         assertEquals(2, MonochromeLuminanceConverter.computeStrictPowerOfTwoSampleSize(481, 720, 480, 720))
         assertEquals(4, MonochromeLuminanceConverter.computeStrictPowerOfTwoSampleSize(357, 6000, 2048, 2048))
     }
+
+    @Test
+    fun `computeViewerTargetBounds caps standard, 48MP, and tall comic images cleanly without upscaling`() {
+        assertEquals(92, MonochromeLuminanceConverter.VIEWER_COLOR_JPEG_QUALITY)
+        assertEquals(3_200, MonochromeLuminanceConverter.VIEWER_MAX_STANDARD_DIM_PX)
+        assertEquals(2_048, MonochromeLuminanceConverter.VIEWER_TALL_BASE_WIDTH_PX)
+        assertEquals(12_000_000L, MonochromeLuminanceConverter.VIEWER_STANDARD_MAX_PIXELS)
+        assertEquals(16_000_000L, MonochromeLuminanceConverter.VIEWER_TALL_MAX_PIXELS)
+
+        // Invalid/non-positive dimensions fall back safely to standard max box
+        assertEquals(3_200 to 3_200, MonochromeLuminanceConverter.computeViewerTargetBounds(0, 1000))
+        assertEquals(3_200 to 3_200, MonochromeLuminanceConverter.computeViewerTargetBounds(1000, -1))
+
+        // Small image: never upscales beyond source dimensions
+        assertEquals(800 to 600, MonochromeLuminanceConverter.computeViewerTargetBounds(800, 600))
+        assertEquals(1600 to 3200, MonochromeLuminanceConverter.computeViewerTargetBounds(1600, 3200))
+
+        // Wide landscape (> 3200px wide): caps long edge to 3200 preserving aspect ratio
+        assertEquals(3_200 to 1_600, MonochromeLuminanceConverter.computeViewerTargetBounds(6_400, 3_200))
+        assertEquals(3_200 to 2_400, MonochromeLuminanceConverter.computeViewerTargetBounds(4_000, 3_000))
+
+        // 48MP standard image (8000x6000): respects both 3200px dim cap and 12MP pixel budget
+        val (hugeW, hugeH) = MonochromeLuminanceConverter.computeViewerTargetBounds(8_000, 6_000)
+        assertEquals(3_200, hugeW)
+        assertEquals(2_400, hugeH)
+        assertTrue(hugeW.toLong() * hugeH.toLong() <= MonochromeLuminanceConverter.VIEWER_STANDARD_MAX_PIXELS)
+
+        // Tall comic (srcH > srcW * 2): uses 2048 base width & 16MP tall pixel budget
+        val (tallW, tallH) = MonochromeLuminanceConverter.computeViewerTargetBounds(2_000, 12_000)
+        assertEquals(2_048, tallW)
+        assertEquals(9_797, tallH) // floor(sqrt(16_000_000 * 6))
+        val scaledTallW = (2_000.0 * tallH / 12_000.0).toLong()
+        assertTrue(scaledTallW * tallH.toLong() <= MonochromeLuminanceConverter.VIEWER_TALL_MAX_PIXELS)
+
+        val (xkcd2xW, xkcd2xH) = MonochromeLuminanceConverter.computeViewerTargetBounds(1_480, 24_866)
+        assertEquals(2_048, xkcd2xW)
+        assertEquals(MonochromeLuminanceConverter.MAX_TALL_OUTPUT_HEIGHT_PX, xkcd2xH)
+    }
 }

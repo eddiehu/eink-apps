@@ -635,7 +635,7 @@ class ContentDownloadManagerTest {
         assertTrue(dm.articleInlineImageFile(docId, bigUrl, colorMode = false).exists())
         assertFalse(dm.articleInlinePreviewImageFile(docId, bigUrl, colorMode = false).exists())
 
-        // 4. Readwise Feed excluded from prefetchFeedArticleImages; Kompakt writes final directly without .sm.*; deleteArticleImagesOnly keeps HTML
+        // 4. Readwise Feed excluded from prefetchFeedArticleImages; Kompakt prefetches .sm.* and upgrades on Wi-Fi open; deleteArticleImagesOnly keeps HTML
         val rwDoc = doc.copy(id = "rw_1:r1", providerId = ProviderType.READWISE.id)
         assertFalse(dm.prefetchFeedArticleImages(rwDoc, colorMode = false))
 
@@ -644,6 +644,9 @@ class ContentDownloadManagerTest {
         val kHtml = dm.articleHtmlFile(kId).apply { writeText("""<img src="$bigUrl" width="1200" height="900">""") }
         val kDoc = doc.copy(id = kId, remoteId = "kompakt_doc", localContentPath = kHtml.absolutePath)
         assertTrue(dm.prefetchFeedArticleImages(kDoc, colorMode = false))
+        assertTrue(dm.articleInlinePreviewImageFile(kId, bigUrl, colorMode = false).exists())
+        assertFalse(dm.articleInlineImageFile(kId, bigUrl, colorMode = false).exists())
+        assertTrue(dm.backfillMissingInlineImages(kDoc))
         assertTrue(dm.articleInlineImageFile(kId, bigUrl, colorMode = false).exists())
         assertFalse(dm.articleInlinePreviewImageFile(kId, bigUrl, colorMode = false).exists())
 
@@ -907,7 +910,7 @@ class ContentDownloadManagerTest {
             documentDao = docDao,
             artworkRepository = artworkRepo,
             ioDispatcher = ioDispatcher,
-            screenMetricsProvider = { DeviceScreenMetricsPx(824, 1648) }, // full-res 824x1236
+            screenMetricsProvider = { DeviceScreenMetricsPx(824, 1648) }, // full-res floor 1080x1620
             canAutoBackfill = { true },
             canUpgradeFeedImagesOnWifi = { true },
         )
@@ -935,13 +938,13 @@ class ContentDownloadManagerTest {
         )
         docDao.upsert(doc)
 
-        // 1. writeFullTextArticle uses 824x1236 screen dims & deletes .sm.* preview on success
+        // 1. writeFullTextArticle uses 1080x1620 full-res floor & deletes .sm.* preview on success
         val upgraded = dm.writeFullTextArticle(
             doc = doc,
             extracted = ExtractedArticleContent(htmlContent = """<article><img src="$imgUrl"></article>"""),
         )
         assertNotNull(upgraded)
-        assertTrue(recordedDims.contains(824 to 1236))
+        assertTrue(recordedDims.contains(1080 to 1620))
         assertTrue(dm.articleInlineImageFile(docId, imgUrl, colorMode = false).exists())
         assertFalse("writeFullTextArticle must delete .sm.* preview on RSS feed upgrade", previewFile.exists())
 

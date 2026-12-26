@@ -15,11 +15,11 @@ data class DeviceScreenMetricsPx(
     val longEdgePx: Int,
 ) {
     val fullResInlineWidthPx: Int
-        get() = shortEdgePx.coerceIn(1, MAX_FULL_RES_INLINE_WIDTH_PX)
+        get() = shortEdgePx.coerceIn(MIN_FULL_RES_INLINE_WIDTH_PX, MAX_FULL_RES_INLINE_WIDTH_PX)
 
     val fullResInlineHeightPx: Int
         get() = minOf(
-            longEdgePx.coerceAtLeast(1),
+            longEdgePx.coerceAtLeast(MIN_FULL_RES_INLINE_HEIGHT_PX),
             (fullResInlineWidthPx * 3) / 2,
             MAX_FULL_RES_INLINE_HEIGHT_PX,
         )
@@ -70,6 +70,8 @@ data class DeviceScreenMetricsPx(
     }
 
     companion object {
+        const val MIN_FULL_RES_INLINE_WIDTH_PX = 1080
+        const val MIN_FULL_RES_INLINE_HEIGHT_PX = 1620
         const val MAX_FULL_RES_INLINE_WIDTH_PX = 1080
         const val MAX_FULL_RES_INLINE_HEIGHT_PX = 1620
         const val MONO_PREVIEW_MAX_WIDTH_PX = 480

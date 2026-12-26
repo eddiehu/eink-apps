@@ -12,6 +12,7 @@ import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.EpubParseResult
 import com.epod.reader.engine.EpubParser
 import com.epod.reader.engine.EpubSeriesMetadata
@@ -103,6 +104,7 @@ class ContentDownloadManager(
     private val artworkRepository: MonochromeArtworkRepository,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val maxAnimatedCacheTotalBytes: Long = MAX_ANIMATED_CACHE_TOTAL_BYTES,
+    private val maxViewerCacheTotalBytes: Long = MAX_VIEWER_IMAGE_CACHE_BYTES,
     private val canAutoBackfill: () -> Boolean = { true },
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val faviconCacheRepository: FaviconCacheRepository? = null,
@@ -134,10 +136,13 @@ class ContentDownloadManager(
     val booksDir: File = File(filesRootDir, "books")
     val epubAssetsCacheDir: File = File(cacheRootDir, "epub_assets")
     val animatedMediaCacheDir: File = File(cacheRootDir, "animated_media")
+    val viewerImagesCacheDir: File = File(cacheRootDir, "viewer_images")
 
     private val perDocLocks = Array(LOCK_STRIPE_COUNT) { Mutex() }
     private val animatedMediaLocks = Array(LOCK_STRIPE_COUNT) { Mutex() }
     private val animatedCachePruneMutex = Mutex()
+    private val viewerImageLocks = Array(LOCK_STRIPE_COUNT) { Mutex() }
+    private val viewerCachePruneMutex = Mutex()
     private val downloadGeneration = AtomicLong(0L)
     private val tabGenerations = TabSlot.entries.associateWith { AtomicLong(0L) }
     private val mapGuard = Any()
@@ -189,6 +194,28 @@ class ContentDownloadManager(
             animatedCachePruneMutex = animatedCachePruneMutex,
             currentDownloadGeneration = { downloadGeneration.get() },
             currentTabGeneration = { tab -> tabGenerations[tab]?.get() ?: 0L },
+            resolveAccountForDoc = { doc ->
+                doc.accountId.takeIf { it.isNotBlank() }?.let { id ->
+                    resolveBackend(doc.resolvedTabSlot, AccountId(id))?.account
+                }
+            },
+        )
+    }
+
+    private val viewerHighResImageCache by lazy {
+        ViewerHighResImageCache(
+            viewerImagesCacheDir = viewerImagesCacheDir,
+            maxViewerCacheTotalBytes = maxViewerCacheTotalBytes,
+            assetDownloader = assetDownloader,
+            artworkRepository = artworkRepository,
+            ioDispatcher = ioDispatcher,
+            nowMs = nowMs,
+            bookEpubFile = ::bookEpubFile,
+            viewerMutexFor = ::viewerMutexFor,
+            viewerCachePruneMutex = viewerCachePruneMutex,
+            currentDownloadGeneration = { downloadGeneration.get() },
+            currentTabGeneration = { tab -> tabGenerations[tab]?.get() ?: 0L },
+            isGenerationValid = ::isGenerationValid,
             resolveAccountForDoc = { doc ->
                 doc.accountId.takeIf { it.isNotBlank() }?.let { id ->
                     resolveBackend(doc.resolvedTabSlot, AccountId(id))?.account
@@ -255,6 +282,9 @@ class ContentDownloadManager(
 
     private fun animatedMutexFor(keyStem: String): Mutex =
         animatedMediaLocks[(keyStem.hashCode() and 0x7FFFFFFF) % LOCK_STRIPE_COUNT]
+
+    private fun viewerMutexFor(lockKey: String): Mutex =
+        viewerImageLocks[(lockKey.hashCode() and 0x7FFFFFFF) % LOCK_STRIPE_COUNT]
 
     private fun markDownloading(docId: String, active: Boolean) {
         synchronized(mapGuard) {
@@ -713,6 +743,27 @@ class ContentDownloadManager(
         )
     }
 
+    suspend fun getOrFetchViewerHighResImage(
+        doc: ReaderDocumentEntity?,
+        image: DocBlock.ImageBlock,
+    ): ViewerHighResImage? = viewerHighResImageCache.getOrFetchViewerHighResImage(
+        doc = doc,
+        image = image,
+    )
+
+    internal fun viewerImageFile(
+        cacheKey: String,
+        colorMode: Boolean = artworkRepository.isColorMode,
+    ): File = viewerHighResImageCache.viewerImageFile(cacheKey, colorMode)
+
+    internal fun viewerNoopMarkerFile(
+        cacheKey: String,
+        colorMode: Boolean = artworkRepository.isColorMode,
+    ): File = viewerHighResImageCache.viewerNoopMarkerFile(cacheKey, colorMode)
+
+    internal fun viewerFailMarkerFile(cacheKey: String): File =
+        viewerHighResImageCache.viewerFailMarkerFile(cacheKey)
+
     suspend fun pruneDocumentContent(docId: String, clearCover: Boolean = false) = withContext(ioDispatcher) {
         mutexFor(docId).withLock {
             deleteDocumentLocalFilesUnlocked(docId)
@@ -827,6 +878,7 @@ class ContentDownloadManager(
         }
         bookDownloader.evictUnpinnedParsedBooks(pinnedDocIds)
         animatedMediaCacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        viewerImagesCacheDir.listFiles()?.forEach { it.deleteRecursively() }
     }
 
     suspend fun clearAnimatedMediaCache() = withContext(ioDispatcher) {
@@ -1219,6 +1271,7 @@ class ContentDownloadManager(
             booksDir.listFiles()?.forEach { it.deleteRecursively() }
             epubAssetsCacheDir.listFiles()?.forEach { it.deleteRecursively() }
             animatedMediaCacheDir.listFiles()?.forEach { it.deleteRecursively() }
+            viewerImagesCacheDir.listFiles()?.forEach { it.deleteRecursively() }
             artworkRepository.clearAllCovers()
             faviconCacheRepository?.clearCache()
         }
@@ -1227,7 +1280,9 @@ class ContentDownloadManager(
     suspend fun computeStorageStats(): StorageStats = withContext(ioDispatcher) {
         val articleFiles = articlesDir.listFiles()?.filter { it.isFile && it.name.endsWith(".html") }.orEmpty()
         val htmlBytes = articleFiles.sumOf { it.length() }
-        val inlineImgBytes = sumDirBytes(articleImagesRootDir) + sumDirBytes(animatedMediaCacheDir)
+        val inlineImgBytes = sumDirBytes(articleImagesRootDir) +
+            sumDirBytes(animatedMediaCacheDir) +
+            sumDirBytes(viewerImagesCacheDir)
         val bookFiles = booksDir.listFiles()?.filter { it.isFile && it.name.endsWith(".epub") }.orEmpty()
         val epubBytes = bookFiles.sumOf { it.length() } + sumDirBytes(epubAssetsCacheDir)
         val coverBytes = artworkRepository.totalCoverBytes()
@@ -1299,6 +1354,7 @@ class ContentDownloadManager(
         const val MAX_ANIMATED_SOURCE_DIM_PX = 2_048
         const val MAX_ANIMATED_SOURCE_PIXELS = 4_000_000L
         const val MAX_ANIMATED_CACHE_TOTAL_BYTES = 128L * 1024L * 1024L
+        const val MAX_VIEWER_IMAGE_CACHE_BYTES = 32L * 1024L * 1024L
         const val FAILURE_MARKER_TTL_MS = CacheFailureMarkers.FAILURE_MARKER_TTL_MS
         const val STALE_ANIMATED_PART_TTL_MS = 60L * 60L * 1000L
         private const val LOCK_STRIPE_COUNT = 64

@@ -30,6 +30,7 @@ class MonochromeArtworkRepository(
     },
     private val regionBitmapDecoder: (File, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? =
         MonochromeLuminanceConverter::decodeRegionRgb565,
+    private val sizedBitmapDecoder: (ByteArray, Int, Int) -> Bitmap? = ::decodeSampledRgb565,
 ) {
     private val cache = MonochromeArtworkCache(
         cacheDir = coversDir,
@@ -55,8 +56,21 @@ class MonochromeArtworkRepository(
         colorMode: Boolean = isColorMode,
     ): File? = Companion.resolveExistingImageFile(filePath = filePath, colorMode = colorMode)
 
-    private fun fileMemoryKey(filePath: String, colorMode: Boolean = isColorMode): String =
-        if (colorMode) "file:color:$filePath" else "file:mono:$filePath"
+    private fun fileMemoryKey(
+        filePath: String,
+        colorMode: Boolean = isColorMode,
+        maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
+        maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
+    ): String {
+        val mode = if (colorMode) "color" else "mono"
+        return if (maxWidthPx == MAX_INLINE_WIDTH_PX && maxHeightPx == MAX_INLINE_HEIGHT_PX) {
+            "file:$mode:$filePath"
+        } else {
+            val clampedW = maxWidthPx.coerceIn(1, MonochromeLuminanceConverter.MAX_INLINE_DECODE_DIM_PX)
+            val clampedH = maxHeightPx.coerceIn(1, MonochromeLuminanceConverter.MAX_INLINE_DECODE_DIM_PX)
+            "file:$mode:$filePath:${clampedW}x${clampedH}"
+        }
+    }
 
     private fun regionMemoryKey(
         filePath: String,
@@ -108,9 +122,19 @@ class MonochromeArtworkRepository(
     fun peekCachedBitmapOrNull(cacheKey: String): Bitmap? =
         cache.peekCachedBitmapOrNull(cacheKey)
 
-    fun peekLocalFileBitmap(filePath: String): Bitmap? {
+    fun peekLocalFileBitmap(
+        filePath: String,
+        maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
+        maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
+    ): Bitmap? {
         if (filePath.isBlank()) return null
-        return cache.memoryBitmapCache.get(fileMemoryKey(filePath))
+        return cache.memoryBitmapCache.get(
+            fileMemoryKey(
+                filePath = filePath,
+                maxWidthPx = maxWidthPx,
+                maxHeightPx = maxHeightPx,
+            ),
+        )
     }
 
     fun peekLocalFileRegionBitmap(
@@ -209,12 +233,24 @@ class MonochromeArtworkRepository(
         }
     }
 
-    suspend fun decodeLocalFileBitmap(filePath: String): Bitmap? {
+    suspend fun decodeLocalFileBitmap(
+        filePath: String,
+        maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
+        maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
+    ): Bitmap? {
         val expectedGen = cache.currentGeneration()
         return withContext(ioDispatcher) {
             if (filePath.isBlank() || !cache.isGenerationCurrent(expectedGen)) return@withContext null
             val colorMode = isColorMode
-            val key = fileMemoryKey(filePath, colorMode)
+            val useDefaultDecoder = maxWidthPx == MAX_INLINE_WIDTH_PX && maxHeightPx == MAX_INLINE_HEIGHT_PX
+            val clampedW = maxWidthPx.coerceIn(1, MonochromeLuminanceConverter.MAX_INLINE_DECODE_DIM_PX)
+            val clampedH = maxHeightPx.coerceIn(1, MonochromeLuminanceConverter.MAX_INLINE_DECODE_DIM_PX)
+            val key = fileMemoryKey(
+                filePath = filePath,
+                colorMode = colorMode,
+                maxWidthPx = maxWidthPx,
+                maxHeightPx = maxHeightPx,
+            )
             cache.memoryBitmapCache.get(key)?.let { return@withContext it }
 
             val resolvedFile = resolveLocalFileForDecode(filePath, colorMode, expectedGen)
@@ -228,11 +264,17 @@ class MonochromeArtworkRepository(
             val isExactModeMatch = resolvedFile.name.endsWith(activeFullSuffix) ||
                 resolvedFile.name.endsWith(activePreviewSuffix) ||
                 !isTranscodedPngName(resolvedFile.name)
+            val decoder: (ByteArray) -> Bitmap? = if (useDefaultDecoder) {
+                bitmapDecoder
+            } else {
+                { raw -> sizedBitmapDecoder(raw, clampedW, clampedH) }
+            }
             cache.decodeAndCacheBitmap(
                 memKey = key,
                 expectedGeneration = expectedGen,
                 isExactModeMatch = isExactModeMatch,
                 bytes = bytes,
+                decoder = decoder,
             )
         }
     }
@@ -395,6 +437,26 @@ class MonochromeArtworkRepository(
             compressedColorTranscoder(rawBytes, maxWidthPx, maxHeightPx, quality)
         } else {
             compressedMonoTranscoder(rawBytes, maxWidthPx, maxHeightPx, quality)
+        }
+        return transcoded?.takeIf { it.isNotEmpty() }
+    }
+
+    fun transcodeViewerBytesToByteArray(
+        rawBytes: ByteArray,
+        maxWidthPx: Int,
+        maxHeightPx: Int,
+        colorMode: Boolean = isColorMode,
+    ): ByteArray? {
+        if (rawBytes.isEmpty()) return null
+        val transcoded = if (colorMode) {
+            compressedColorTranscoder(
+                rawBytes,
+                maxWidthPx,
+                maxHeightPx,
+                MonochromeLuminanceConverter.VIEWER_COLOR_JPEG_QUALITY,
+            )
+        } else {
+            imageTranscoder(rawBytes, maxWidthPx, maxHeightPx)
         }
         return transcoded?.takeIf { it.isNotEmpty() }
     }

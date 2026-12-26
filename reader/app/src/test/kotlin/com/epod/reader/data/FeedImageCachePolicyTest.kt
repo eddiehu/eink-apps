@@ -77,9 +77,9 @@ class FeedImageCachePolicyTest {
             val upgradeColor: Boolean,
         )
         val cases = listOf(
-            Case(480, 800, 480, 720, upgradeMono = false, upgradeColor = false),
-            Case(640, 960, 640, 960, upgradeMono = true, upgradeColor = false),
-            Case(824, 1648, 824, 1236, upgradeMono = true, upgradeColor = true),
+            Case(480, 800, 1080, 1620, upgradeMono = true, upgradeColor = true),
+            Case(640, 960, 1080, 1620, upgradeMono = true, upgradeColor = true),
+            Case(824, 1648, 1080, 1620, upgradeMono = true, upgradeColor = true),
             Case(1080, 2400, 1080, 1620, upgradeMono = true, upgradeColor = true),
         )
         for (c in cases) {
@@ -88,8 +88,8 @@ class FeedImageCachePolicyTest {
             assertEquals(c.fullH, metrics.fullResInlineHeightPx)
             assertEquals(480, metrics.feedPreviewMaxWidthPx(colorMode = false))
             assertEquals(720, metrics.feedPreviewMaxHeightPx(colorMode = false))
-            assertEquals(minOf(c.fullW, 640), metrics.feedPreviewMaxWidthPx(colorMode = true))
-            assertEquals(minOf(c.fullH, 960), metrics.feedPreviewMaxHeightPx(colorMode = true))
+            assertEquals(640, metrics.feedPreviewMaxWidthPx(colorMode = true))
+            assertEquals(960, metrics.feedPreviewMaxHeightPx(colorMode = true))
             assertEquals(c.upgradeMono, metrics.shouldUpgradeFeedPreviewOnOpen(colorMode = false))
             assertEquals(c.upgradeColor, metrics.shouldUpgradeFeedPreviewOnOpen(colorMode = true))
         }
@@ -106,7 +106,7 @@ class FeedImageCachePolicyTest {
         assertEquals(true, phone.isNaturallySmallForFeedPreview(357, 6000, colorMode = true))
 
         val (kompaktFullW, kompaktFullH) = kompakt.fullResInlineTargetBounds(357, 6000)
-        assertEquals(480, kompaktFullW)
+        assertEquals(1080, kompaktFullW)
         assertEquals(true, kompaktFullH >= 6000)
 
         // Huge 2000 x 12000 strip is NOT naturally small for preview; full-res respects 8MP budget

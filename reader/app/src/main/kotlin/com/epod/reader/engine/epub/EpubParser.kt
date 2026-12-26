@@ -28,7 +28,7 @@ data class EpubParseResult(
 
 object EpubParser {
 
-    private const val MAX_SINGLE_ASSET_BYTES = 16L * 1024L * 1024L
+    internal const val MAX_SINGLE_ASSET_BYTES = 16L * 1024L * 1024L
     private const val MAX_TOTAL_EXTRACTED_BYTES = 64L * 1024L * 1024L
     private const val MAX_XHTML_BYTES = 8 * 1024 * 1024
     private const val MAX_SPINE_ITEMS = 2_000
