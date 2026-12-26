@@ -811,6 +811,84 @@ class PageLayoutImagesAndTablesTest {
     }
 
     @Test
+    fun paginate_fillsColumnWidthForMediumContentImagesWhileCappingSmallGraphics() {
+        val doc = ParsedDocument.create(
+            docId = "medium_vs_small_img_doc",
+            title = "Comic Sizing",
+            author = null,
+            blocks = listOf(
+                DocBlock.ImageBlock(
+                    src = "https://imgs.xkcd.com/comics/triple_slit_experiment.png",
+                    localPath = "/tmp/comic.png",
+                    alt = "Comic",
+                    intrinsicWidth = 280,
+                    intrinsicHeight = 240,
+                ),
+                DocBlock.ImageBlock(
+                    src = "https://example.com/threshold.png",
+                    localPath = "/tmp/threshold.png",
+                    alt = "Threshold",
+                    intrinsicWidth = PageLayoutEngine.SMALL_IMAGE_CAP_THRESHOLD_PX,
+                    intrinsicHeight = 150,
+                ),
+                DocBlock.ImageBlock(
+                    src = "https://example.com/small_badge.png",
+                    localPath = "/tmp/small_badge.png",
+                    alt = "Badge",
+                    intrinsicWidth = PageLayoutEngine.SMALL_IMAGE_CAP_THRESHOLD_PX - 1,
+                    intrinsicHeight = 150,
+                ),
+            ),
+        )
+        val fmt = ReaderFormatting(horizontalMarginDp = 16, verticalMarginDp = 16)
+
+        // High-DPI phone: 1080x2340 at density 3.0 (360dp wide, contentWidth = 984px = 328dp)
+        val phoneDensity = 3f
+        val phoneHPad = (16 * phoneDensity).roundToInt()
+        val phoneContentWidth = 1080 - 2 * phoneHPad
+        val phonePaginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 1080,
+            viewportHeightPx = 2340,
+            formatting = fmt,
+            density = phoneDensity,
+            dualPane = false,
+        )
+        val phoneImages = phonePaginated.pages.flatMap { it.items }.filterIsInstance<PageSlice.ImageSlice>()
+        assertEquals(3, phoneImages.size)
+
+        // 280x240 comic and 200x150 threshold image fill the full phone column width
+        assertEquals(phoneContentWidth, phoneImages[0].widthPx)
+        assertEquals((phoneContentWidth * 240f / 280f).roundToInt(), phoneImages[0].heightPx)
+        assertEquals(phoneHPad, phoneImages[0].xPx)
+
+        assertEquals(phoneContentWidth, phoneImages[1].widthPx)
+        assertEquals(phoneHPad, phoneImages[1].xPx)
+
+        // 199x150 small graphic (<200px) remains capped at 240dp (720px) and centered
+        val expectedSmallCap = (PageLayoutEngine.MAX_SMALL_IMAGE_WIDTH_DP * phoneDensity).roundToInt()
+        assertEquals(expectedSmallCap, phoneImages[2].widthPx)
+        assertEquals(phoneHPad + (phoneContentWidth - expectedSmallCap) / 2, phoneImages[2].xPx)
+
+        // Wide tablet: 1600x2400 at density 2.0 — 280x240 comic still respects MAX_WIDE_IMAGE_WIDTH_DP (440dp = 880px)
+        val tabletDensity = 2f
+        val tabletHPad = (16 * tabletDensity).roundToInt()
+        val tabletContentWidth = 1600 - 2 * tabletHPad
+        val tabletPaginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 1600,
+            viewportHeightPx = 2400,
+            formatting = fmt,
+            density = tabletDensity,
+            dualPane = false,
+        )
+        val tabletComic = tabletPaginated.pages.flatMap { it.items }.filterIsInstance<PageSlice.ImageSlice>().first()
+        val expectedWideCap = (PageLayoutEngine.MAX_WIDE_IMAGE_WIDTH_DP * tabletDensity).roundToInt()
+        assertEquals(expectedWideCap, tabletComic.widthPx)
+        assertEquals(tabletHPad + (tabletContentWidth - expectedWideCap) / 2, tabletComic.xPx)
+    }
+
+    @Test
     fun paginate_propagatesImageLinkUrlAndContentStampTracksBodyAndImageLinks() {
         val fmt = ReaderFormatting(
             fontFamily = ReaderFontFamily.SERIF,

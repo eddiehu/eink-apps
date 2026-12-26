@@ -939,10 +939,10 @@ class PageLayoutEngine(
                             )
                         } else {
                             val maxImgHeight = (fullPageBudgetPx * 0.88f).roundToInt().coerceAtLeast(48)
-                            val effectiveMaxImgWidth = if (block.intrinsicWidth > 0) {
+                            val effectiveMaxImgWidth = if (block.intrinsicWidth in 1 until SMALL_IMAGE_CAP_THRESHOLD_PX) {
                                 minOf(
                                     wideCappedWidth,
-                                    maxOf(block.intrinsicWidth * 2, (240f * density).roundToInt()),
+                                    maxOf(block.intrinsicWidth * 2, (MAX_SMALL_IMAGE_WIDTH_DP * density).roundToInt()),
                                 )
                             } else {
                                 wideCappedWidth
@@ -1784,6 +1784,8 @@ class PageLayoutEngine(
     companion object {
         const val DEFAULT_DUAL_PANE_GUTTER_DP = 32f
         const val MAX_WIDE_IMAGE_WIDTH_DP = 440f
+        const val MAX_SMALL_IMAGE_WIDTH_DP = 240f
+        const val SMALL_IMAGE_CAP_THRESHOLD_PX = 200
         const val MAX_WIDE_EMBED_WIDTH_DP = 480f
         const val TALL_IMAGE_MIN_ASPECT_RATIO = 2.2f
         const val TALL_IMAGE_MIN_PAGE_MULTIPLE = 1.35f
