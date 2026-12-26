@@ -17,7 +17,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-internal const val PARAGRAPH_GAP_EM = 0.5f
+internal const val PARAGRAPH_GAP_EM = 0.65f
 internal const val IMAGE_CAPTION_GAP_EM = 0.38f
 internal const val INLINE_GLYPH_SIZE_EM = 1.2f
 

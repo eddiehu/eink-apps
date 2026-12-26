@@ -182,7 +182,7 @@ class PageLayoutTextAndWrapTest {
         )
         assertEquals(paragraphPlain, slices[0].plainTextSlice)
         assertEquals(
-            "Consecutive paragraphs must use PARAGRAPH_GAP_EM = 0.5f gap",
+            "Consecutive paragraphs must use PARAGRAPH_GAP_EM = 0.65f gap",
             expectedParagraphGapPx,
             slices[1].yPx - (slices[0].yPx + slices[0].heightPx),
         )
