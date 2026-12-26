@@ -31,7 +31,6 @@ import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
-import com.epod.eink.ui.font.EInkFontWidth
 import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.font.rememberResolvedComposeFontFamily
 import com.epod.eink.ui.theme.EInkTheme
@@ -258,40 +257,12 @@ fun EInkUiFontPickerScreen(
                 ) {
                     val activeWidthRange = resolvedActiveFont.widthRange
                     val renderWidthControl: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { minHeight ->
-                        if (activeWidthRange != null) {
-                            val effectivePercent = activeWidthRange.effectivePercent(selection.widthPercent)
-                            val isAtDefault = effectivePercent == activeWidthRange.defaultPercent
-                            FontCompactPercentStepper(
-                                valueText = EInkFontWidth.formatPercent(effectivePercent),
-                                decrementContentDescription = "Decrease font width",
-                                incrementContentDescription = "Increase font width",
-                                canDecrement = effectivePercent > activeWidthRange.minPercent,
-                                canIncrement = effectivePercent < activeWidthRange.maxPercent,
-                                onDecrement = {
-                                    onSelect(
-                                        selection.copy(
-                                            widthPercent = activeWidthRange.stepPercent(effectivePercent, -1),
-                                        ),
-                                    )
-                                },
-                                onIncrement = {
-                                    onSelect(
-                                        selection.copy(
-                                            widthPercent = activeWidthRange.stepPercent(effectivePercent, 1),
-                                        ),
-                                    )
-                                },
-                                minHeight = minHeight,
-                                resetContentDescription = "Reset font width to ${activeWidthRange.defaultPercent}%",
-                                canReset = !isAtDefault,
-                                onReset = { onSelect(selection.copy(widthPercent = null)) },
-                            )
-                        } else {
-                            FontAxisNotAvailableBox(
-                                contentDescription = "Font width: Not available",
-                                minHeight = minHeight,
-                            )
-                        }
+                        FontWidthAxisControl(
+                            widthRange = activeWidthRange,
+                            selection = selection,
+                            onSelect = onSelect,
+                            minHeight = minHeight,
+                        )
                     }
 
                     if (onSelectUiFontScalePercent != null) {

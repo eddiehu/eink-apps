@@ -1,6 +1,7 @@
 package com.epod.eink.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,13 +29,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,8 +47,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
+import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.EInkFontWidth
+import com.epod.eink.ui.font.EInkFontWidthRange
 import com.epod.eink.ui.font.rememberResolvedComposeFontFamily
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -633,27 +640,65 @@ internal fun FontPickerAxisColumn(
 }
 
 @Composable
-internal fun FontAxisNotAvailableBox(
+private fun rememberFontWeightAaFontFamily(): FontFamily? {
+    val interFamily = remember { EInkFontCatalog.findById("inter") }
+    return if (interFamily != null) {
+        rememberResolvedComposeFontFamily(
+            family = interFamily,
+            preferredWeight = EInkFontWeight.REGULAR,
+        )
+    } else {
+        EInkTypography.button.fontFamily
+    }
+}
+
+@Composable
+private fun FontWeightAaSampleText(
+    fontFamily: FontFamily?,
+    visualFontWeight: FontWeight,
+    color: Color,
+) {
+    BasicText(
+        text = "Aa",
+        style = EInkTypography.button.copy(
+            fontFamily = fontFamily,
+            fontWeight = visualFontWeight,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            color = color,
+            textAlign = TextAlign.Center,
+        ),
+        maxLines = 1,
+        softWrap = false,
+    )
+}
+
+@Composable
+internal fun FontWeightDisabledBox(
     contentDescription: String,
     minHeight: Dp,
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val aaFontFamily = rememberFontWeightAaFontFamily()
     Box(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = minHeight)
-            .semantics { this.contentDescription = contentDescription },
+            .clip(EInkButtonShape)
+            .background(Color.Transparent, EInkButtonShape)
+            .border(width = 1.dp, color = colors.borderDisabled, shape = EInkButtonShape)
+            .semantics(mergeDescendants = true) {
+                this.contentDescription = contentDescription
+                disabled()
+            }
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
-        BasicText(
-            text = "N/A",
-            style = EInkTypography.caption.copy(
-                color = colors.inkSecondary,
-                textAlign = TextAlign.Center,
-            ),
-            maxLines = 1,
-            softWrap = false,
+        FontWeightAaSampleText(
+            fontFamily = aaFontFamily,
+            visualFontWeight = FontWeight.Light,
+            color = colors.inkDisabled,
         )
     }
 }
@@ -672,15 +717,7 @@ internal fun FontWeightAaToggle(
     minHeight: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val interFamily = remember { EInkFontCatalog.findById("inter") }
-    val aaFontFamily = if (interFamily != null) {
-        rememberResolvedComposeFontFamily(
-            family = interFamily,
-            preferredWeight = EInkFontWeight.REGULAR,
-        )
-    } else {
-        EInkTypography.button.fontFamily
-    }
+    val aaFontFamily = rememberFontWeightAaFontFamily()
     val options = remember(weightOptions) {
         weightOptions.map { optionWeight ->
             val visualWeight = when (optionWeight) {
@@ -709,18 +746,61 @@ internal fun FontWeightAaToggle(
         shape = EInkButtonShape,
         contentDescriptionFor = { it.contentDescription },
     ) { option, fgColor ->
-        BasicText(
-            text = "Aa",
-            style = EInkTypography.button.copy(
-                fontFamily = aaFontFamily,
-                fontWeight = option.visualFontWeight,
-                fontSize = 14.sp,
-                lineHeight = 18.sp,
-                color = fgColor,
-                textAlign = TextAlign.Center,
-            ),
-            maxLines = 1,
-            softWrap = false,
+        FontWeightAaSampleText(
+            fontFamily = aaFontFamily,
+            visualFontWeight = option.visualFontWeight,
+            color = fgColor,
+        )
+    }
+}
+
+@Composable
+internal fun FontWidthAxisControl(
+    widthRange: EInkFontWidthRange?,
+    selection: EInkFontSelection,
+    onSelect: (EInkFontSelection) -> Unit,
+    minHeight: Dp,
+) {
+    if (widthRange != null) {
+        val effectivePercent = widthRange.effectivePercent(selection.widthPercent)
+        val isAtDefault = effectivePercent == widthRange.defaultPercent
+        FontCompactPercentStepper(
+            valueText = EInkFontWidth.formatPercent(effectivePercent),
+            decrementContentDescription = "Decrease font width",
+            incrementContentDescription = "Increase font width",
+            canDecrement = effectivePercent > widthRange.minPercent,
+            canIncrement = effectivePercent < widthRange.maxPercent,
+            onDecrement = {
+                onSelect(
+                    selection.copy(
+                        widthPercent = widthRange.stepPercent(effectivePercent, -1),
+                    ),
+                )
+            },
+            onIncrement = {
+                onSelect(
+                    selection.copy(
+                        widthPercent = widthRange.stepPercent(effectivePercent, 1),
+                    ),
+                )
+            },
+            minHeight = minHeight,
+            resetContentDescription = "Reset font width to ${widthRange.defaultPercent}%",
+            canReset = !isAtDefault,
+            onReset = { onSelect(selection.copy(widthPercent = null)) },
+        )
+    } else {
+        FontCompactPercentStepper(
+            valueText = "N/A",
+            decrementContentDescription = "Decrease font width",
+            incrementContentDescription = "Increase font width",
+            canDecrement = false,
+            canIncrement = false,
+            onDecrement = {},
+            onIncrement = {},
+            minHeight = minHeight,
+            enabled = false,
+            valueContentDescription = "Font width: Not available",
         )
     }
 }
@@ -736,6 +816,8 @@ internal fun FontCompactPercentStepper(
     onIncrement: () -> Unit,
     minHeight: Dp,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    valueContentDescription: String? = null,
     resetContentDescription: String? = null,
     canReset: Boolean = false,
     onReset: (() -> Unit)? = null,
@@ -749,7 +831,7 @@ internal fun FontCompactPercentStepper(
         EInkButton(
             text = "-",
             contentDescription = decrementContentDescription,
-            enabled = canDecrement,
+            enabled = enabled && canDecrement,
             onClick = onDecrement,
             minHeight = minHeight,
             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
@@ -761,11 +843,16 @@ internal fun FontCompactPercentStepper(
             .let { base ->
                 if (onReset != null && resetContentDescription != null) {
                     base.eInkClickable(
-                        enabled = canReset,
+                        enabled = enabled && canReset,
                         role = Role.Button,
                         contentDescription = resetContentDescription,
                         onClick = onReset,
                     )
+                } else if (valueContentDescription != null) {
+                    base.semantics(mergeDescendants = true) {
+                        this.contentDescription = valueContentDescription
+                        if (!enabled) disabled()
+                    }
                 } else {
                     base
                 }
@@ -777,7 +864,7 @@ internal fun FontCompactPercentStepper(
             BasicText(
                 text = valueText,
                 style = EInkTypography.button.copy(
-                    color = colors.ink,
+                    color = if (enabled) colors.ink else colors.inkDisabled,
                     textAlign = TextAlign.Center,
                     fontFeatureSettings = "tnum",
                 ),
@@ -788,7 +875,7 @@ internal fun FontCompactPercentStepper(
         EInkButton(
             text = "+",
             contentDescription = incrementContentDescription,
-            enabled = canIncrement,
+            enabled = enabled && canIncrement,
             onClick = onIncrement,
             minHeight = minHeight,
             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),

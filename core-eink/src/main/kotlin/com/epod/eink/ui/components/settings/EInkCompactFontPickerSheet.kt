@@ -20,7 +20,6 @@ import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
-import com.epod.eink.ui.font.EInkFontWidth
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 
@@ -142,39 +141,19 @@ fun EInkCompactFontPickerSheet(
                             minHeight = minHeight,
                         )
                     } else {
-                        FontAxisNotAvailableBox(
+                        FontWeightDisabledBox(
                             contentDescription = "Font weight: Not available",
                             minHeight = minHeight,
                         )
                     }
                 },
                 rightControl = { minHeight ->
-                    if (widthRange != null) {
-                        val effectivePercent = widthRange.effectivePercent(selection.widthPercent)
-                        val isAtDefault = effectivePercent == widthRange.defaultPercent
-                        FontCompactPercentStepper(
-                            valueText = EInkFontWidth.formatPercent(effectivePercent),
-                            decrementContentDescription = "Decrease font width",
-                            incrementContentDescription = "Increase font width",
-                            canDecrement = effectivePercent > widthRange.minPercent,
-                            canIncrement = effectivePercent < widthRange.maxPercent,
-                            onDecrement = {
-                                onSelect(selection.copy(widthPercent = widthRange.stepPercent(effectivePercent, -1)))
-                            },
-                            onIncrement = {
-                                onSelect(selection.copy(widthPercent = widthRange.stepPercent(effectivePercent, 1)))
-                            },
-                            minHeight = minHeight,
-                            resetContentDescription = "Reset font width to ${widthRange.defaultPercent}%",
-                            canReset = !isAtDefault,
-                            onReset = { onSelect(selection.copy(widthPercent = null)) },
-                        )
-                    } else {
-                        FontAxisNotAvailableBox(
-                            contentDescription = "Font width: Not available",
-                            minHeight = minHeight,
-                        )
-                    }
+                    FontWidthAxisControl(
+                        widthRange = widthRange,
+                        selection = selection,
+                        onSelect = onSelect,
+                        minHeight = minHeight,
+                    )
                 },
             )
             EInkDivider(thickness = 1.dp)

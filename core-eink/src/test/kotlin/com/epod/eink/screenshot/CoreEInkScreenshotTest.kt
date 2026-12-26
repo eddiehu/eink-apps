@@ -500,6 +500,30 @@ class CoreEInkScreenshotTest {
         composeRule.waitForIdle()
         composeRule.onRoot().captureRoboImage()
     }
+
+    @Test
+    fun compactFontPickerSheet_disabledAxes_nonEInkTonal() {
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
+                EInkCompactFontPickerSheet(
+                    title = "Font (Later)",
+                    selection = EInkFontSelection(
+                        fontId = "lato",
+                        weight = EInkFontWeight.REGULAR,
+                    ),
+                    userFonts = emptyList(),
+                    onSelect = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
 }
 
 @androidx.compose.runtime.Composable

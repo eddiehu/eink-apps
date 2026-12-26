@@ -700,10 +700,12 @@ class CoreEInkComposeUiTest {
         }
         composeRule.waitForIdle()
 
-        // Lato does not support wdth -> WIDTH label stays visible with N/A placeholder
+        // Lato does not support wdth -> WIDTH label stays visible with disabled [-] N/A [+] stepper
         composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Decrease font width").assertDoesNotExist()
+        composeRule.onNodeWithText("N/A").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Decrease font width").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Increase font width").assertIsDisplayed().assertIsNotEnabled()
         val widthLabelBottomNa = composeRule.onNodeWithText("WIDTH").getBoundsInRoot().bottom
         val naBounds = composeRule.onNodeWithContentDescription("Font width: Not available").getBoundsInRoot()
 
@@ -741,7 +743,7 @@ class CoreEInkComposeUiTest {
         assertNull(selection.widthPercent)
         composeRule.onNodeWithContentDescription("Reset font width to 100%").assertIsNotEnabled()
 
-        // Step to 85% and switch to Lato -> WIDTH shows N/A while widthPercent=85 carries over
+        // Step to 85% and switch to Lato -> WIDTH shows disabled [-] N/A [+] while widthPercent=85 carries over
         repeat(3) {
             composeRule.onNodeWithContentDescription("Decrease font width").performClick()
         }
@@ -750,7 +752,10 @@ class CoreEInkComposeUiTest {
         composeRule.onNodeWithContentDescription("Lato").performClick()
         composeRule.waitForIdle()
         assertEquals(EInkFontSelection("lato", EInkFontWeight.REGULAR, widthPercent = 85), selection)
-        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
+        composeRule.onNodeWithText("N/A").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Decrease font width").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Increase font width").assertIsDisplayed().assertIsNotEnabled()
 
         // Switch to page 1 (SERIF) and select Noto Serif (65%..100%) -> WIDTH reappears at carried-over 85%
         composeRule.onNodeWithText("Prev").performClick()
@@ -843,16 +848,21 @@ class CoreEInkComposeUiTest {
             "Expected WEIGHT and WIDTH on same horizontal row: weight=$weightLabelBounds width=$widthLabelBounds",
             weightLabelBounds.top < widthLabelBounds.bottom && widthLabelBounds.top < weightLabelBounds.bottom,
         )
-        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
+        composeRule.onNodeWithText("N/A").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Decrease font width").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Increase font width").assertIsDisplayed().assertIsNotEnabled()
         composeRule.onNodeWithContentDescription("Weight: Regular").assertExists()
         composeRule.onNodeWithContentDescription("Weight: Medium").assertExists().assertIsSelected()
         composeRule.onNodeWithContentDescription("Weight: SemiBold").assertExists()
 
         val jostWeightBounds = composeRule.onNodeWithContentDescription("Weight: Regular").getBoundsInRoot()
         val jostNaWidthBounds = composeRule.onNodeWithContentDescription("Font width: Not available").getBoundsInRoot()
+        val jostDecBounds = composeRule.onNodeWithContentDescription("Decrease font width").getBoundsInRoot()
         assertTrue(
-            "Expected WEIGHT toggle ($jostWeightBounds) and WIDTH N/A ($jostNaWidthBounds) to have identical height",
-            abs((jostWeightBounds.bottom - jostWeightBounds.top).value - (jostNaWidthBounds.bottom - jostNaWidthBounds.top).value) <= 1f,
+            "Expected WEIGHT toggle ($jostWeightBounds) and WIDTH N/A ($jostNaWidthBounds) and [-] ($jostDecBounds) to have identical height",
+            abs((jostWeightBounds.bottom - jostWeightBounds.top).value - (jostNaWidthBounds.bottom - jostNaWidthBounds.top).value) <= 1f &&
+                abs((jostWeightBounds.bottom - jostWeightBounds.top).value - (jostDecBounds.bottom - jostDecBounds.top).value) <= 1f,
         )
 
         // Selecting SemiBold switches stored weight to SEMIBOLD
@@ -873,13 +883,17 @@ class CoreEInkComposeUiTest {
         composeRule.onNodeWithContentDescription("Weight: SemiBold").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
 
-        // Selecting Lato (supportsMedium=false, supportsSemiBold=false, widthRange=null) shows N/A for both WEIGHT and WIDTH without clobbering stored weight
+        // Selecting Lato (supportsMedium=false, supportsSemiBold=false, widthRange=null) shows disabled [Aa] and [-] N/A [+] without clobbering stored weight
         composeRule.onNodeWithText("Lato").performClick()
         composeRule.waitForIdle()
         assertEquals("lato", selection.fontId)
         assertEquals(EInkFontWeight.SEMIBOLD, selection.weight)
-        composeRule.onNodeWithContentDescription("Font weight: Not available").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Font weight: Not available").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithText("Aa").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithText("N/A").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Decrease font width").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Increase font width").assertIsDisplayed().assertIsNotEnabled()
         composeRule.onNodeWithContentDescription("Weight: Regular").assertDoesNotExist()
         val latoNaWeightBounds = composeRule.onNodeWithContentDescription("Font weight: Not available").getBoundsInRoot()
         assertTrue(
@@ -897,15 +911,20 @@ class CoreEInkComposeUiTest {
         composeRule.onNodeWithContentDescription("Weight: Regular").assertExists()
         composeRule.onNodeWithContentDescription("Weight: Medium").assertExists()
         composeRule.onNodeWithContentDescription("Weight: SemiBold").assertExists().assertIsSelected()
-        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Decrease font width").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Increase font width").assertIsDisplayed().assertIsNotEnabled()
 
-        // Switching to PT Serif (page 1, 400-only, no wdth) shows N/A for both WEIGHT and WIDTH
+        // Switching to PT Serif (page 1, 400-only, no wdth) shows disabled [Aa] and [-] N/A [+]
         composeRule.onNodeWithText("Prev").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("PT Serif").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithContentDescription("Font weight: Not available").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Font weight: Not available").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithText("Aa").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Decrease font width").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Increase font width").assertIsDisplayed().assertIsNotEnabled()
 
         // Switching to Noto Serif reveals both WEIGHT and WIDTH; stepping width carries over to Roboto
         composeRule.onNodeWithText("Noto Serif").performClick()
@@ -935,15 +954,18 @@ class CoreEInkComposeUiTest {
     @Test
     fun compactFontPickerSheet_headerAndAxisBarFitAt140ScaleOn320dp() {
         var title by mutableStateOf("Font (Later)")
+        var selection by mutableStateOf(
+            EInkFontSelection(
+                fontId = "roboto",
+                weight = EInkFontWeight.SEMIBOLD,
+                widthPercent = 100,
+            ),
+        )
         composeRule.setContent {
             EInkTheme(nightMode = false, uiFontScalePercent = 140) {
                 EInkCompactFontPickerSheet(
                     title = title,
-                    selection = EInkFontSelection(
-                        fontId = "roboto",
-                        weight = EInkFontWeight.SEMIBOLD,
-                        widthPercent = 100,
-                    ),
+                    selection = selection,
                     userFonts = emptyList(),
                     onSelect = {},
                     onBack = {},
@@ -984,6 +1006,24 @@ class CoreEInkComposeUiTest {
                     textW <= maxW + 0.5f,
                 )
             }
+        }
+        // Disabled [Aa] and [-] N/A [+] controls also fit without clipping at 140% scale
+        selection = EInkFontSelection(fontId = "lato", weight = EInkFontWeight.REGULAR)
+        composeRule.waitForIdle()
+        for (disabledCd in listOf("Font weight: Not available", "Font width: Not available")) {
+            val node = composeRule.onNodeWithContentDescription(disabledCd)
+                .assertIsDisplayed()
+                .assertIsNotEnabled()
+                .fetchSemanticsNode()
+            val results = mutableListOf<TextLayoutResult>()
+            node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(results)
+            val layout = results.first()
+            val maxW = layout.layoutInput.constraints.maxWidth.toFloat()
+            val textW = layout.multiParagraph.maxIntrinsicWidth
+            assertTrue(
+                "Text '$disabledCd' clipped at 140% scale: textW=$textW > maxW=$maxW (bounds=${node.boundsInRoot})",
+                textW <= maxW + 0.5f,
+            )
         }
     }
 
@@ -1027,12 +1067,14 @@ class CoreEInkComposeUiTest {
         composeRule.onNodeWithText("USER").assertIsDisplayed()
         composeRule.onNodeWithText("SERIF").assertIsDisplayed()
         composeRule.onNodeWithText("Literata").assertIsSelected()
-        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Decrease font width").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Increase font width").assertIsDisplayed().assertIsNotEnabled()
 
-        // Switching to custom_wide in USER section shows WIDTH clamped to 110% (its default & min) with WEIGHT N/A
+        // Switching to custom_wide in USER section shows WIDTH clamped to 110% (its default & min) with disabled [Aa] WEIGHT
         composeRule.onNodeWithText("Custom Wide").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithContentDescription("Font weight: Not available").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Font weight: Not available").assertIsDisplayed().assertIsNotEnabled()
         composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
         composeRule.onNodeWithText("110%").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Decrease font width").assertIsNotEnabled()
