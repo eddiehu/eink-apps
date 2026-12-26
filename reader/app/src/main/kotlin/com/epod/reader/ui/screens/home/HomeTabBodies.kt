@@ -5,12 +5,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -20,6 +22,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkButton
@@ -27,6 +30,8 @@ import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkInlineActionState
 import com.epod.eink.ui.components.EInkScrollableGrid
 import com.epod.eink.ui.components.EInkScrollableList
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.BookLibraryItem
@@ -60,6 +65,7 @@ internal fun HomeFeedTabBody(
     feedScrollResetKey: Int,
     sessionSeenIds: Set<String>,
     chromePadding: PaddingValues,
+    viewportHeightDp: Dp = 0.dp,
     isRefreshingIndicator: Boolean,
     visibleTopBarBottomPx: () -> Int,
     isLoadingMoreFeed: Boolean,
@@ -140,27 +146,62 @@ internal fun HomeFeedTabBody(
                         }
                     }
                     val footerContent: (@Composable () -> Unit)? = if (feedFilter == FeedFilter.UNSEEN) {
-                        {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                EInkDivider(thickness = 1.dp)
-                                Box(
+                        val allFeedItemsSeen = remember(activeFeedItems, sessionSeenIds) {
+                            activeFeedItems.all { it.isSeen || it.id in sessionSeenIds }
+                        }
+                        val footerMinHeightDp = computeFeedUnseenScrollTailMinHeightDp(
+                            viewportHeightDp = viewportHeightDp.value,
+                            bottomChromePaddingDp = chromePadding.calculateBottomPadding().value,
+                        ).dp
+                        val latestAllFeedItemsSeen by rememberUpdatedState(allFeedItemsSeen)
+                        val latestFooterMinHeightDp by rememberUpdatedState(footerMinHeightDp)
+                        val footerLambda: @Composable () -> Unit = {
+                            val colors = EInkTheme.colors
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = latestFooterMinHeightDp),
+                            ) {
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = rowHorizPadDp, vertical = 14.dp),
-                                    contentAlignment = Alignment.Center,
+                                        .align(Alignment.TopCenter),
                                 ) {
-                                    EInkButton(
-                                        text = "Mark All Seen",
-                                        onClick = {
-                                            inlineActionState.dismiss()
-                                            onMarkAllFeedUnseenSeen()
-                                        },
-                                        minHeight = 36.dp,
-                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                    EInkDivider(thickness = 1.dp)
+                                    if (!latestAllFeedItemsSeen) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = rowHorizPadDp, vertical = 14.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            EInkButton(
+                                                text = "Mark All Seen",
+                                                onClick = {
+                                                    inlineActionState.dismiss()
+                                                    onMarkAllFeedUnseenSeen()
+                                                },
+                                                minHeight = 36.dp,
+                                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                if (latestAllFeedItemsSeen) {
+                                    BasicText(
+                                        text = "All caught up",
+                                        style = EInkTypography.caption.copy(
+                                            color = colors.inkSecondary,
+                                            textAlign = TextAlign.Center,
+                                        ),
+                                        modifier = Modifier
+                                            .align(Alignment.Center)
+                                            .padding(horizontal = rowHorizPadDp),
                                     )
                                 }
                             }
                         }
+                        footerLambda
                     } else {
                         null
                     }

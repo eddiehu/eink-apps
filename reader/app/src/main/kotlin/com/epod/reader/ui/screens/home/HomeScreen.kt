@@ -749,6 +749,7 @@ fun HomeScreen(
                 }
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val density = LocalDensity.current
+                    val viewportHeightDp = maxHeight
                     val effectiveBookGridWidthDp = (maxWidth.value - expandedOuterHorizPadDp.value * 2f).coerceAtLeast(0f)
                     val bookScrollColumns = computeScrollableBookColumns(effectiveBookGridWidthDp)
                     val chromeVerticalDp =
@@ -826,6 +827,7 @@ fun HomeScreen(
                                     feedScrollResetKey = feedScrollResetKey,
                                     sessionSeenIds = sessionSeenIds,
                                     chromePadding = chromePadding,
+                                    viewportHeightDp = viewportHeightDp,
                                     isRefreshingIndicator = isRefreshingIndicator,
                                     visibleTopBarBottomPx = visibleTopBarBottomPx,
                                     isLoadingMoreFeed = isLoadingMoreFeed,

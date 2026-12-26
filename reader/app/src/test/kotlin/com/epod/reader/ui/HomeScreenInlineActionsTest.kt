@@ -670,4 +670,91 @@ class HomeScreenInlineActionsTest {
         composeRule.waitForIdle()
         assertEquals(HomeTab.FEED, selectedTab)
     }
+
+    @Test
+    fun nonEInkFeedUnseen_allowsScrollingAllItemsOffScreenToMarkAllSeen() {
+        var feedFilter by mutableStateOf(FeedFilter.UNSEEN)
+        var sessionSeenIds by mutableStateOf(emptySet<String>())
+        val markedOnScroll = mutableListOf<String>()
+        var markAllTapped = 0
+        val unseenDocs = (0 until 2).map { idx ->
+            ReaderDocumentEntity(
+                id = "feed_$idx",
+                tabSlot = TabSlot.FEED.name,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Scrollable Feed Story $idx",
+                sourceName = "Source $idx",
+                summary = "Summary $idx",
+                readingMinutes = 4,
+                feedPublishedAtMs = 1_796_385_600_000L - idx * 60_000L,
+                isSeen = false,
+            )
+        }
+        val seenDocs = sampleFeed(count = 2, seen = true)
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
+                HomeScreen(
+                    selectedTab = HomeTab.FEED,
+                    feedFilter = feedFilter,
+                    articleFilter = ArticleFilter.LATER,
+                    feedUnseenArticles = unseenDocs,
+                    feedSeenArticles = seenDocs,
+                    laterArticles = emptyList(),
+                    archiveArticles = emptyList(),
+                    books = emptyList(),
+                    sessionSeenIds = sessionSeenIds,
+                    nonEInkMode = true,
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = accountSnapshot,
+                    onSelectTab = {},
+                    onSelectFeedFilter = { feedFilter = it },
+                    onSelectArticleFilter = {},
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                    onBooksPageChange = {},
+                    onMarkFeedArticlesSeenOnScroll = { ids ->
+                        markedOnScroll += ids
+                        sessionSeenIds = sessionSeenIds + ids
+                    },
+                    onMarkAllFeedUnseenSeen = { markAllTapped++ },
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Mark All Seen").assertIsDisplayed()
+        composeRule.onNodeWithText("All caught up").assertDoesNotExist()
+        assertTrue(markedOnScroll.isEmpty())
+
+        // Scroll upward repeatedly on the feed list to push all 2 articles past the top edge
+        repeat(4) {
+            composeRule.onRoot().performTouchInput {
+                swipeUp(startY = bottom * 0.75f, endY = top + 40f, durationMillis = 150L)
+            }
+            composeRule.waitForIdle()
+        }
+
+        assertEquals(0, markAllTapped)
+        assertEquals(setOf("feed_0", "feed_1"), markedOnScroll.toSet())
+        assertEquals(setOf("feed_0", "feed_1"), sessionSeenIds)
+        composeRule.onNodeWithText("Mark All Seen").assertDoesNotExist()
+        composeRule.onNodeWithText("All caught up").assertIsDisplayed()
+
+        // FeedFilter.SEEN must not render "Mark All Seen" or "All caught up"
+        feedFilter = FeedFilter.SEEN
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Mark All Seen").assertDoesNotExist()
+        composeRule.onNodeWithText("All caught up").assertDoesNotExist()
+    }
 }

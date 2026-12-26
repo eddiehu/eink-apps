@@ -264,3 +264,12 @@ internal fun computeAdaptiveBookListRowsPerPage(
     val fit = ((availableHeightDp + 1f) / (minSlotDp + 1f)).toInt()
     return fit.coerceIn(2, ReaderViewModel.BOOKS_LIST_PER_PAGE)
 }
+
+internal fun computeFeedUnseenScrollTailMinHeightDp(
+    viewportHeightDp: Float,
+    bottomChromePaddingDp: Float,
+): Float {
+    if (!viewportHeightDp.isFinite() || viewportHeightDp <= 0f) return 0f
+    val safeBottom = bottomChromePaddingDp.takeIf { it.isFinite() && it > 0f } ?: 0f
+    return (viewportHeightDp - safeBottom).coerceAtLeast(0f)
+}

@@ -59,6 +59,7 @@ import com.epod.reader.ui.screens.computeCompactBookFooterMaxRightDp
 import com.epod.reader.ui.screens.computeContinuousScrollPage0CutoutTrimPx
 import com.epod.reader.ui.screens.computeContinuousScrollPageMetrics
 import com.epod.reader.ui.screens.computeContinuousScrollProgressFraction
+import com.epod.reader.ui.screens.computeFeedUnseenScrollTailMinHeightDp
 import com.epod.reader.ui.screens.computeFormattingControlMaxWidthDp
 import com.epod.reader.ui.screens.computeMinExposedReadingTextHeightDp
 import com.epod.reader.ui.screens.computeScrollableBookColumns
@@ -2209,5 +2210,26 @@ class ResponsiveLayoutHelperTest {
         val expectedDenseRow = expectedDenseSlice.rows.first { !it.isRepeatedHeader && it.sourceRowIndex == targetDataRow.sourceRowIndex }
         val expectedDenseY = denseTableMetrics[expectedDensePageIdx].topGapPx + (expectedDenseSlice.yPx + expectedDenseRow.yOffsetPx - denseTableMetrics[expectedDensePageIdx].trimTopPx) + 6
         assertEquals(expectedDenseY, restoredTable.scrollOffsetPx)
+    }
+
+    @Test
+    fun `computeFeedUnseenScrollTailMinHeightDp subtracts bottom chrome and guards edge inputs`() {
+        // Phone / Kompakt portrait
+        assertEquals(477f, computeFeedUnseenScrollTailMinHeightDp(viewportHeightDp = 533f, bottomChromePaddingDp = 56f), 0.01f)
+        // Tablet / larger viewport
+        assertEquals(900f, computeFeedUnseenScrollTailMinHeightDp(viewportHeightDp = 964f, bottomChromePaddingDp = 64f), 0.01f)
+        // Bottom chrome exceeding viewport clamps to 0f
+        assertEquals(0f, computeFeedUnseenScrollTailMinHeightDp(viewportHeightDp = 48f, bottomChromePaddingDp = 80f), 0.01f)
+        // Zero / negative / non-finite bottom chrome behaves as 0f bottom padding
+        assertEquals(533f, computeFeedUnseenScrollTailMinHeightDp(viewportHeightDp = 533f, bottomChromePaddingDp = 0f), 0.01f)
+        assertEquals(533f, computeFeedUnseenScrollTailMinHeightDp(viewportHeightDp = 533f, bottomChromePaddingDp = -12f), 0.01f)
+        assertEquals(533f, computeFeedUnseenScrollTailMinHeightDp(viewportHeightDp = 533f, bottomChromePaddingDp = Float.NaN), 0.01f)
+        assertEquals(533f, computeFeedUnseenScrollTailMinHeightDp(viewportHeightDp = 533f, bottomChromePaddingDp = Float.POSITIVE_INFINITY), 0.01f)
+        // Zero / negative / non-finite viewport height returns 0f
+        assertEquals(0f, computeFeedUnseenScrollTailMinHeightDp(viewportHeightDp = 0f, bottomChromePaddingDp = 56f), 0.01f)
+        assertEquals(0f, computeFeedUnseenScrollTailMinHeightDp(viewportHeightDp = -100f, bottomChromePaddingDp = 56f), 0.01f)
+        assertEquals(0f, computeFeedUnseenScrollTailMinHeightDp(viewportHeightDp = Float.NaN, bottomChromePaddingDp = 56f), 0.01f)
+        assertEquals(0f, computeFeedUnseenScrollTailMinHeightDp(viewportHeightDp = Float.POSITIVE_INFINITY, bottomChromePaddingDp = 56f), 0.01f)
+        assertEquals(0f, computeFeedUnseenScrollTailMinHeightDp(viewportHeightDp = Float.NEGATIVE_INFINITY, bottomChromePaddingDp = 56f), 0.01f)
     }
 }
