@@ -3,6 +3,11 @@ package com.epod.eink.ui.font
 import com.epod.eink.R
 import java.util.Locale
 
+data class EInkFontSection(
+    val title: String,
+    val fonts: List<EInkFontFamily>,
+)
+
 object EInkFontCatalog {
     const val DEFAULT_UI_FONT_ID = "lato"
     const val DEFAULT_READING_FONT_ID = "literata"
@@ -288,5 +293,30 @@ object EInkFontCatalog {
             .filter { it.category == category }
             .sortedWith(bundledComparator)
         return sortedUser + sortedBundled
+    }
+
+    fun groupedSelectableFontSections(
+        userFonts: List<EInkFontFamily> = emptyList(),
+    ): List<EInkFontSection> {
+        val sections = ArrayList<EInkFontSection>(3)
+        if (userFonts.isNotEmpty()) {
+            sections += EInkFontSection(
+                title = "USER",
+                fonts = userFonts.sortedWith(alphabeticalComparator),
+            )
+        }
+        sections += EInkFontSection(
+            title = "SERIF",
+            fonts = bundledFonts
+                .filter { it.category == EInkFontCategory.SERIF }
+                .sortedWith(bundledComparator),
+        )
+        sections += EInkFontSection(
+            title = "SANS",
+            fonts = bundledFonts
+                .filter { it.category == EInkFontCategory.SANS }
+                .sortedWith(bundledComparator),
+        )
+        return sections
     }
 }

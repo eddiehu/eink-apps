@@ -39,23 +39,40 @@ class EInkFontPickerTest {
     )
 
     @Test
-    fun `computeUserBundledDividerIndex returns index only when user font precedes bundled font on page`() {
-        assertNull(computeUserBundledDividerIndex(emptyList()))
-        assertNull(computeUserBundledDividerIndex(listOf(fakeUserFont("u1"), fakeUserFont("u2"))))
-        assertNull(computeUserBundledDividerIndex(listOf(fakeBundledFont("b1"), fakeBundledFont("b2"))))
+    fun `paginateGroupedFontItems prevents orphan section headers and lands on active font page`() {
+        assertEquals(listOf(emptyList<FontPickerListItem>()), paginateGroupedFontItems(emptyList(), rowsPerPage = 5))
 
-        assertEquals(
-            2,
-            computeUserBundledDividerIndex(
-                listOf(fakeUserFont("u1"), fakeUserFont("u2"), fakeBundledFont("b1"), fakeBundledFont("b2")),
-            ),
+        val items = listOf(
+            FontPickerListItem.SectionHeader("USER"),
+            FontPickerListItem.FontEntry(fakeUserFont("u1", "User One")),
+            FontPickerListItem.SectionHeader("SERIF"),
+            FontPickerListItem.FontEntry(fakeBundledFont("s1", "Serif 1")),
+            FontPickerListItem.FontEntry(fakeBundledFont("s2", "Serif 2")),
+            FontPickerListItem.FontEntry(fakeBundledFont("s3", "Serif 3")),
+            FontPickerListItem.FontEntry(fakeBundledFont("s4", "Serif 4")),
+            FontPickerListItem.FontEntry(fakeBundledFont("s5", "Serif 5")),
+            FontPickerListItem.FontEntry(fakeBundledFont("s6", "Serif 6")),
+            FontPickerListItem.SectionHeader("SANS"),
+            FontPickerListItem.FontEntry(fakeBundledFont("a1", "Sans 1")),
+            FontPickerListItem.FontEntry(fakeBundledFont("a2", "Sans 2")),
         )
-        assertEquals(
-            1,
-            computeUserBundledDividerIndex(
-                listOf(fakeUserFont("u1"), fakeBundledFont("b1")),
-            ),
-        )
+
+        // At rowsPerPage = 5: SERIF header is at slot 3 (safe), SANS header would be at slot 5 of page 1 -> moved to page 2!
+        val pages5 = paginateGroupedFontItems(items, rowsPerPage = 5)
+        assertEquals(3, pages5.size)
+        assertEquals(5, pages5[0].size) // [USER, u1, SERIF, s1, s2]
+        assertEquals(4, pages5[1].size) // [s3, s4, s5, s6] — SANS header pushed off bottom!
+        assertTrue(pages5[1].last() is FontPickerListItem.FontEntry)
+        assertEquals(FontPickerListItem.SectionHeader("SANS"), pages5[2].first())
+        assertEquals(3, pages5[2].size) // [SANS, a1, a2]
+
+        val pages1 = paginateGroupedFontItems(items.take(4), rowsPerPage = 1)
+        assertEquals(4, pages1.size)
+
+        assertEquals(0, computeInitialGroupedFontPage(pages5, "u1"))
+        assertEquals(1, computeInitialGroupedFontPage(pages5, "s5"))
+        assertEquals(2, computeInitialGroupedFontPage(pages5, "a2"))
+        assertEquals(0, computeInitialGroupedFontPage(pages5, "missing_font"))
     }
 
     @Test
@@ -352,11 +369,10 @@ class EInkFontPickerTest {
                         totalPages = totalPages,
                         rowsPerPage = rowsPerPage,
                         targetRowHeightDp = scaledCompactTarget,
-                        hasDividerOnPage = true,
                     )
                     assertTrue(
-                        "Rows ($rowsPerPage * $rowHeight + 1) must fit within $usableAbovePager at scale=$fontScale, h=$availableHeightDp",
-                        rowsPerPage * rowHeight + 1f <= usableAbovePager + 0.01f,
+                        "Rows ($rowsPerPage * $rowHeight) must fit within $usableAbovePager at scale=$fontScale, h=$availableHeightDp",
+                        rowsPerPage * rowHeight <= usableAbovePager + 0.01f,
                     )
                 }
             }
@@ -364,26 +380,17 @@ class EInkFontPickerTest {
     }
 
     @Test
-    fun `scaled row heights and weight toggle width scale cleanly with fontScale`() {
+    fun `scaled row heights and axis min heights scale cleanly with fontScale`() {
         assertEquals(32f, computeScaledFontPickerRowHeightDp(32f, 1.0f), 0.001f)
         assertEquals(38f, computeScaledFontPickerRowHeightDp(38f, 1.0f), 0.001f)
         assertEquals(41f, computeScaledFontPickerRowHeightDp(34f, 1.5f), 0.001f)
         assertEquals(52f, computeScaledFontPickerRowHeightDp(34f, 2.0f), 0.001f)
         assertEquals(34f, computeScaledFontPickerRowHeightDp(34f, Float.NaN), 0.001f)
 
-        assertEquals(92f, computeFontPickerWeightToggleMinWidthDp(1.0f), 0.001f)
-        assertEquals(138f, computeFontPickerWeightToggleMinWidthDp(1.5f), 0.001f)
-        assertEquals(138f, computeFontPickerWeightToggleMinWidthDp(2.0f), 0.001f)
-        assertEquals(92f, computeFontPickerWeightToggleMinWidthDp(Float.NaN), 0.001f)
-        assertEquals(144f, computeFontPickerWeightToggleMinWidthDp(1.0f, optionCount = 3), 0.001f)
-        assertEquals(160f, computeFontPickerWeightToggleMinWidthDp(1.4f, optionCount = 3), 0.001f)
-        assertEquals(160f, computeFontPickerWeightToggleMinWidthDp(2.0f, optionCount = 3), 0.001f)
-        assertEquals(144f, computeFontPickerWeightToggleMinWidthDp(Float.NaN, optionCount = 3), 0.001f)
-        assertTrue(
-            computeFontPickerWeightToggleMinWidthDp(1.0f, optionCount = 3) >
-                computeFontPickerWeightToggleMinWidthDp(1.0f, optionCount = 2),
-        )
-        assertTrue(computeFontPickerWeightToggleMinWidthDp(1.4f, optionCount = 3) <= 160f)
+        assertEquals(32f, computeAxisControlMinHeightDp(32f, 1.0f), 0.001f)
+        assertEquals(42f, computeAxisControlMinHeightDp(32f, 1.4f), 0.001f)
+        assertEquals(56f, computeAxisControlMinHeightDp(32f, 2.0f), 0.001f)
+        assertEquals(32f, computeAxisControlMinHeightDp(32f, Float.NaN), 0.001f)
 
         assertEquals(
             listOf(EInkFontWeight.REGULAR, EInkFontWeight.MEDIUM, EInkFontWeight.SEMIBOLD),
@@ -406,7 +413,7 @@ class EInkFontPickerTest {
     @Test
     fun `computeCompactPagedFontListHeightDp wraps content without exceeding viewport`() {
         val pagerReserveDp = computePagerBarReserveDp(1.0f)
-        // Kompakt (~185dp list viewport): 4 rows/page at 34dp = 136dp (<= 185 - 36 = 149dp)
+        // Kompakt (~185dp list viewport): 4 rows/page at 34dp = 136dp (<= 185 - 47 = 138dp)
         assertEquals(
             136f,
             computeCompactPagedFontListHeightDp(
@@ -414,19 +421,6 @@ class EInkFontPickerTest {
                 pagerReserveDp = pagerReserveDp,
                 rowsPerPage = 4,
                 rowHeightDp = 34f,
-                hasUserBundledDivider = false,
-            ),
-            0.001f,
-        )
-        // With user/bundled divider: +1dp
-        assertEquals(
-            137f,
-            computeCompactPagedFontListHeightDp(
-                availableHeightDp = 185f,
-                pagerReserveDp = pagerReserveDp,
-                rowsPerPage = 4,
-                rowHeightDp = 34f,
-                hasUserBundledDivider = true,
             ),
             0.001f,
         )
@@ -438,7 +432,6 @@ class EInkFontPickerTest {
                 pagerReserveDp = pagerReserveDp,
                 rowsPerPage = 6,
                 rowHeightDp = 34f,
-                hasUserBundledDivider = false,
             ),
             0.001f,
         )
@@ -449,7 +442,6 @@ class EInkFontPickerTest {
                 pagerReserveDp = pagerReserveDp,
                 rowsPerPage = 3,
                 rowHeightDp = 34f,
-                hasUserBundledDivider = true,
             )
             assertTrue(
                 "List height $h must fit within $availableHeightDp - $pagerReserveDp",
@@ -548,14 +540,5 @@ class EInkFontPickerTest {
                 uiFontScalePercent = 115,
             ),
         )
-    }
-
-    @Test
-    fun `computeUiFontSizeStepperWidthDp grows cleanly for larger font scales`() {
-        assertEquals(136f, computeUiFontSizeStepperWidthDp(1.0f), 0.001f)
-        assertEquals(139f, computeUiFontSizeStepperWidthDp(1.2f), 0.001f)
-        assertEquals(149f, computeUiFontSizeStepperWidthDp(1.4f), 0.001f)
-        assertEquals(180f, computeUiFontSizeStepperWidthDp(2.0f), 0.001f)
-        assertEquals(136f, computeUiFontSizeStepperWidthDp(Float.NaN), 0.001f)
     }
 }

@@ -654,7 +654,7 @@ fun EInkIconSegmentedToggle(
 }
 
 @Composable
-private fun <T> EInkSegmentedToggleFrame(
+internal fun <T> EInkSegmentedToggleFrame(
     options: List<T>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,

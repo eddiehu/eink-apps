@@ -8,29 +8,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -38,14 +31,13 @@ import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.EInkFontWidth
 import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.font.rememberResolvedComposeFontFamily
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
-import kotlin.math.ceil
 
 internal const val UI_FONT_SAMPLE_TEXT = "The quick brown fox jumps over the lazy dog"
-internal const val UI_FONT_SIZE_STEPPER_BASE_WIDTH_DP = 136f
 
 /**
  * Wraps `ActivityResultContracts.OpenDocumentTree()` so Reader, Podcasts, and Camera share the same
@@ -74,11 +66,6 @@ fun formatCustomFontFolderSubtitle(
     val safeCount = importedFamilyCount.coerceAtLeast(0)
     val noun = if (safeCount == 1) "font" else "fonts"
     return "$cleaned · $safeCount $noun"
-}
-
-internal fun computeUiFontSizeStepperWidthDp(fontScale: Float): Float {
-    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceIn(1f, 2.0f)
-    return maxOf(UI_FONT_SIZE_STEPPER_BASE_WIDTH_DP, ceil(76f + 52f * safeScale))
 }
 
 /**
@@ -164,14 +151,6 @@ fun EInkUiFontPickerScreen(
             userFonts = userFonts,
             fallbackId = fallbackId,
         )
-    }
-    var selectedCategory by remember {
-        mutableStateOf(EInkFontCatalog.selectableCategoryFor(resolvedActiveFont))
-    }
-    var hasSwitchedCategory by remember { mutableStateOf(false) }
-
-    val categoryFonts = remember(selectedCategory, userFonts) {
-        EInkFontCatalog.fontsForCategory(selectedCategory, userFonts)
     }
 
     EInkPickerHost(
@@ -277,53 +256,90 @@ fun EInkUiFontPickerScreen(
                         .widthIn(max = 600.dp)
                         .fillMaxSize(),
                 ) {
-                    if (onSelectUiFontScalePercent != null) {
-                        UiFontSizeStepperRow(
-                            scalePercent = uiFontScalePercent,
-                            onSelectScalePercent = onSelectUiFontScalePercent,
-                        )
-                    }
                     val activeWidthRange = resolvedActiveFont.widthRange
-                    if (activeWidthRange != null) {
-                        FontWidthStepperRow(
-                            widthRange = activeWidthRange,
-                            widthPercent = selection.widthPercent,
-                            onSelectWidthPercent = { nextWidth ->
-                                onSelect(selection.copy(widthPercent = nextWidth))
-                            },
-                            minHeight = 32.dp,
-                            modifier = Modifier.padding(
-                                start = 14.dp,
-                                end = 14.dp,
-                                top = if (onSelectUiFontScalePercent != null) 4.dp else 8.dp,
-                                bottom = 2.dp,
-                            ),
-                        )
+                    val renderWidthControl: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { minHeight ->
+                        if (activeWidthRange != null) {
+                            val effectivePercent = activeWidthRange.effectivePercent(selection.widthPercent)
+                            val isAtDefault = effectivePercent == activeWidthRange.defaultPercent
+                            FontCompactPercentStepper(
+                                valueText = EInkFontWidth.formatPercent(effectivePercent),
+                                decrementContentDescription = "Decrease font width",
+                                incrementContentDescription = "Increase font width",
+                                canDecrement = effectivePercent > activeWidthRange.minPercent,
+                                canIncrement = effectivePercent < activeWidthRange.maxPercent,
+                                onDecrement = {
+                                    onSelect(
+                                        selection.copy(
+                                            widthPercent = activeWidthRange.stepPercent(effectivePercent, -1),
+                                        ),
+                                    )
+                                },
+                                onIncrement = {
+                                    onSelect(
+                                        selection.copy(
+                                            widthPercent = activeWidthRange.stepPercent(effectivePercent, 1),
+                                        ),
+                                    )
+                                },
+                                minHeight = minHeight,
+                                resetContentDescription = "Reset font width to ${activeWidthRange.defaultPercent}%",
+                                canReset = !isAtDefault,
+                                onReset = { onSelect(selection.copy(widthPercent = null)) },
+                            )
+                        } else {
+                            FontAxisNotAvailableBox(
+                                contentDescription = "Font width: Not available",
+                                minHeight = minHeight,
+                            )
+                        }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                    ) {
-                        FontCategoryToggle(
-                            selectedCategory = selectedCategory,
-                            onSelectCategory = { nextCategory ->
-                                if (nextCategory != selectedCategory) {
-                                    hasSwitchedCategory = true
-                                    selectedCategory = nextCategory
-                                }
+                    if (onSelectUiFontScalePercent != null) {
+                        val normalizedScalePercent = EInkUiFontScale.normalizePercent(uiFontScalePercent)
+                        FontPickerAxisRow(
+                            leftLabel = "SIZE",
+                            rightLabel = "WIDTH",
+                            baseControlMinHeightDp = 32f,
+                            horizontalPadding = 14.dp,
+                            verticalPadding = 6.dp,
+                            leftControl = { minHeight ->
+                                FontCompactPercentStepper(
+                                    valueText = EInkUiFontScale.formatPercent(normalizedScalePercent),
+                                    decrementContentDescription = "Decrease UI font size",
+                                    incrementContentDescription = "Increase UI font size",
+                                    canDecrement = normalizedScalePercent > EInkUiFontScale.MIN_PERCENT,
+                                    canIncrement = normalizedScalePercent < EInkUiFontScale.MAX_PERCENT,
+                                    onDecrement = {
+                                        onSelectUiFontScalePercent(
+                                            EInkUiFontScale.stepPercent(normalizedScalePercent, -1),
+                                        )
+                                    },
+                                    onIncrement = {
+                                        onSelectUiFontScalePercent(
+                                            EInkUiFontScale.stepPercent(normalizedScalePercent, 1),
+                                        )
+                                    },
+                                    minHeight = minHeight,
+                                )
                             },
-                            minHeight = 32.dp,
-                            modifier = Modifier.fillMaxWidth(),
+                            rightControl = renderWidthControl,
+                        )
+                    } else {
+                        val slotMinHeight = computeAxisControlMinHeightDp(32f, LocalDensity.current.fontScale).dp
+                        FontPickerAxisColumn(
+                            label = "WIDTH",
+                            minHeight = slotMinHeight,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            control = renderWidthControl,
                         )
                     }
+                    EInkDivider(thickness = 1.dp)
 
-                    FontPickerCategoryList(
-                        categoryFonts = categoryFonts,
-                        selectedCategory = selectedCategory,
+                    FontPickerGroupedList(
+                        userFonts = userFonts,
                         activeFontId = resolvedActiveFont.id,
-                        hasSwitchedCategory = hasSwitchedCategory,
                         preferredWeight = EInkFontWeight.REGULAR,
                         preferredWidthPercent = selection.widthPercent,
                         nonEInkMode = nonEInkMode,
@@ -341,69 +357,6 @@ fun EInkUiFontPickerScreen(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun UiFontSizeStepperRow(
-    scalePercent: Int,
-    onSelectScalePercent: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = EInkTheme.colors
-    val fontScale = LocalDensity.current.fontScale
-    val normalizedPercent = EInkUiFontScale.normalizePercent(scalePercent)
-    val stepperWidth = computeUiFontSizeStepperWidthDp(fontScale).dp
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        BasicText(
-            text = "SIZE",
-            style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.weight(1f),
-        )
-        Row(
-            modifier = Modifier.width(stepperWidth),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            EInkButton(
-                text = "-",
-                contentDescription = "Decrease UI font size",
-                enabled = normalizedPercent > EInkUiFontScale.MIN_PERCENT,
-                onClick = { onSelectScalePercent(EInkUiFontScale.stepPercent(normalizedPercent, -1)) },
-                minHeight = 32.dp,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
-                modifier = Modifier.defaultMinSize(minWidth = 34.dp),
-            )
-            BasicText(
-                text = EInkUiFontScale.formatPercent(normalizedPercent),
-                style = EInkTypography.button.copy(
-                    color = colors.ink,
-                    textAlign = TextAlign.Center,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.weight(1f),
-            )
-            EInkButton(
-                text = "+",
-                contentDescription = "Increase UI font size",
-                enabled = normalizedPercent < EInkUiFontScale.MAX_PERCENT,
-                onClick = { onSelectScalePercent(EInkUiFontScale.stepPercent(normalizedPercent, 1)) },
-                minHeight = 32.dp,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
-                modifier = Modifier.defaultMinSize(minWidth = 34.dp),
-            )
         }
     }
 }

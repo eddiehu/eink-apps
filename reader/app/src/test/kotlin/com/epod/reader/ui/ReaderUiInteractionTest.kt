@@ -2367,9 +2367,16 @@ class ReaderUiInteractionTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("Font (Books)").assertIsDisplayed()
+        composeRule.onNodeWithText("Serif").assertDoesNotExist()
+        composeRule.onNodeWithText("Sans").assertDoesNotExist()
         composeRule.onNodeWithText("Mono").assertDoesNotExist()
-        composeRule.onNodeWithText("WEIGHT").assertIsDisplayed()
-        composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
+        val weightBounds = composeRule.onNodeWithText("WEIGHT").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val widthBounds = composeRule.onNodeWithText("WIDTH").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected WEIGHT and WIDTH on same horizontal row",
+            weightBounds.top < widthBounds.bottom && widthBounds.top < weightBounds.bottom,
+        )
+        composeRule.onNodeWithContentDescription("Weight: SemiBold").assertIsDisplayed()
         composeRule.onNodeWithText("85%").assertIsDisplayed()
 
         composeRule.onNodeWithContentDescription("Decrease font width").performClick()

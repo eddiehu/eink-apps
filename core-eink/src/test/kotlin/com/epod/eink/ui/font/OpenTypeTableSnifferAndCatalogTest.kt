@@ -402,6 +402,38 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertEquals(listOf("Hack", "System Mono"), monoList.map { it.displayName })
         assertTrue(monoList.none { it.isUserFont })
 
+        // Grouped selectable sections: empty userFonts omits USER; non-empty places all user fonts
+        // (including MONO) alphabetically in USER above SERIF and SANS
+        val defaultSections = EInkFontCatalog.groupedSelectableFontSections()
+        assertEquals(listOf("SERIF", "SANS"), defaultSections.map { it.title })
+        assertEquals(
+            listOf("Bitter", "Literata", "Noto Serif", "PT Serif", "Vollkorn", "System Serif"),
+            defaultSections[0].fonts.map { it.displayName },
+        )
+        assertEquals(
+            listOf("Atkinson Hyperlegible Next", "Inter", "Jost", "Lato", "Roboto", "System Sans"),
+            defaultSections[1].fonts.map { it.displayName },
+        )
+
+        val userMono = EInkFontFamily(
+            id = "user_mono_custom",
+            displayName = "Berkeley Mono",
+            category = EInkFontCategory.MONO,
+            isUserFont = true,
+            supportsMedium = false,
+            source = EInkFontSource.CustomFiles(File("m.ttf")),
+        )
+        val groupedWithUser = EInkFontCatalog.groupedSelectableFontSections(
+            userFonts = listOf(userZebra, userMono, userAlpha, userSans),
+        )
+        assertEquals(listOf("USER", "SERIF", "SANS"), groupedWithUser.map { it.title })
+        assertEquals(
+            listOf("Alpha Serif", "Berkeley Mono", "My Sans", "Zebra Serif"),
+            groupedWithUser[0].fonts.map { it.displayName },
+        )
+        assertEquals(6, groupedWithUser[1].fonts.size)
+        assertEquals(6, groupedWithUser[2].fonts.size)
+
         for (sysId in listOf("system_serif", "system_sans", "system_mono")) {
             assertNotNull("Expected findById($sysId)", EInkFontCatalog.findById(sysId))
             assertEquals(sysId, EInkFontCatalog.resolveOrFallback(sysId).id)

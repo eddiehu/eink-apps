@@ -2,31 +2,25 @@ package com.epod.eink.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.EInkFontWidth
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 
@@ -87,14 +81,6 @@ fun EInkCompactFontPickerSheet(
             fallbackId = fallbackId,
         )
     }
-    var selectedCategory by remember {
-        mutableStateOf(EInkFontCatalog.selectableCategoryFor(resolvedActiveFont))
-    }
-    var hasSwitchedCategory by remember { mutableStateOf(false) }
-
-    val categoryFonts = remember(selectedCategory, userFonts) {
-        EInkFontCatalog.fontsForCategory(selectedCategory, userFonts)
-    }
 
     val baseModifier = if (maxSheetHeight != null) {
         modifier
@@ -126,11 +112,6 @@ fun EInkCompactFontPickerSheet(
                 .fillMaxWidth()
                 .padding(horizontal = horizontalCutoutInset),
         ) {
-            val density = LocalDensity.current
-            val headerToggleMinWidth = computeFontPickerWeightToggleMinWidthDp(
-                fontScale = density.fontScale,
-                optionCount = EInkFontCatalog.selectableCategories.size,
-            ).dp
             FontPickerHeaderRow(
                 title = title,
                 onBack = onBack,
@@ -139,67 +120,69 @@ fun EInkCompactFontPickerSheet(
                 horizontalPadding = 10.dp,
                 backTextStyle = EInkTypography.button,
                 shrinkTitleOnLargeScale = true,
-                trailingContent = {
-                    FontCategoryToggle(
-                        selectedCategory = selectedCategory,
-                        onSelectCategory = { nextCategory ->
-                            if (nextCategory != selectedCategory) {
-                                hasSwitchedCategory = true
-                                selectedCategory = nextCategory
-                            }
-                        },
-                        minHeight = 30.dp,
-                        horizontalPadding = 8.dp,
-                        useEqualWeights = true,
-                        textStyle = EInkTypography.caption,
-                        modifier = Modifier
-                            .widthIn(min = headerToggleMinWidth)
-                            .width(IntrinsicSize.Max),
-                    )
-                },
             )
             EInkDivider(thickness = 1.dp)
 
             val weightOptions = availableCompactFontWeights(resolvedActiveFont)
-            val showWeightRow = weightOptions.size > 1
             val widthRange = resolvedActiveFont.widthRange
-            if (showWeightRow || widthRange != null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (showWeightRow) {
-                        FontWeightToggleRow(
+            FontPickerAxisRow(
+                leftLabel = "WEIGHT",
+                rightLabel = "WIDTH",
+                baseControlMinHeightDp = 32f,
+                horizontalPadding = 12.dp,
+                verticalPadding = 6.dp,
+                leftControl = { minHeight ->
+                    if (weightOptions.size > 1) {
+                        FontWeightAaToggle(
                             weight = resolvedActiveFont.effectiveWeight(selection.weight),
                             weightOptions = weightOptions,
                             onToggleWeight = { nextWeight ->
                                 onSelect(selection.copy(weight = nextWeight))
                             },
-                            minHeight = 30.dp,
+                            minHeight = minHeight,
+                        )
+                    } else {
+                        FontAxisNotAvailableBox(
+                            contentDescription = "Font weight: Not available",
+                            minHeight = minHeight,
                         )
                     }
+                },
+                rightControl = { minHeight ->
                     if (widthRange != null) {
-                        FontWidthStepperRow(
-                            widthRange = widthRange,
-                            widthPercent = selection.widthPercent,
-                            onSelectWidthPercent = { nextWidth ->
-                                onSelect(selection.copy(widthPercent = nextWidth))
+                        val effectivePercent = widthRange.effectivePercent(selection.widthPercent)
+                        val isAtDefault = effectivePercent == widthRange.defaultPercent
+                        FontCompactPercentStepper(
+                            valueText = EInkFontWidth.formatPercent(effectivePercent),
+                            decrementContentDescription = "Decrease font width",
+                            incrementContentDescription = "Increase font width",
+                            canDecrement = effectivePercent > widthRange.minPercent,
+                            canIncrement = effectivePercent < widthRange.maxPercent,
+                            onDecrement = {
+                                onSelect(selection.copy(widthPercent = widthRange.stepPercent(effectivePercent, -1)))
                             },
-                            minHeight = 30.dp,
+                            onIncrement = {
+                                onSelect(selection.copy(widthPercent = widthRange.stepPercent(effectivePercent, 1)))
+                            },
+                            minHeight = minHeight,
+                            resetContentDescription = "Reset font width to ${widthRange.defaultPercent}%",
+                            canReset = !isAtDefault,
+                            onReset = { onSelect(selection.copy(widthPercent = null)) },
+                        )
+                    } else {
+                        FontAxisNotAvailableBox(
+                            contentDescription = "Font width: Not available",
+                            minHeight = minHeight,
                         )
                     }
-                }
-                EInkDivider(thickness = 1.dp)
-            }
+                },
+            )
+            EInkDivider(thickness = 1.dp)
 
             if (maxSheetHeight != null) {
-                FontPickerCategoryList(
-                    categoryFonts = categoryFonts,
-                    selectedCategory = selectedCategory,
+                FontPickerGroupedList(
+                    userFonts = userFonts,
                     activeFontId = resolvedActiveFont.id,
-                    hasSwitchedCategory = hasSwitchedCategory,
                     preferredWeight = selection.weight,
                     preferredWidthPercent = selection.widthPercent,
                     nonEInkMode = nonEInkMode,
@@ -216,11 +199,9 @@ fun EInkCompactFontPickerSheet(
                     fillAvailableHeight = false,
                 )
             } else {
-                FontPickerCategoryList(
-                    categoryFonts = categoryFonts,
-                    selectedCategory = selectedCategory,
+                FontPickerGroupedList(
+                    userFonts = userFonts,
                     activeFontId = resolvedActiveFont.id,
-                    hasSwitchedCategory = hasSwitchedCategory,
                     preferredWeight = selection.weight,
                     preferredWidthPercent = selection.widthPercent,
                     nonEInkMode = nonEInkMode,
@@ -231,7 +212,7 @@ fun EInkCompactFontPickerSheet(
                     onSelectFont = { font ->
                         onSelect(selection.copy(fontId = font.id))
                     },
-                    unconstrainedScrollMaxHeight = 196.dp,
+                    unconstrainedScrollMaxHeight = 200.dp,
                     modifier = Modifier.fillMaxWidth(),
                     fillAvailableHeight = false,
                 )

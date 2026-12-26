@@ -605,8 +605,16 @@ class CoreEInkComposeUiTest {
     }
 
     @Test
-    fun uiFontPickerScreen_displaysPrunedCategoriesAndSelectsSystemFonts() {
+    fun uiFontPickerScreen_displaysGroupedSectionsAndSelectsSystemFonts() {
         var selected: EInkFontSelection? = null
+        val userFont = EInkFontFamily(
+            id = "user_custom_serif",
+            displayName = "Custom Serif",
+            category = EInkFontCategory.SERIF,
+            isUserFont = true,
+            supportsMedium = false,
+            source = EInkFontSource.CustomFiles(java.io.File("/tmp/custom_serif.ttf")),
+        )
         composeRule.setContent {
             EInkTheme(nightMode = false) {
                 EInkUiFontPickerScreen(
@@ -614,7 +622,7 @@ class CoreEInkComposeUiTest {
                         fontId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
                         weight = EInkFontWeight.REGULAR,
                     ),
-                    userFonts = emptyList(),
+                    userFonts = listOf(userFont),
                     uiFontScalePercent = EInkUiFontScale.DEFAULT_PERCENT,
                     onSelectUiFontScalePercent = {},
                     onSelect = { selected = it },
@@ -624,32 +632,47 @@ class CoreEInkComposeUiTest {
         }
         composeRule.waitForIdle()
 
-        // Two selectable categories only (Serif | Sans); Mono is absent
-        composeRule.onNodeWithText("Serif").assertIsDisplayed()
-        composeRule.onNodeWithText("Sans").assertIsDisplayed().assertIsSelected()
+        // [ Serif | Sans ] segmented toggle is gone; Mono bundled fonts are absent
+        composeRule.onNodeWithText("Serif").assertDoesNotExist()
+        composeRule.onNodeWithText("Sans").assertDoesNotExist()
         composeRule.onNodeWithText("Mono").assertDoesNotExist()
         composeRule.onNodeWithText("Hack").assertDoesNotExist()
         composeRule.onNodeWithText("System Mono").assertDoesNotExist()
 
-        // Default active font is Lato (Sans)
+        // SIZE and WIDTH sit on the same horizontal row, with N/A for Lato width
+        val sizeBounds = composeRule.onNodeWithText("SIZE").assertIsDisplayed().getBoundsInRoot()
+        val widthBounds = composeRule.onNodeWithText("WIDTH").assertIsDisplayed().getBoundsInRoot()
+        assertTrue(
+            "Expected SIZE and WIDTH on same horizontal row: size=$sizeBounds width=$widthBounds",
+            sizeBounds.top < widthBounds.bottom && widthBounds.top < sizeBounds.bottom,
+        )
+        composeRule.onNodeWithText("N/A").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
+
+        // Initial page lands on active font (Lato -> page 2, which also has System Serif at the top)
+        composeRule.onNodeWithText("SANS").assertIsDisplayed()
         for (expectedSans in listOf("Atkinson Hyperlegible Next", "Inter", "Jost", "Lato", "Roboto", "System Sans")) {
             composeRule.onNodeWithText(expectedSans).assertExists()
         }
         for (removedSans in listOf("Atkinson Hyperlegible", "Fira Sans", "Noto Sans", "PT Sans", "Roboto Flex")) {
             composeRule.onNodeWithText(removedSans).assertDoesNotExist()
         }
+        composeRule.onNodeWithContentDescription("System Serif").assertExists()
 
-        // Switch to Serif tab and select System Serif
-        composeRule.onNodeWithText("Serif").performClick()
+        // Flip back to page 1 -> USER and SERIF sections appear
+        composeRule.onNodeWithText("Prev").performClick()
         composeRule.waitForIdle()
-        for (expectedSerif in listOf("Bitter", "Literata", "Noto Serif", "PT Serif", "Vollkorn", "System Serif")) {
+        composeRule.onNodeWithText("USER").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Custom Serif").assertExists()
+        composeRule.onNodeWithText("SERIF").assertIsDisplayed()
+        for (expectedSerif in listOf("Bitter", "Literata", "Noto Serif", "PT Serif", "Vollkorn")) {
             composeRule.onNodeWithText(expectedSerif).assertExists()
         }
         for (removedSerif in listOf("Alegreya", "Gelasio", "Roboto Serif")) {
             composeRule.onNodeWithText(removedSerif).assertDoesNotExist()
         }
-        composeRule.onNodeWithText("Hack").assertDoesNotExist()
-        composeRule.onNodeWithText("System Mono").assertDoesNotExist()
+        composeRule.onNodeWithText("Next").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("System Serif").performClick()
         composeRule.waitForIdle()
         assertEquals(EInkFontSelection("system_serif", EInkFontWeight.REGULAR), selected)
@@ -677,16 +700,27 @@ class CoreEInkComposeUiTest {
         }
         composeRule.waitForIdle()
 
-        // Lato does not support wdth -> WIDTH stepper row hidden
-        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
+        // Lato does not support wdth -> WIDTH label stays visible with N/A placeholder
+        composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Decrease font width").assertDoesNotExist()
+        val widthLabelBottomNa = composeRule.onNodeWithText("WIDTH").getBoundsInRoot().bottom
+        val naBounds = composeRule.onNodeWithContentDescription("Font width: Not available").getBoundsInRoot()
 
-        // Select Roboto (75%..100%) -> WIDTH stepper appears at default 100%
+        // Select Roboto (75%..100%) -> WIDTH stepper appears at default 100% with same axis height
         composeRule.onNodeWithContentDescription("Roboto").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Reset font width to 100%")
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertDoesNotExist()
+        val widthStepperBounds = composeRule.onNodeWithContentDescription("Reset font width to 100%")
             .assertIsDisplayed()
             .assertIsNotEnabled()
+            .getBoundsInRoot()
+        assertTrue(
+            "Expected WIDTH control slot height constant between N/A ($naBounds) and stepper ($widthStepperBounds)",
+            abs((naBounds.bottom - naBounds.top).value - (widthStepperBounds.bottom - widthStepperBounds.top).value) <= 1f,
+        )
+        assertTrue(widthLabelBottomNa < widthStepperBounds.top)
         composeRule.onNodeWithContentDescription("Decrease font width").assertIsEnabled()
         composeRule.onNodeWithContentDescription("Increase font width").assertIsNotEnabled()
 
@@ -707,7 +741,7 @@ class CoreEInkComposeUiTest {
         assertNull(selection.widthPercent)
         composeRule.onNodeWithContentDescription("Reset font width to 100%").assertIsNotEnabled()
 
-        // Step to 85% and switch to Lato -> WIDTH hides while widthPercent=85 carries over
+        // Step to 85% and switch to Lato -> WIDTH shows N/A while widthPercent=85 carries over
         repeat(3) {
             composeRule.onNodeWithContentDescription("Decrease font width").performClick()
         }
@@ -716,10 +750,11 @@ class CoreEInkComposeUiTest {
         composeRule.onNodeWithContentDescription("Lato").performClick()
         composeRule.waitForIdle()
         assertEquals(EInkFontSelection("lato", EInkFontWeight.REGULAR, widthPercent = 85), selection)
-        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
 
-        // Switch to Noto Serif (65%..100%) -> WIDTH reappears at carried-over 85%
-        composeRule.onNodeWithText("Serif").performClick()
+        // Switch to page 1 (SERIF) and select Noto Serif (65%..100%) -> WIDTH reappears at carried-over 85%
+        composeRule.onNodeWithText("Prev").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("Noto Serif").performClick()
         composeRule.waitForIdle()
         assertEquals(EInkFontSelection("noto_serif", EInkFontWeight.REGULAR, widthPercent = 85), selection)
@@ -782,7 +817,7 @@ class CoreEInkComposeUiTest {
     }
 
     @Test
-    fun compactFontPickerSheet_hidesWeightToggleWhenUnsupportedAndPreservesMedAcrossFonts() {
+    fun compactFontPickerSheet_axisBarShowsNaWhenUnsupportedAndPreservesMedAcrossFonts() {
         var selection by mutableStateOf(
             EInkFontSelection(fontId = "jost", weight = EInkFontWeight.MEDIUM),
         )
@@ -798,84 +833,96 @@ class CoreEInkComposeUiTest {
             }
         }
         composeRule.waitForIdle()
+        // Category tabs removed; WEIGHT and WIDTH share a single horizontal row
+        composeRule.onNodeWithText("Serif").assertDoesNotExist()
+        composeRule.onNodeWithText("Sans").assertDoesNotExist()
         composeRule.onNodeWithText("Mono").assertDoesNotExist()
-        composeRule.onNodeWithText("Serif").assertIsDisplayed()
-        composeRule.onNodeWithText("Sans").assertIsDisplayed().assertIsSelected()
-        composeRule.onNodeWithText("WEIGHT").assertIsDisplayed()
-        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
-        composeRule.onNodeWithText("Reg").assertExists()
-        composeRule.onNodeWithText("Med").assertExists().assertIsSelected()
-        composeRule.onNodeWithText("Semi").assertExists()
+        val weightLabelBounds = composeRule.onNodeWithText("WEIGHT").assertIsDisplayed().getBoundsInRoot()
+        val widthLabelBounds = composeRule.onNodeWithText("WIDTH").assertIsDisplayed().getBoundsInRoot()
+        assertTrue(
+            "Expected WEIGHT and WIDTH on same horizontal row: weight=$weightLabelBounds width=$widthLabelBounds",
+            weightLabelBounds.top < widthLabelBounds.bottom && widthLabelBounds.top < weightLabelBounds.bottom,
+        )
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Weight: Regular").assertExists()
+        composeRule.onNodeWithContentDescription("Weight: Medium").assertExists().assertIsSelected()
+        composeRule.onNodeWithContentDescription("Weight: SemiBold").assertExists()
 
-        // Selecting Semi switches stored weight to SEMIBOLD
-        composeRule.onNodeWithText("Semi").performClick()
+        val jostWeightBounds = composeRule.onNodeWithContentDescription("Weight: Regular").getBoundsInRoot()
+        val jostNaWidthBounds = composeRule.onNodeWithContentDescription("Font width: Not available").getBoundsInRoot()
+        assertTrue(
+            "Expected WEIGHT toggle ($jostWeightBounds) and WIDTH N/A ($jostNaWidthBounds) to have identical height",
+            abs((jostWeightBounds.bottom - jostWeightBounds.top).value - (jostNaWidthBounds.bottom - jostNaWidthBounds.top).value) <= 1f,
+        )
+
+        // Selecting SemiBold switches stored weight to SEMIBOLD
+        composeRule.onNodeWithContentDescription("Weight: SemiBold").performClick()
         composeRule.waitForIdle()
         assertEquals(EInkFontWeight.SEMIBOLD, selection.weight)
-        composeRule.onNodeWithText("Semi").assertIsSelected()
+        composeRule.onNodeWithContentDescription("Weight: SemiBold").assertIsSelected()
 
-        // Selecting System Sans (supportsMedium=true, supportsSemiBold=false) shows Reg|Med and highlights Med without clobbering SEMIBOLD
-        composeRule.onNodeWithText("Next").performClick()
-        composeRule.waitForIdle()
+        // Selecting System Sans (supportsMedium=true, supportsSemiBold=false) shows 2 Aa segments and highlights Med without clobbering SEMIBOLD
         composeRule.onNodeWithText("System Sans").performClick()
         composeRule.waitForIdle()
         assertEquals("system_sans", selection.fontId)
         assertEquals(EInkFontWeight.SEMIBOLD, selection.weight)
         composeRule.onNodeWithText("WEIGHT").assertIsDisplayed()
-        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
-        composeRule.onNodeWithText("Reg").assertExists()
-        composeRule.onNodeWithText("Med").assertExists().assertIsSelected()
-        composeRule.onNodeWithText("Semi").assertDoesNotExist()
+        composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Weight: Regular").assertExists()
+        composeRule.onNodeWithContentDescription("Weight: Medium").assertExists().assertIsSelected()
+        composeRule.onNodeWithContentDescription("Weight: SemiBold").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
 
-        // Selecting Lato (supportsMedium=false, supportsSemiBold=false, widthRange=null) hides WEIGHT and WIDTH without clobbering stored weight
-        composeRule.onNodeWithText("Prev").performClick()
-        composeRule.waitForIdle()
+        // Selecting Lato (supportsMedium=false, supportsSemiBold=false, widthRange=null) shows N/A for both WEIGHT and WIDTH without clobbering stored weight
         composeRule.onNodeWithText("Lato").performClick()
         composeRule.waitForIdle()
         assertEquals("lato", selection.fontId)
         assertEquals(EInkFontWeight.SEMIBOLD, selection.weight)
-        composeRule.onNodeWithText("WEIGHT").assertDoesNotExist()
-        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
-        composeRule.onNodeWithText("Reg").assertDoesNotExist()
-        composeRule.onNodeWithText("Med").assertDoesNotExist()
-        composeRule.onNodeWithText("Semi").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Font weight: Not available").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Weight: Regular").assertDoesNotExist()
+        val latoNaWeightBounds = composeRule.onNodeWithContentDescription("Font weight: Not available").getBoundsInRoot()
+        assertTrue(
+            "Expected axis height to stay constant when switching from Jost to Lato",
+            abs((latoNaWeightBounds.bottom - latoNaWeightBounds.top).value - (jostWeightBounds.bottom - jostWeightBounds.top).value) <= 1f,
+        )
 
-        // Switching to Inter (supportsSemiBold=true) restores WEIGHT (Reg|Med|Semi) with Semi still selected
+        // Switching to Inter (on page 2) restores WEIGHT (3 Aa segments) with SemiBold still selected
+        composeRule.onNodeWithText("Prev").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Inter").performClick()
         composeRule.waitForIdle()
         assertEquals("inter", selection.fontId)
         assertEquals(EInkFontWeight.SEMIBOLD, selection.weight)
-        composeRule.onNodeWithText("WEIGHT").assertIsDisplayed()
-        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
-        composeRule.onNodeWithText("Reg").assertExists()
-        composeRule.onNodeWithText("Med").assertExists()
-        composeRule.onNodeWithText("Semi").assertExists().assertIsSelected()
+        composeRule.onNodeWithContentDescription("Weight: Regular").assertExists()
+        composeRule.onNodeWithContentDescription("Weight: Medium").assertExists()
+        composeRule.onNodeWithContentDescription("Weight: SemiBold").assertExists().assertIsSelected()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
 
-        // Switching to Serif PT Serif (400-only, no wdth) hides both WEIGHT and WIDTH
-        composeRule.onNodeWithText("Serif").performClick()
+        // Switching to PT Serif (page 1, 400-only, no wdth) shows N/A for both WEIGHT and WIDTH
+        composeRule.onNodeWithText("Prev").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("PT Serif").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("WEIGHT").assertDoesNotExist()
-        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
-        composeRule.onNodeWithText("Reg").assertDoesNotExist()
-        composeRule.onNodeWithText("Med").assertDoesNotExist()
-        composeRule.onNodeWithText("Semi").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Font weight: Not available").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
 
         // Switching to Noto Serif reveals both WEIGHT and WIDTH; stepping width carries over to Roboto
         composeRule.onNodeWithText("Noto Serif").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("WEIGHT").assertIsDisplayed()
-        composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Weight: SemiBold").assertIsSelected()
         composeRule.onNodeWithContentDescription("Decrease font width").performClick()
         composeRule.waitForIdle()
         assertEquals(95, selection.widthPercent)
         composeRule.onNodeWithText("95%").assertIsDisplayed()
 
-        composeRule.onNodeWithText("Sans").performClick()
+        composeRule.onNodeWithText("Next").performClick()
+        composeRule.onNodeWithText("Next").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Roboto").performClick()
         composeRule.waitForIdle()
         assertEquals(EInkFontSelection("roboto", EInkFontWeight.SEMIBOLD, widthPercent = 95), selection)
-        composeRule.onNodeWithText("WEIGHT").assertIsDisplayed()
-        composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Weight: SemiBold").assertIsSelected()
         composeRule.onNodeWithText("95%").assertIsDisplayed()
 
         // Reset width readout restores null
@@ -886,7 +933,7 @@ class CoreEInkComposeUiTest {
     }
 
     @Test
-    fun compactFontPickerSheet_headerCategoriesWeightAndWidthFitAt140ScaleOn320dp() {
+    fun compactFontPickerSheet_headerAndAxisBarFitAt140ScaleOn320dp() {
         var title by mutableStateOf("Font (Later)")
         composeRule.setContent {
             EInkTheme(nightMode = false, uiFontScalePercent = 140) {
@@ -907,7 +954,13 @@ class CoreEInkComposeUiTest {
         for (testTitle in listOf("Font (Later)", "Font (Books)", "Font (Reading)")) {
             title = testTitle
             composeRule.waitForIdle()
-            for (label in listOf(testTitle, "Serif", "Sans", "WEIGHT", "Reg", "Med", "Semi", "WIDTH", "100%")) {
+            val weightBounds = composeRule.onNodeWithText("WEIGHT").assertIsDisplayed().getBoundsInRoot()
+            val widthBounds = composeRule.onNodeWithText("WIDTH").assertIsDisplayed().getBoundsInRoot()
+            assertTrue(
+                "Expected WEIGHT and WIDTH on same row at 140% scale",
+                weightBounds.top < widthBounds.bottom && widthBounds.top < weightBounds.bottom,
+            )
+            for (label in listOf(testTitle, "WEIGHT", "WIDTH", "100%")) {
                 val node = composeRule.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode()
                 val results = mutableListOf<TextLayoutResult>()
                 node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(results)
@@ -916,6 +969,18 @@ class CoreEInkComposeUiTest {
                 val textW = layout.multiParagraph.maxIntrinsicWidth
                 assertTrue(
                     "Text '$label' clipped at 140% scale: textW=$textW > maxW=$maxW (bounds=${node.boundsInRoot})",
+                    textW <= maxW + 0.5f,
+                )
+            }
+            for (weightCd in listOf("Weight: Regular", "Weight: Medium", "Weight: SemiBold")) {
+                val node = composeRule.onNodeWithContentDescription(weightCd).assertIsDisplayed().fetchSemanticsNode()
+                val results = mutableListOf<TextLayoutResult>()
+                node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(results)
+                val layout = results.first()
+                val maxW = layout.layoutInput.constraints.maxWidth.toFloat()
+                val textW = layout.multiParagraph.maxIntrinsicWidth
+                assertTrue(
+                    "Text '$weightCd' clipped at 140% scale: textW=$textW > maxW=$maxW (bounds=${node.boundsInRoot})",
                     textW <= maxW + 0.5f,
                 )
             }
@@ -957,17 +1022,17 @@ class CoreEInkComposeUiTest {
         }
         composeRule.waitForIdle()
 
-        // Legacy bundled Mono falls back to Literata (Serif), hiding WIDTH while preserving selection fields until edited
+        // Legacy bundled Mono falls back to Literata (SERIF, page 1), showing WIDTH N/A while preserving selection fields until edited
         composeRule.onNodeWithText("Mono").assertDoesNotExist()
-        composeRule.onNodeWithText("Serif").assertIsSelected()
+        composeRule.onNodeWithText("USER").assertIsDisplayed()
+        composeRule.onNodeWithText("SERIF").assertIsDisplayed()
         composeRule.onNodeWithText("Literata").assertIsSelected()
-        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Font width: Not available").assertIsDisplayed()
 
-        // Switching to custom_wide shows WIDTH clamped to 110% (its default & min) with WEIGHT hidden
-        composeRule.onNodeWithText("Sans").performClick()
+        // Switching to custom_wide in USER section shows WIDTH clamped to 110% (its default & min) with WEIGHT N/A
         composeRule.onNodeWithText("Custom Wide").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("WEIGHT").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Font weight: Not available").assertIsDisplayed()
         composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
         composeRule.onNodeWithText("110%").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Decrease font width").assertIsNotEnabled()

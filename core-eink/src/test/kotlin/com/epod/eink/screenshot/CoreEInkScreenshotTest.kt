@@ -475,6 +475,31 @@ class CoreEInkScreenshotTest {
         composeRule.waitForIdle()
         composeRule.onRoot().captureRoboImage()
     }
+
+    @Test
+    fun compactFontPickerSheet_weightAndWidth_nonEInkTonal() {
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
+                EInkCompactFontPickerSheet(
+                    title = "Font (Later)",
+                    selection = EInkFontSelection(
+                        fontId = "noto_serif",
+                        weight = EInkFontWeight.SEMIBOLD,
+                        widthPercent = 85,
+                    ),
+                    userFonts = emptyList(),
+                    onSelect = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
 }
 
 @androidx.compose.runtime.Composable
