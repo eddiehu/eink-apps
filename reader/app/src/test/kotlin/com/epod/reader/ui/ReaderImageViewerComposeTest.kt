@@ -4,21 +4,26 @@ import android.app.Application
 import android.graphics.Bitmap
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
@@ -623,5 +628,282 @@ class ReaderImageViewerComposeTest {
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
+    }
+
+    @Test
+    fun nonEInkImageViewerSheet_continuousPinchAcrossThresholdZoomsSmoothlyWithoutViewportResize() {
+        val sampleBmp = createPreviewComicStripBitmap(width = 400, height = 300)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                CompositionLocalProvider(LocalEInkAnimationsEnabled provides true) {
+                    ReaderImageViewerSheet(
+                        image = DocBlock.ImageBlock(
+                            src = "https://example.com/chart.png",
+                            alt = "Chart alt text",
+                            title = "Chart",
+                            localPath = "/preview/chart.png",
+                            intrinsicWidth = sampleBmp.width,
+                            intrinsicHeight = sampleBmp.height,
+                        ),
+                        titleLabel = "Chart",
+                        colPage = 0,
+                        rowPage = 0,
+                        nonEInkMode = true,
+                        horizontalCutoutInset = 0.dp,
+                        onColPageChange = {},
+                        onRowPageChange = {},
+                        onReportPageBounds = { _, _ -> },
+                        peekInlineImageBitmap = { sampleBmp },
+                        peekInlineImageRegionBitmap = { _, _, _, _, _, _, _, _, _ -> sampleBmp },
+                        onDismiss = {},
+                        computeLayoutAsync = false,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val boundsBefore = composeRule.onNodeWithTag("image_viewer_viewport")
+            .fetchSemanticsNode()
+            .boundsInRoot
+
+        composeRule.onNodeWithTag("image_viewer_viewport").performTouchInput {
+            down(0, center - Offset(0f, 15f))
+            down(1, center + Offset(0f, 15f))
+            advanceEventTime(16L)
+            moveTo(0, center - Offset(0f, 18f))
+            moveTo(1, center + Offset(0f, 18f))
+            advanceEventTime(16L)
+            moveTo(0, center - Offset(0f, 36f))
+            moveTo(1, center + Offset(0f, 36f))
+            advanceEventTime(16L)
+            up(0)
+            up(1)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Zoom 240%").assertIsDisplayed()
+        val boundsAfter = composeRule.onNodeWithTag("image_viewer_viewport")
+            .fetchSemanticsNode()
+            .boundsInRoot
+        assertEquals(boundsBefore, boundsAfter)
+    }
+
+    @Test
+    fun nonEInkImageViewerSheet_swipeDownDismissesPastThresholdAndSnapsBackBelowThreshold() {
+        val sampleBmp = createPreviewComicStripBitmap(width = 400, height = 300)
+        var dismissed = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                CompositionLocalProvider(LocalEInkAnimationsEnabled provides true) {
+                    ReaderImageViewerSheet(
+                        image = DocBlock.ImageBlock(
+                            src = "https://example.com/photo.png",
+                            alt = "Photo alt text",
+                            title = "Photo",
+                            localPath = "/preview/photo.png",
+                            intrinsicWidth = sampleBmp.width,
+                            intrinsicHeight = sampleBmp.height,
+                        ),
+                        titleLabel = "Photo",
+                        colPage = 0,
+                        rowPage = 0,
+                        nonEInkMode = true,
+                        horizontalCutoutInset = 0.dp,
+                        onColPageChange = {},
+                        onRowPageChange = {},
+                        onReportPageBounds = { _, _ -> },
+                        peekInlineImageBitmap = { sampleBmp },
+                        peekInlineImageRegionBitmap = { _, _, _, _, _, _, _, _, _ -> sampleBmp },
+                        onDismiss = { dismissed++ },
+                        computeLayoutAsync = false,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Slow, short downward drag below threshold snaps back and does not dismiss.
+        composeRule.onNodeWithTag("image_viewer_viewport").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, 40f), delayMillis = 600L)
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, dismissed)
+        composeRule.onNodeWithText("Photo").assertIsDisplayed()
+
+        // Swipe down past threshold animates out and invokes onDismiss.
+        composeRule.onNodeWithTag("image_viewer_viewport").performTouchInput {
+            swipeDown(startY = 80f, endY = 480f, durationMillis = 150)
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun nonEInkImageViewerSheet_dragDownWhileZoomedPansInsteadOfDismissing() {
+        val sampleBmp = createPreviewComicStripBitmap(width = 400, height = 300)
+        var dismissed = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                CompositionLocalProvider(LocalEInkAnimationsEnabled provides true) {
+                    ReaderImageViewerSheet(
+                        image = DocBlock.ImageBlock(
+                            src = "https://example.com/zoom.png",
+                            alt = null,
+                            title = "Zoomable Photo",
+                            localPath = "/preview/zoom.png",
+                            intrinsicWidth = sampleBmp.width,
+                            intrinsicHeight = sampleBmp.height,
+                        ),
+                        titleLabel = "Zoomable Photo",
+                        colPage = 0,
+                        rowPage = 0,
+                        nonEInkMode = true,
+                        horizontalCutoutInset = 0.dp,
+                        onColPageChange = {},
+                        onRowPageChange = {},
+                        onReportPageBounds = { _, _ -> },
+                        peekInlineImageBitmap = { sampleBmp },
+                        peekInlineImageRegionBitmap = { _, _, _, _, _, _, _, _, _ -> sampleBmp },
+                        onDismiss = { dismissed++ },
+                        computeLayoutAsync = false,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("image_viewer_viewport").performTouchInput { doubleClick(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Zoom 250%").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("image_viewer_viewport").performTouchInput {
+            swipeDown(startY = 80f, endY = 480f, durationMillis = 150)
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, dismissed)
+        composeRule.onNodeWithText("Zoom 250%").assertIsDisplayed()
+
+        // Dragging down on the header bar dismisses even while zoomed.
+        composeRule.onNodeWithText("Zoomable Photo").performTouchInput {
+            swipeDown(startY = 10f, endY = 460f, durationMillis = 150)
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun eInkImageViewerSheet_swipeDownDecrementsPageOrDismissesAtFirstPage() {
+        val sampleBmp = createPreviewComicStripBitmap(width = 360, height = 1080)
+        var rowPage by mutableIntStateOf(1)
+        var dismissed = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                ReaderImageViewerSheet(
+                    image = DocBlock.ImageBlock(
+                        src = "https://example.com/comic.png",
+                        alt = null,
+                        title = "E-Ink Comic",
+                        localPath = "/preview/comic.png",
+                        intrinsicWidth = sampleBmp.width,
+                        intrinsicHeight = sampleBmp.height,
+                    ),
+                    titleLabel = "E-Ink Comic",
+                    colPage = 0,
+                    rowPage = rowPage,
+                    nonEInkMode = false,
+                    horizontalCutoutInset = 0.dp,
+                    onColPageChange = {},
+                    onRowPageChange = { rowPage = it },
+                    onReportPageBounds = { _, _ -> },
+                    peekInlineImageBitmap = { sampleBmp },
+                    peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
+                        Bitmap.createBitmap(sampleBmp, srcL, srcT, srcW, srcH)
+                    },
+                    onDismiss = { dismissed++ },
+                    computeLayoutAsync = false,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Swipe down at rowPage == 1 decrements to 0 without dismissing.
+        composeRule.onNodeWithContentDescription("Image view Width, tile 2 of", substring = true)
+            .performTouchInput {
+                swipeDown(startY = 100f, endY = 380f, durationMillis = 120)
+            }
+        composeRule.waitForIdle()
+        assertEquals(0, rowPage)
+        assertEquals(0, dismissed)
+
+        // Swipe down at rowPage == 0 dismisses immediately.
+        composeRule.onNodeWithContentDescription("Image view Width, tile 1 of", substring = true)
+            .performTouchInput {
+                swipeDown(startY = 100f, endY = 380f, durationMillis = 120)
+            }
+        composeRule.waitForIdle()
+        assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun nonEInkTallStripImageViewer_swipeDownAtTopDismissesAndRespectsCutoutInsets() {
+        val sampleBmp = createPreviewComicStripBitmap(width = 360, height = 1080)
+        var dismissed = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                CompositionLocalProvider(LocalEInkAnimationsEnabled provides true) {
+                    ReaderImageViewerSheet(
+                        image = DocBlock.ImageBlock(
+                            src = "https://example.com/tall_comic.png",
+                            alt = "Tall strip alt text",
+                            title = "Inset Strip",
+                            localPath = "/preview/tall_comic.png",
+                            intrinsicWidth = sampleBmp.width,
+                            intrinsicHeight = sampleBmp.height,
+                        ),
+                        titleLabel = "Inset Strip",
+                        colPage = 0,
+                        rowPage = 0,
+                        nonEInkMode = true,
+                        horizontalCutoutInset = 12.dp,
+                        topCutoutInset = 24.dp,
+                        bottomCutoutInset = 16.dp,
+                        onColPageChange = {},
+                        onRowPageChange = {},
+                        onReportPageBounds = { _, _ -> },
+                        peekInlineImageBitmap = { sampleBmp },
+                        peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
+                            Bitmap.createBitmap(sampleBmp, srcL, srcT, srcW, srcH)
+                        },
+                        onDismiss = { dismissed++ },
+                        computeLayoutAsync = false,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val titleBounds = composeRule.onNodeWithText("Inset Strip").fetchSemanticsNode().boundsInRoot
+        val viewportBounds = composeRule.onNodeWithTag("image_viewer_viewport").fetchSemanticsNode().boundsInRoot
+        val density = composeRule.density.density
+        // Title is pushed below topCutoutInset (24.dp) and inset horizontally by horizontalCutoutInset (12.dp)
+        assertEquals(true, titleBounds.top >= 24f * density)
+        assertEquals(true, titleBounds.left >= 12f * density)
+        // Viewport respects horizontalCutoutInset on both sides and sits directly below header
+        assertEquals(12f * density, viewportBounds.left, 1.5f)
+
+        // Swiping down on tall strip at scroll top dismisses via NestedScrollConnection.
+        composeRule.onNodeWithTag("image_viewer_viewport").performTouchInput {
+            swipeDown(startY = 80f, endY = 480f, durationMillis = 150)
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, dismissed)
     }
 }
