@@ -11,7 +11,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -42,6 +44,7 @@ import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.createPreviewComicStripBitmap
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,7 +61,7 @@ class ReaderImageViewerComposeTest {
     val composeRule = createKompaktComposeRule(prewarmFonts = true, fixedLocaleUtc = true)
 
     @Test
-    fun eInkImageViewerSheet_handlesRotateAltZoomCyclePagingAndDismiss() {
+    fun eInkImageViewerSheet_handlesPermanentAltZoomCyclePagingAndDismiss() {
         val sampleBmp = createPreviewComicStripBitmap(width = 360, height = 1080)
         var rowPage by mutableIntStateOf(0)
         var colPage by mutableIntStateOf(0)
@@ -93,20 +96,24 @@ class ReaderImageViewerComposeTest {
             }
         }
 
-        composeRule.onNodeWithText("Tall Comic Strip").assertIsDisplayed()
+        composeRule.onNodeWithTag("image_viewer_header_title").assertIsDisplayed()
         composeRule.onNodeWithText("Width").assertIsDisplayed()
+        // Removed header buttons must not exist
+        composeRule.onNodeWithContentDescription("Rotate 90 degrees").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Show alt text").assertDoesNotExist()
+        // Alt text is permanently displayed at the bottom (collapsed to primary title initially, expands to reveal alt)
+        composeRule.onNodeWithTag("image_viewer_alt_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Orbital mechanics alt description.").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Expand alt text").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Orbital mechanics alt description.").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Collapse alt text").performClick()
+        composeRule.waitForIdle()
 
         // Next page increments rowPage
         composeRule.onNodeWithContentDescription("Next image page").performClick()
         composeRule.waitForIdle()
         assertEquals(1, rowPage)
-
-        // Toggle Alt card on and off
-        composeRule.onNodeWithContentDescription("Show alt text").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Orbital mechanics alt description.").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Hide alt text").performClick()
-        composeRule.waitForIdle()
 
         // Cycle zoom mode while tall (Width -> 2× -> Fit -> Width)
         composeRule.onNodeWithContentDescription("Zoom mode: Width").performClick()
@@ -118,13 +125,6 @@ class ReaderImageViewerComposeTest {
         composeRule.onNodeWithContentDescription("Zoom mode: Fit").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("Zoom mode: Width").assertIsDisplayed()
-
-        // Toggle Rotate 90 deg -> resets rowPage and resolves landscape default zoom (Fit)
-        composeRule.onNodeWithContentDescription("Rotate 90 degrees").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithContentDescription("Reset rotation").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Zoom mode: Fit").assertIsDisplayed()
-        assertEquals(0, rowPage)
 
         // Dismiss
         composeRule.onNodeWithContentDescription("Close image viewer").performClick()
@@ -165,28 +165,210 @@ class ReaderImageViewerComposeTest {
             }
         }
 
-        composeRule.onNodeWithText("Tall Strip").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Show alt text").performClick()
+        composeRule.onNodeWithTag("image_viewer_header_title").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Rotate 90 degrees").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Show alt text").assertDoesNotExist()
+        composeRule.onNodeWithTag("image_viewer_alt_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Tonal scroll alt text.").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Expand alt text").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Tonal scroll alt text.").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Hide alt text").performClick()
+        composeRule.onNodeWithContentDescription("Collapse alt text").performClick()
         composeRule.waitForIdle()
 
         // Double-tap zooms to 250% and displays zoom bar with Reset button
-        composeRule.onRoot().performTouchInput { doubleClick(center) }
+        composeRule.onNodeWithTag("image_viewer_viewport").performTouchInput { doubleClick(center) }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Zoom 250%").assertIsDisplayed()
         composeRule.onNodeWithText("Reset").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Zoom 250%").assertDoesNotExist()
 
-        // Rotate 90° toggles rotation state on tall strip cleanly
-        composeRule.onNodeWithContentDescription("Rotate 90 degrees").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithContentDescription("Reset rotation").assertIsDisplayed()
-
         composeRule.onNodeWithContentDescription("Close image viewer").performClick()
         assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun imageViewerSheet_permanentAltTextTruncatesAndTogglesExpandCollapse() {
+        val sampleBmp = createPreviewComicStripBitmap(width = 400, height = 300)
+        val longPrimary = "Line one of a detailed scientific figure description explaining orbital transfer " +
+            "trajectories, delta-v budgets, atmospheric aerobraking corridors, and multi-stage capture maneuvers."
+        val secondaryAlt = "Secondary figure caption"
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderImageViewerSheet(
+                    image = DocBlock.ImageBlock(
+                        src = "https://example.com/diagram.png",
+                        alt = secondaryAlt,
+                        title = longPrimary,
+                        localPath = "/preview/diagram.png",
+                        intrinsicWidth = sampleBmp.width,
+                        intrinsicHeight = sampleBmp.height,
+                    ),
+                    titleLabel = "Diagram",
+                    colPage = 0,
+                    rowPage = 0,
+                    nonEInkMode = true,
+                    horizontalCutoutInset = 0.dp,
+                    onColPageChange = {},
+                    onRowPageChange = {},
+                    onReportPageBounds = { _, _ -> },
+                    peekInlineImageBitmap = { sampleBmp },
+                    peekInlineImageRegionBitmap = { _, _, _, _, _, _, _, _, _ -> sampleBmp },
+                    onDismiss = {},
+                    computeLayoutAsync = false,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Collapsed by default: primary text visible (truncated to 2 lines), secondary hidden
+        composeRule.onNodeWithTag("image_viewer_alt_card").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Expand alt text").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Collapse alt text").assertDoesNotExist()
+        composeRule.onNodeWithText(secondaryAlt).assertDoesNotExist()
+        val collapsedHeight = composeRule.onNodeWithTag("image_viewer_alt_card")
+            .fetchSemanticsNode()
+            .boundsInRoot
+            .height
+
+        // Click to expand: secondary alt appears and card expands taller
+        composeRule.onNodeWithContentDescription("Expand alt text").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Collapse alt text").assertIsDisplayed()
+        composeRule.onNodeWithText(longPrimary).assertIsDisplayed()
+        composeRule.onNodeWithText(secondaryAlt).assertIsDisplayed()
+        val expandedHeight = composeRule.onNodeWithTag("image_viewer_alt_card")
+            .fetchSemanticsNode()
+            .boundsInRoot
+            .height
+        assertTrue("Expected expanded alt card ($expandedHeight) > collapsed ($collapsedHeight)", expandedHeight > collapsedHeight)
+
+        // Click again to collapse
+        composeRule.onNodeWithContentDescription("Collapse alt text").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Expand alt text").assertIsDisplayed()
+        composeRule.onNodeWithText(secondaryAlt).assertDoesNotExist()
+    }
+
+    @Test
+    fun imageViewerSheet_omitsAltCardWhenAltAndTitleAreNull() {
+        val sampleBmp = createPreviewComicStripBitmap(width = 400, height = 300)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                ReaderImageViewerSheet(
+                    image = DocBlock.ImageBlock(
+                        src = "https://example.com/no_alt.png",
+                        alt = null,
+                        title = null,
+                        localPath = "/preview/no_alt.png",
+                        intrinsicWidth = sampleBmp.width,
+                        intrinsicHeight = sampleBmp.height,
+                    ),
+                    titleLabel = null,
+                    colPage = 0,
+                    rowPage = 0,
+                    nonEInkMode = false,
+                    horizontalCutoutInset = 0.dp,
+                    onColPageChange = {},
+                    onRowPageChange = {},
+                    onReportPageBounds = { _, _ -> },
+                    peekInlineImageBitmap = { sampleBmp },
+                    peekInlineImageRegionBitmap = { _, _, _, _, _, _, _, _, _ -> sampleBmp },
+                    onDismiss = {},
+                    computeLayoutAsync = false,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("image_viewer_alt_card").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Expand alt text").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Collapse alt text").assertDoesNotExist()
+    }
+
+    @Test
+    fun nonEInkImageViewerSheet_doubleTapAndResetAnimateZoomSmoothly() {
+        val sampleBmp = createPreviewComicStripBitmap(width = 400, height = 300)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                CompositionLocalProvider(LocalEInkAnimationsEnabled provides true) {
+                    ReaderImageViewerSheet(
+                        image = DocBlock.ImageBlock(
+                            src = "https://example.com/anim_zoom.png",
+                            alt = null,
+                            title = "Animated Zoom",
+                            localPath = "/preview/anim_zoom.png",
+                            intrinsicWidth = sampleBmp.width,
+                            intrinsicHeight = sampleBmp.height,
+                        ),
+                        titleLabel = "Animated Zoom",
+                        colPage = 0,
+                        rowPage = 0,
+                        nonEInkMode = true,
+                        horizontalCutoutInset = 0.dp,
+                        onColPageChange = {},
+                        onRowPageChange = {},
+                        onReportPageBounds = { _, _ -> },
+                        peekInlineImageBitmap = { sampleBmp },
+                        peekInlineImageRegionBitmap = { _, _, _, _, _, _, _, _, _ -> sampleBmp },
+                        onDismiss = {},
+                        computeLayoutAsync = false,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        try {
+            composeRule.mainClock.autoAdvance = false
+            composeRule.onNodeWithTag("image_viewer_viewport").performTouchInput {
+                doubleClick(center)
+            }
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.mainClock.advanceTimeBy(110L)
+
+            // Mid-animation zoom should be strictly between 100% and 250%
+            val midZoomNodes = composeRule.onAllNodes(hasText("Zoom ", substring = true))
+                .fetchSemanticsNodes()
+            assertTrue("Expected zoom pill visible mid-animation", midZoomNodes.isNotEmpty())
+            val midText = midZoomNodes.first().config[androidx.compose.ui.semantics.SemanticsProperties.Text]
+                .joinToString("") { it.text }
+            val midPercent = midText.removePrefix("Zoom ").removeSuffix("%").toInt()
+            assertTrue("Expected intermediate zoom between 101 and 249, got $midPercent", midPercent in 101..249)
+
+            // Finish animation to 250%
+            composeRule.mainClock.advanceTimeBy(250L)
+            composeRule.mainClock.autoAdvance = true
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Zoom 250%").assertIsDisplayed()
+
+            // Double-tap again smoothly animates back to 100%
+            composeRule.mainClock.autoAdvance = false
+            composeRule.onNodeWithTag("image_viewer_viewport").performTouchInput {
+                doubleClick(center)
+            }
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.mainClock.advanceTimeBy(110L)
+
+            val midZoomOutNodes = composeRule.onAllNodes(hasText("Zoom ", substring = true))
+                .fetchSemanticsNodes()
+            assertTrue("Expected zoom pill still visible mid-zoom-out", midZoomOutNodes.isNotEmpty())
+            val midOutText = midZoomOutNodes.first().config[androidx.compose.ui.semantics.SemanticsProperties.Text]
+                .joinToString("") { it.text }
+            val midOutPercent = midOutText.removePrefix("Zoom ").removeSuffix("%").toInt()
+            assertTrue("Expected intermediate zoom-out between 101 and 249, got $midOutPercent", midOutPercent in 101..249)
+
+            composeRule.mainClock.advanceTimeBy(250L)
+            composeRule.mainClock.autoAdvance = true
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Reset").assertDoesNotExist()
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
     }
 
     @Test
@@ -269,7 +451,9 @@ class ReaderImageViewerComposeTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Downloading image\u2026").assertIsDisplayed()
-        composeRule.onNodeWithText("Chart alt text", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Downloading image\u2026\nChart alt text").assertDoesNotExist()
+        // Only the permanent bottom alt card displays the alt text, not the body placeholder
+        assertEquals(1, composeRule.onAllNodesWithText("Chart alt text", substring = true).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -340,7 +524,7 @@ class ReaderImageViewerComposeTest {
         // While decode is suspended, no placeholder status or alt text should be rendered in the body
         composeRule.onNodeWithText("Unable to render image", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("Image unavailable", substring = true).assertDoesNotExist()
-        composeRule.onNodeWithText("Cached diagram alt", substring = true).assertDoesNotExist()
+        assertEquals(1, composeRule.onAllNodesWithText("Cached diagram alt", substring = true).fetchSemanticsNodes().size)
 
         // Once decode finishes with null, terminal render-failed state appears with alt text
         decodeGate.complete(null)
@@ -473,7 +657,9 @@ class ReaderImageViewerComposeTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Mounted Comic Title").assertIsDisplayed()
+        composeRule.onNodeWithTag("image_viewer_header_title")
+            .assertIsDisplayed()
+            .assertTextEquals("Mounted Comic Title")
         composeRule.onNodeWithContentDescription("Close image viewer").performClick()
         composeRule.waitForIdle()
         assertEquals(1, dismissed)
@@ -565,7 +751,8 @@ class ReaderImageViewerComposeTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Downloading image\u2026").assertIsDisplayed()
-        composeRule.onNodeWithText("Should be hidden while downloading", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Image unavailable", substring = true).assertDoesNotExist()
+        assertEquals(1, composeRule.onAllNodesWithText("Should be hidden while downloading", substring = true).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -607,7 +794,7 @@ class ReaderImageViewerComposeTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Unable to render image", substring = true).assertDoesNotExist()
-        composeRule.onNodeWithText("Single image alt", substring = true).assertDoesNotExist()
+        assertEquals(1, composeRule.onAllNodesWithText("Single image alt", substring = true).fetchSemanticsNodes().size)
 
         singleGate.complete(null)
         composeRule.waitUntil(timeoutMillis = 2_000L) {
@@ -734,7 +921,7 @@ class ReaderImageViewerComposeTest {
         }
         composeRule.waitForIdle()
         assertEquals(0, dismissed)
-        composeRule.onNodeWithText("Photo").assertIsDisplayed()
+        composeRule.onNodeWithTag("image_viewer_header_title").assertIsDisplayed()
 
         // Swipe down past threshold animates out and invokes onDismiss.
         composeRule.onNodeWithTag("image_viewer_viewport").performTouchInput {
@@ -791,7 +978,7 @@ class ReaderImageViewerComposeTest {
         composeRule.onNodeWithText("Zoom 250%").assertIsDisplayed()
 
         // Dragging down on the header bar dismisses even while zoomed.
-        composeRule.onNodeWithText("Zoomable Photo").performTouchInput {
+        composeRule.onNodeWithTag("image_viewer_header_title").performTouchInput {
             swipeDown(startY = 10f, endY = 460f, durationMillis = 150)
         }
         composeRule.waitForIdle()
@@ -891,7 +1078,7 @@ class ReaderImageViewerComposeTest {
         }
         composeRule.waitForIdle()
 
-        val titleBounds = composeRule.onNodeWithText("Inset Strip").fetchSemanticsNode().boundsInRoot
+        val titleBounds = composeRule.onNodeWithTag("image_viewer_header_title").fetchSemanticsNode().boundsInRoot
         val viewportBounds = composeRule.onNodeWithTag("image_viewer_viewport").fetchSemanticsNode().boundsInRoot
         val density = composeRule.density.density
         // Title is pushed below topCutoutInset (24.dp) and inset horizontally by horizontalCutoutInset (12.dp)

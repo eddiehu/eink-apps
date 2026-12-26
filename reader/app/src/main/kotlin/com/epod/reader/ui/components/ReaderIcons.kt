@@ -770,52 +770,6 @@ fun XRayGlyph(
 }
 
 @Composable
-fun RotateRightGlyph(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
-        val s = size.minDimension
-        val stroke = (s * 0.11f).coerceAtLeast(1.4.dp.toPx())
-        // Bottom-left image frame
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(s * 0.12f, s * 0.44f),
-            size = Size(s * 0.46f, s * 0.42f),
-            cornerRadius = CornerRadius(s * 0.08f, s * 0.08f),
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        // Top-right 90° clockwise curved arrow arching from top to right
-        val r = s * 0.34f
-        val cx = s * 0.44f
-        val cy = s * 0.50f
-        drawArc(
-            color = color,
-            startAngle = -90f,
-            sweepAngle = 90f,
-            useCenter = false,
-            topLeft = Offset(cx - r, cy - r),
-            size = Size(r * 2f, r * 2f),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
-        val tipX = cx + r
-        val tipY = cy
-        val headHalf = s * 0.13f
-        val headLen = s * 0.15f
-        val arrowPath = Path().apply {
-            moveTo(tipX - headHalf, tipY - headLen)
-            lineTo(tipX, tipY)
-            lineTo(tipX + headHalf, tipY - headLen)
-        }
-        drawPath(
-            path = arrowPath,
-            color = color,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-    }
-}
-
-@Composable
 fun IndexingProgressRingGlyph(
     progress: Float,
     color: Color,
