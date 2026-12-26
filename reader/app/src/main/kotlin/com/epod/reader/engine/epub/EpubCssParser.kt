@@ -19,7 +19,18 @@ data class CssComputedDeclaration(
     val marginLeftEm: Float? = null,
     val marginRightEm: Float? = null,
     val textIndentEm: Float? = null,
+    val width: CssLength? = null,
+    val maxWidth: CssLength? = null,
+    val height: CssLength? = null,
+    val maxHeight: CssLength? = null,
+    val widthExplicitAuto: Boolean = false,
+    val heightExplicitAuto: Boolean = false,
 )
+
+internal sealed interface CssLengthSpec {
+    data object Auto : CssLengthSpec
+    data class Fixed(val length: CssLength) : CssLengthSpec
+}
 
 internal data class CssParsedSelector(
     val tag: String?,
@@ -78,6 +89,14 @@ internal data class CssDeclarationSet(
     val paddingLeftImportant: Boolean = false,
     val paddingRightEm: Float? = null,
     val paddingRightImportant: Boolean = false,
+    val width: CssLengthSpec? = null,
+    val widthImportant: Boolean = false,
+    val maxWidth: CssLengthSpec? = null,
+    val maxWidthImportant: Boolean = false,
+    val height: CssLengthSpec? = null,
+    val heightImportant: Boolean = false,
+    val maxHeight: CssLengthSpec? = null,
+    val maxHeightImportant: Boolean = false,
 ) {
     fun isEmpty(): Boolean =
         fontSizeScale == null &&
@@ -96,7 +115,11 @@ internal data class CssDeclarationSet(
             paddingTopEm == null &&
             paddingBottomEm == null &&
             paddingLeftEm == null &&
-            paddingRightEm == null
+            paddingRightEm == null &&
+            width == null &&
+            maxWidth == null &&
+            height == null &&
+            maxHeight == null
 }
 
 internal data class CssRule(
@@ -239,6 +262,10 @@ class EpubCssStylesheet internal constructor(
         var paddingLeftEm: Float? = null
         var paddingRightEm: Float? = null
         var textIndentEm: Float? = null
+        var width: CssLengthSpec? = null
+        var maxWidth: CssLengthSpec? = null
+        var height: CssLengthSpec? = null
+        var maxHeight: CssLengthSpec? = null
 
         fun apply(decls: CssDeclarationSet, importantPass: Boolean) {
             if (decls.fontSizeScale != null && decls.fontSizeImportant == importantPass) {
@@ -292,6 +319,18 @@ class EpubCssStylesheet internal constructor(
             if (decls.textIndentEm != null && decls.textIndentImportant == importantPass) {
                 textIndentEm = decls.textIndentEm
             }
+            if (decls.width != null && decls.widthImportant == importantPass) {
+                width = decls.width
+            }
+            if (decls.maxWidth != null && decls.maxWidthImportant == importantPass) {
+                maxWidth = decls.maxWidth
+            }
+            if (decls.height != null && decls.heightImportant == importantPass) {
+                height = decls.height
+            }
+            if (decls.maxHeight != null && decls.maxHeightImportant == importantPass) {
+                maxHeight = decls.maxHeight
+            }
         }
 
         fun toComputed(): CssComputedDeclaration {
@@ -313,6 +352,12 @@ class EpubCssStylesheet internal constructor(
                 marginLeftEm = effLeft,
                 marginRightEm = effRight,
                 textIndentEm = textIndentEm,
+                width = (width as? CssLengthSpec.Fixed)?.length,
+                maxWidth = (maxWidth as? CssLengthSpec.Fixed)?.length,
+                height = (height as? CssLengthSpec.Fixed)?.length,
+                maxHeight = (maxHeight as? CssLengthSpec.Fixed)?.length,
+                widthExplicitAuto = width === CssLengthSpec.Auto,
+                heightExplicitAuto = height === CssLengthSpec.Auto,
             )
         }
 
@@ -707,6 +752,14 @@ object EpubCssParser {
         val paddingBox = MutableCssBox()
         var textIndentEm: Float? = null
         var textIndentImportant = false
+        var width: CssLengthSpec? = null
+        var widthImportant = false
+        var maxWidth: CssLengthSpec? = null
+        var maxWidthImportant = false
+        var height: CssLengthSpec? = null
+        var heightImportant = false
+        var maxHeight: CssLengthSpec? = null
+        var maxHeightImportant = false
 
         var cursor = 0
         val len = clean.length
@@ -795,6 +848,38 @@ object EpubCssParser {
                         }
                     }
                 }
+                "width" -> {
+                    parseDimension(valueStr, isHorizontal = true, allowAuto = true, allowNone = false)?.let { parsed ->
+                        if (isImportant || !widthImportant) {
+                            width = parsed
+                            widthImportant = isImportant
+                        }
+                    }
+                }
+                "max-width" -> {
+                    parseDimension(valueStr, isHorizontal = true, allowAuto = false, allowNone = true)?.let { parsed ->
+                        if (isImportant || !maxWidthImportant) {
+                            maxWidth = parsed
+                            maxWidthImportant = isImportant
+                        }
+                    }
+                }
+                "height" -> {
+                    parseDimension(valueStr, isHorizontal = false, allowAuto = true, allowNone = false)?.let { parsed ->
+                        if (isImportant || !heightImportant) {
+                            height = parsed
+                            heightImportant = isImportant
+                        }
+                    }
+                }
+                "max-height" -> {
+                    parseDimension(valueStr, isHorizontal = false, allowAuto = false, allowNone = true)?.let { parsed ->
+                        if (isImportant || !maxHeightImportant) {
+                            maxHeight = parsed
+                            maxHeightImportant = isImportant
+                        }
+                    }
+                }
             }
         }
 
@@ -832,6 +917,14 @@ object EpubCssParser {
             paddingLeftImportant = paddingBox.leftImportant,
             paddingRightEm = paddingBox.right,
             paddingRightImportant = paddingBox.rightImportant,
+            width = width,
+            widthImportant = widthImportant,
+            maxWidth = maxWidth,
+            maxWidthImportant = maxWidthImportant,
+            height = height,
+            heightImportant = heightImportant,
+            maxHeight = maxHeight,
+            maxHeightImportant = maxHeightImportant,
         )
     }
 
@@ -1054,4 +1147,89 @@ object EpubCssParser {
         }
         return value.takeIf { it.isFinite() }
     }
+
+    internal fun parseDimension(
+        raw: String,
+        isHorizontal: Boolean,
+        allowAuto: Boolean = false,
+        allowNone: Boolean = false,
+    ): CssLengthSpec? {
+        val token = raw.trim().lowercase(Locale.US)
+        if (token.isEmpty()) return null
+        if (token == "auto") return if (allowAuto) CssLengthSpec.Auto else null
+        if (token == "none") return if (allowNone) CssLengthSpec.Auto else null
+        if (token.contains("calc(")) return null
+
+        val length = when {
+            token.endsWith("rem") -> {
+                val n = parsePositiveCssNumber(token.dropLast(3)) ?: return null
+                CssLength(n.coerceIn(MIN_DIMENSION_EM, MAX_DIMENSION_EM), CssLengthUnit.EM)
+            }
+            token.endsWith("em") -> {
+                val n = parsePositiveCssNumber(token.dropLast(2)) ?: return null
+                CssLength(n.coerceIn(MIN_DIMENSION_EM, MAX_DIMENSION_EM), CssLengthUnit.EM)
+            }
+            token.endsWith("%") -> {
+                val n = parsePositiveCssNumber(token.dropLast(1)) ?: return null
+                CssLength((n / 100f).coerceIn(MIN_DIMENSION_PERCENT, MAX_DIMENSION_PERCENT), CssLengthUnit.PERCENT)
+            }
+            token.endsWith("vw") -> {
+                if (!isHorizontal) return null
+                val n = parsePositiveCssNumber(token.dropLast(2)) ?: return null
+                CssLength((n / 100f).coerceIn(MIN_DIMENSION_PERCENT, MAX_DIMENSION_PERCENT), CssLengthUnit.PERCENT)
+            }
+            token.endsWith("vh") -> {
+                if (isHorizontal) return null
+                val n = parsePositiveCssNumber(token.dropLast(2)) ?: return null
+                CssLength((n / 100f).coerceIn(MIN_DIMENSION_PERCENT, MAX_DIMENSION_PERCENT), CssLengthUnit.PERCENT)
+            }
+            token.endsWith("px") -> {
+                val n = parsePositiveCssNumber(token.dropLast(2)) ?: return null
+                CssLength(n.coerceIn(MIN_DIMENSION_PX, MAX_DIMENSION_PX), CssLengthUnit.PX)
+            }
+            token.endsWith("pt") -> {
+                val n = parsePositiveCssNumber(token.dropLast(2)) ?: return null
+                CssLength((n * 4f / 3f).coerceIn(MIN_DIMENSION_PX, MAX_DIMENSION_PX), CssLengthUnit.PX)
+            }
+            token.endsWith("in") -> {
+                val n = parsePositiveCssNumber(token.dropLast(2)) ?: return null
+                CssLength((n * 96f).coerceIn(MIN_DIMENSION_PX, MAX_DIMENSION_PX), CssLengthUnit.PX)
+            }
+            token.endsWith("cm") -> {
+                val n = parsePositiveCssNumber(token.dropLast(2)) ?: return null
+                CssLength((n * 96f / 2.54f).coerceIn(MIN_DIMENSION_PX, MAX_DIMENSION_PX), CssLengthUnit.PX)
+            }
+            token.endsWith("mm") -> {
+                val n = parsePositiveCssNumber(token.dropLast(2)) ?: return null
+                CssLength((n * 96f / 25.4f).coerceIn(MIN_DIMENSION_PX, MAX_DIMENSION_PX), CssLengthUnit.PX)
+            }
+            else -> return null
+        }
+        return CssLengthSpec.Fixed(length)
+    }
+
+    internal fun parsePercentAttribute(raw: String?): CssLength? {
+        val token = raw?.trim() ?: return null
+        if (!token.endsWith("%")) return null
+        val n = parsePositiveCssNumber(token.dropLast(1)) ?: return null
+        return CssLength((n / 100f).coerceIn(MIN_DIMENSION_PERCENT, MAX_DIMENSION_PERCENT), CssLengthUnit.PERCENT)
+    }
+
+    private fun parsePositiveCssNumber(rawNum: String): Float? {
+        if (rawNum.isEmpty()) return null
+        for (ch in rawNum) {
+            if (ch !in '0'..'9' && ch != '.' && ch != '+' && ch != '-' && ch != 'e' && ch != 'E') {
+                return null
+            }
+        }
+        val n = rawNum.toFloatOrNull() ?: return null
+        return if (n.isFinite() && n > 0f) n else null
+    }
+
+    const val MIN_DIMENSION_EM = 0.05f
+    const val MAX_DIMENSION_EM = 60f
+    const val MIN_DIMENSION_PERCENT = 0.01f
+    const val MAX_DIMENSION_PERCENT = 1.0f
+    const val MIN_DIMENSION_PX = 1f
+    const val MAX_DIMENSION_PX = 4096f
 }

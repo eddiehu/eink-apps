@@ -840,11 +840,12 @@ class AppPreferencesFormattingTest {
 
         assertEquals(PublisherStyleOptions.DEFAULT, prefs.defaultBookPublisherStylesFlow.value)
         assertFalse(PublisherStyleOptions.DEFAULT.paragraphSpacing)
+        assertTrue(PublisherStyleOptions.DEFAULT.imageSizing)
         assertTrue(PublisherStyleOptions.ALL_ON.allEnabled)
         assertEquals(PublisherStyleOptions.DEFAULT, prefs.resolvedPublisherStylesFor("book_1", isBook = true))
         assertEquals(PublisherStyleOptions.ALL_OFF, prefs.resolvedPublisherStylesFor("art_1", isBook = false))
 
-        val custom = PublisherStyleOptions(firstLineIndent = false, alignment = false)
+        val custom = PublisherStyleOptions(firstLineIndent = false, alignment = false, imageSizing = false)
         prefs.setBookPublisherStyles("book_1", custom)
         assertTrue(prefs.hasBookPublisherStyleOverride("book_1"))
         assertEquals(custom, prefs.resolvedPublisherStylesFor("book_1", isBook = true))
@@ -904,7 +905,26 @@ class AppPreferencesFormattingTest {
         assertTrue(recovered.bookPublisherStyleOverridesFlow.value.isEmpty())
         assertEquals(PublisherStyleOptions.DEFAULT, recovered.resolvedPublisherStylesFor("any_book", isBook = true))
 
-        // 3. LRU recency refresh: write cap_0..cap_499, re-write cap_0, then add cap_500 -> cap_0 survives, cap_1 evicts
+        // 3. Legacy JSON without "imageSizing" deserializes with imageSizing = true
+        val legacyPrefs = EphemeralMemorySharedPreferences()
+        legacyPrefs.edit()
+            .putString(
+                "default_book_publisher_styles",
+                """{"textSizing":false,"textTransform":true,"textDecorations":true,"alignment":true,"paragraphSpacing":false,"blockIndents":true,"firstLineIndent":true}""",
+            )
+            .putString(
+                "book_publisher_style_overrides",
+                """{"entries":[{"docId":"legacy_book","options":{"textSizing":true,"textTransform":false,"textDecorations":true,"alignment":true,"paragraphSpacing":true,"blockIndents":true,"firstLineIndent":true}}]}""",
+            )
+            .apply()
+        val migrated = SharedPrefsAppPreferences(legacyPrefs)
+        assertTrue(migrated.defaultBookPublisherStylesFlow.value.imageSizing)
+        assertFalse(migrated.defaultBookPublisherStylesFlow.value.textSizing)
+        val migratedBook = migrated.resolvedPublisherStylesFor("legacy_book", isBook = true)
+        assertTrue(migratedBook.imageSizing)
+        assertFalse(migratedBook.textTransform)
+
+        // 4. LRU recency refresh: write cap_0..cap_499, re-write cap_0, then add cap_500 -> cap_0 survives, cap_1 evicts
         val lruPrefs = SharedPrefsAppPreferences(EphemeralMemorySharedPreferences())
         val overrideOpts = PublisherStyleOptions(firstLineIndent = false)
         val refreshedOpts = PublisherStyleOptions(alignment = false)

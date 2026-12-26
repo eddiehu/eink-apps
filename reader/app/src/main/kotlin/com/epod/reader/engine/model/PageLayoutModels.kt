@@ -485,6 +485,7 @@ fun computeContentStamp(doc: ParsedDocument): Int {
                 h = 31 * h + if (block.isInlineGlyph) 1 else 0
                 h = 31 * h + (block.linkUrl?.hashCode() ?: 0)
                 h = 31 * h + block.unavailableReason.ordinal
+                h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
             }
             is DocBlock.EmbedBlock -> {
                 h = 31 * h + 2

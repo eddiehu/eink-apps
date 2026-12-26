@@ -802,6 +802,7 @@ private fun BookPublisherStylesSubSheet(
         Triple("Paragraph spacing", options.paragraphSpacing) { onChange(options.copy(paragraphSpacing = it)) },
         Triple("Paragraph indents", options.firstLineIndent) { onChange(options.copy(firstLineIndent = it)) },
         Triple("Block indents", options.blockIndents) { onChange(options.copy(blockIndents = it)) },
+        Triple("Image sizing", options.imageSizing) { onChange(options.copy(imageSizing = it)) },
     )
 
     BoxWithConstraints(

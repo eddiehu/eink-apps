@@ -67,6 +67,8 @@ internal class ContainerCssFrame(
     val inheritedSmallCaps: Boolean,
     val accumulatedMarginLeftEm: Float,
     val accumulatedMarginRightEm: Float,
+    val effectiveContainerWidth: CssLength? = null,
+    val effectiveContainerMaxWidths: List<CssLength> = emptyList(),
     val suspendedSpans: List<SuspendedCssSpan>? = null,
     var lastChildBlockTag: String? = null,
 )
@@ -74,6 +76,8 @@ internal class ContainerCssFrame(
 internal class LeafCssEntry(
     val tag: String,
     val ownerId: Int,
+    val effectiveContainerWidth: CssLength? = null,
+    val effectiveContainerMaxWidths: List<CssLength> = emptyList(),
     val suspendedSpans: List<SuspendedCssSpan>? = null,
 )
 
@@ -417,6 +421,13 @@ internal class HtmlCssCascadeTracker(
             )
         }
 
+        val (effContainerWidth, effContainerMaxWidths) = composeContainerWidths(
+            parentW = parent?.effectiveContainerWidth,
+            parentMaxWs = parent?.effectiveContainerMaxWidths ?: emptyList(),
+            ownW = computed.width,
+            ownMaxW = computed.maxWidth,
+        )
+
         if (isContainer) {
             val containerTransform = when (computed.textTransform) {
                 CssTextTransform.NONE -> null
@@ -437,6 +448,8 @@ internal class HtmlCssCascadeTracker(
                     inheritedSmallCaps = containerSmallCaps,
                     accumulatedMarginLeftEm = effMarginLeft,
                     accumulatedMarginRightEm = effMarginRight,
+                    effectiveContainerWidth = effContainerWidth,
+                    effectiveContainerMaxWidths = effContainerMaxWidths,
                     suspendedSpans = suspendedSpans,
                 ),
             )
@@ -446,10 +459,145 @@ internal class HtmlCssCascadeTracker(
             activeLeafBlockCss = LeafCssEntry(
                 tag = tag,
                 ownerId = ownerId,
+                effectiveContainerWidth = effContainerWidth,
+                effectiveContainerMaxWidths = effContainerMaxWidths,
                 suspendedSpans = suspendedSpans,
             )
             activeBlockPublisherStyle = blockStyle
         }
+    }
+
+    fun resolveImagePublisherStyle(
+        tag: String,
+        attrs: Map<String, String>,
+    ): PublisherImageStyle? {
+        if (cssStylesheet == null) return null
+        val inlineStyle = attrs["style"]
+        val parent = containerCssStack.lastOrNull()
+        val prevSibling = if (activeLeafBlockCss != null) {
+            null
+        } else {
+            parent?.lastChildBlockTag ?: rootLastBlockTag
+        }
+        val classes = if (cssStylesheet.ruleCount > 0) splitClassTokens(attrs["class"]) else emptySet()
+        val computed = cssStylesheet.resolve(
+            tag = tag,
+            classes = classes,
+            id = attrs["id"],
+            inlineStyle = inlineStyle,
+            prevSiblingTag = prevSibling,
+        )
+        val effWidth = when {
+            computed.width != null -> computed.width
+            computed.widthExplicitAuto -> null
+            else -> EpubCssParser.parsePercentAttribute(attrs["width"])
+        }
+        val effHeight = when {
+            computed.height != null -> computed.height
+            computed.heightExplicitAuto -> null
+            else -> EpubCssParser.parsePercentAttribute(attrs["height"])
+        }
+        val containerW = activeLeafBlockCss?.effectiveContainerWidth ?: parent?.effectiveContainerWidth
+        val containerMaxWs = activeLeafBlockCss?.effectiveContainerMaxWidths
+            ?: parent?.effectiveContainerMaxWidths
+            ?: emptyList()
+        val parentBlockStyle = activeBlockPublisherStyle
+        val marginTop = maxOfNullable(parentBlockStyle?.marginTopEm, computed.marginTopEm)
+        val marginBottom = maxOfNullable(parentBlockStyle?.marginBottomEm, computed.marginBottomEm)
+        val effAlign = computed.textAlign ?: parentBlockStyle?.textAlign
+        return PublisherImageStyle(
+            width = effWidth,
+            maxWidth = computed.maxWidth,
+            height = effHeight,
+            maxHeight = computed.maxHeight,
+            containerWidth = containerW,
+            containerMaxWidths = containerMaxWs,
+            textAlign = effAlign,
+            marginTopEm = marginTop,
+            marginBottomEm = marginBottom,
+        ).takeUnless { it.isEmpty() }
+    }
+
+    private fun composeContainerWidths(
+        parentW: CssLength?,
+        parentMaxWs: List<CssLength>,
+        ownW: CssLength?,
+        ownMaxW: CssLength?,
+    ): Pair<CssLength?, List<CssLength>> {
+        if (ownW == null && ownMaxW == null) return parentW to parentMaxWs
+        val percentBase: CssLength? = when {
+            parentW != null -> {
+                val sameUnitMax = parentMaxWs.firstOrNull { it.unit == parentW.unit }
+                if (sameUnitMax != null && sameUnitMax.value < parentW.value) sameUnitMax else parentW
+            }
+            else -> parentMaxWs.firstOrNull { it.unit == CssLengthUnit.PERCENT }
+        }
+        val effW = when {
+            ownW == null -> parentW
+            ownW.unit == CssLengthUnit.PERCENT && percentBase != null -> scaleCssLength(percentBase, ownW.value)
+            else -> ownW
+        }
+        val nextMaxWs = ArrayList<CssLength>(3)
+        nextMaxWs.addAll(parentMaxWs)
+        if (ownW != null && parentW != null && ownW.unit != CssLengthUnit.PERCENT) {
+            addContainerMaxConstraint(nextMaxWs, parentW)
+        }
+        if (ownMaxW != null) {
+            if (ownMaxW.unit == CssLengthUnit.PERCENT) {
+                if (ownMaxW.value < EpubCssParser.MAX_DIMENSION_PERCENT) {
+                    val resolvedMax = if (percentBase != null) {
+                        scaleCssLength(percentBase, ownMaxW.value)
+                    } else {
+                        ownMaxW
+                    }
+                    addContainerMaxConstraint(nextMaxWs, resolvedMax)
+                }
+            } else {
+                addContainerMaxConstraint(nextMaxWs, ownMaxW)
+            }
+        }
+        if (nextMaxWs.size > 1) {
+            nextMaxWs.sortBy { it.unit.ordinal }
+        }
+        val finalMaxWs: List<CssLength> = if (nextMaxWs.isEmpty()) emptyList() else nextMaxWs
+        return effW to finalMaxWs
+    }
+
+    private fun addContainerMaxConstraint(list: MutableList<CssLength>, candidate: CssLength) {
+        if (candidate.unit == CssLengthUnit.PERCENT && candidate.value >= EpubCssParser.MAX_DIMENSION_PERCENT) {
+            return
+        }
+        for (i in list.indices) {
+            val existing = list[i]
+            if (existing.unit == candidate.unit) {
+                if (candidate.value < existing.value) {
+                    list[i] = candidate
+                }
+                return
+            }
+        }
+        list.add(candidate)
+    }
+
+    private fun scaleCssLength(base: CssLength, factor: Float): CssLength = when (base.unit) {
+        CssLengthUnit.PERCENT -> CssLength(
+            (base.value * factor).coerceIn(EpubCssParser.MIN_DIMENSION_PERCENT, EpubCssParser.MAX_DIMENSION_PERCENT),
+            CssLengthUnit.PERCENT,
+        )
+        CssLengthUnit.EM -> CssLength(
+            (base.value * factor).coerceIn(EpubCssParser.MIN_DIMENSION_EM, EpubCssParser.MAX_DIMENSION_EM),
+            CssLengthUnit.EM,
+        )
+        CssLengthUnit.PX -> CssLength(
+            (base.value * factor).coerceIn(EpubCssParser.MIN_DIMENSION_PX, EpubCssParser.MAX_DIMENSION_PX),
+            CssLengthUnit.PX,
+        )
+    }
+
+    private fun maxOfNullable(a: Float?, b: Float?): Float? = when {
+        a == null -> b
+        b == null -> a
+        else -> maxOf(a, b)
     }
 
     fun isContainerOwner(ownerId: Int): Boolean =
@@ -612,7 +760,7 @@ internal class HtmlCssCascadeTracker(
 
         val HEADING_TAGS = setOf("h1", "h2", "h3", "h4", "h5", "h6")
         val CSS_CONTAINER_TAGS = setOf(
-            "body", "div", "section", "article", "main", "header", "address", "blockquote",
+            "body", "div", "section", "article", "main", "header", "address", "blockquote", "figure",
             "table", "colgroup", "thead", "tbody", "tfoot", "tr", "td", "th", "caption",
         )
     }

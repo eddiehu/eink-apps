@@ -524,7 +524,7 @@ internal object PageLayoutTextSpecBuilder {
         )
     }
 
-    private fun cssVerticalMarginPx(marginEm: Float?, bodyTextSizePx: Float): Int =
+    internal fun cssVerticalMarginPx(marginEm: Float?, bodyTextSizePx: Float): Int =
         ((marginEm ?: 0f).coerceIn(0f, EpubCssParser.MAX_VERTICAL_MARGIN_EM) * bodyTextSizePx)
             .roundToInt()
             .coerceAtLeast(0)

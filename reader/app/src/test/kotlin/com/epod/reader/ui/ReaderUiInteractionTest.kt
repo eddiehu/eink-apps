@@ -24,6 +24,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -75,6 +77,7 @@ import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ProvisionalBookPageEstimate
+import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
@@ -2393,5 +2396,52 @@ class ReaderUiInteractionTest {
         composeRule.onNodeWithText("Font (Books)").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("Font: Noto Serif").assertIsDisplayed()
+    }
+
+    @Test
+    fun `FormattingSheet Book Styles sub-sheet shows Image sizing checked by default and toggles cleanly`() {
+        var formatting by mutableStateOf(ReaderFormatting())
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = false) {
+                EInkPickerHost {
+                    FormattingSheet(
+                        formatting = formatting,
+                        nightModeSetting = NightModeSetting.OFF,
+                        isBook = true,
+                        onSetPublisherStyles = { next ->
+                            formatting = formatting.copy(publisherStyles = next)
+                        },
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription("Book styles: 7/8").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Book Styles").assertIsDisplayed()
+        composeRule.onNodeWithText("Image sizing").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Image sizing").assertIsOn().performClick()
+        composeRule.waitForIdle()
+        assertFalse(formatting.publisherStyles.imageSizing)
+        composeRule.onNodeWithContentDescription("Image sizing").assertIsOff()
+
+        composeRule.onNodeWithText("All Off").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(PublisherStyleOptions.ALL_OFF, formatting.publisherStyles)
+        composeRule.onNodeWithContentDescription("Image sizing").assertIsOff()
+
+        composeRule.onNodeWithText("All On").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(PublisherStyleOptions.ALL_ON, formatting.publisherStyles)
+        composeRule.onNodeWithContentDescription("Image sizing").assertIsOn()
     }
 }

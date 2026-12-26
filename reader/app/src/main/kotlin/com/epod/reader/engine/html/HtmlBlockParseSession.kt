@@ -1506,8 +1506,18 @@ internal class HtmlBlockParseSession(
             "figure" -> {
                 if (!tableParser.isInsideNonCellTableGap) {
                     flushActiveBlock()
-                    if (!token.isSelfClosing && socialCapture == null && substackTweetCapture == null) {
-                        figureDepth++
+                    if (socialCapture == null && substackTweetCapture == null) {
+                        if (!token.isSelfClosing) {
+                            figureDepth++
+                        }
+                        if (preDepth == 0) {
+                            cssCascade.openCssBlockElement(
+                                tag = "figure",
+                                attrs = token.attrs,
+                                isSelfClosing = token.isSelfClosing,
+                                isContainer = true,
+                            )
+                        }
                     }
                 }
             }
@@ -1684,8 +1694,8 @@ internal class HtmlBlockParseSession(
     private fun handleOpenImageTag(token: MarkupToken.Tag) {
         val rawSrc = extractBestImageUrl(token.attrs) ?: pendingPictureSrc
         pendingPictureSrc = null
-        val attrW = token.attrs["width"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
-        val attrH = token.attrs["height"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
+        val attrW = token.attrs["width"]?.trim()?.takeUnless { it.endsWith("%") }?.filter(Char::isDigit)?.toIntOrNull() ?: 0
+        val attrH = token.attrs["height"]?.trim()?.takeUnless { it.endsWith("%") }?.filter(Char::isDigit)?.toIntOrNull() ?: 0
         val altText = token.attrs["alt"]?.let(HtmlEntities::decode)?.trim()?.takeIf { it.isNotEmpty() }
         val titleText = token.attrs["title"]?.let(HtmlEntities::decode)?.trim()?.takeIf { it.isNotEmpty() }
         if (isHiddenOrTrackingPixelImage(token.attrs, attrW, attrH, altText)) {
@@ -1727,6 +1737,7 @@ internal class HtmlBlockParseSession(
                     val activeLinkUrl = openLinkStack.lastOrNull { it.url != null }?.url
                     val isAnimated = GifFirstFrameExtractor.isLikelyAnimatedUrl(decodedSrc) ||
                         (activeLinkUrl != null && GifFirstFrameExtractor.isLikelyAnimatedUrl(activeLinkUrl))
+                    val publisherImageStyle = cssCascade.resolveImagePublisherStyle(token.localName, token.attrs)
                     targetBlocks().add(
                         DocBlock.ImageBlock(
                             src = decodedSrc,
@@ -1738,6 +1749,7 @@ internal class HtmlBlockParseSession(
                             isAnimated = isAnimated,
                             isInlineGlyph = inlineGlyph,
                             linkUrl = activeLinkUrl,
+                            publisherStyle = publisherImageStyle,
                         ),
                     )
                     tableParser.recordCellBlockChars((altText?.length ?: 7).coerceAtLeast(1))
@@ -1756,6 +1768,7 @@ internal class HtmlBlockParseSession(
                     GifFirstFrameExtractor.isLikelyAnimatedUrl(finalSrc) ||
                     GifFirstFrameExtractor.isLikelyAnimatedUrl(decodedSrc)
             }
+            val publisherImageStyle = cssCascade.resolveImagePublisherStyle(token.localName, token.attrs)
             val outBlocks = targetBlocks()
             if (asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
                 outBlocks.add(
@@ -1770,6 +1783,7 @@ internal class HtmlBlockParseSession(
                         isInlineGlyph = inlineGlyph,
                         linkUrl = activeLinkUrl,
                         unavailableReason = resolved?.unavailableReason ?: ImageUnavailableReason.NOT_CACHED,
+                        publisherStyle = publisherImageStyle,
                     ),
                 )
             }
@@ -2306,6 +2320,9 @@ internal class HtmlBlockParseSession(
                 }
                 if (socialCapture == null && substackTweetCapture == null) {
                     figureDepth = (figureDepth - 1).coerceAtLeast(0)
+                    if (!tableParser.isInsideNonCellTableGap && preDepth == 0) {
+                        cssCascade.closeCssContainerElement("figure")
+                    }
                 }
             }
             "figcaption" -> {

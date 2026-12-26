@@ -42,6 +42,40 @@ enum class CssTextTransform {
     CAPITALIZE,
 }
 
+enum class CssLengthUnit {
+    EM,
+    PERCENT,
+    PX,
+}
+
+data class CssLength(
+    val value: Float,
+    val unit: CssLengthUnit,
+)
+
+data class PublisherImageStyle(
+    val width: CssLength? = null,
+    val maxWidth: CssLength? = null,
+    val height: CssLength? = null,
+    val maxHeight: CssLength? = null,
+    val containerWidth: CssLength? = null,
+    val containerMaxWidths: List<CssLength> = emptyList(),
+    val textAlign: BlockTextAlign? = null,
+    val marginTopEm: Float? = null,
+    val marginBottomEm: Float? = null,
+) {
+    fun isEmpty(): Boolean =
+        width == null &&
+            maxWidth == null &&
+            height == null &&
+            maxHeight == null &&
+            containerWidth == null &&
+            containerMaxWidths.isEmpty() &&
+            textAlign == null &&
+            marginTopEm == null &&
+            marginBottomEm == null
+}
+
 data class PublisherBlockStyle(
     val fontSizeScale: Float? = null,
     val fontWeight: CssFontWeight? = null,
@@ -173,6 +207,7 @@ sealed interface DocBlock {
         val isInlineGlyph: Boolean = false,
         val linkUrl: String? = null,
         val unavailableReason: ImageUnavailableReason = ImageUnavailableReason.NOT_CACHED,
+        val publisherStyle: PublisherImageStyle? = null,
     ) : DocBlock
 
     /**

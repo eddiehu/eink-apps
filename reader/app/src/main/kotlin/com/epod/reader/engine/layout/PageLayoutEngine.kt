@@ -873,6 +873,8 @@ class PageLayoutEngine(
                 }
 
                 is DocBlock.ImageBlock -> {
+                    val opts = formatting.publisherStyles
+                    val pubImg = block.publisherStyle
                     val nextCaptionParagraph = (doc.blocks.getOrNull(blockIndex + 1) as? DocBlock.Paragraph)
                         ?.takeIf { it.isCaption }
                     val followedByCaption = nextCaptionParagraph != null
@@ -889,21 +891,72 @@ class PageLayoutEngine(
                         contentWidthPx,
                         (MAX_WIDE_IMAGE_WIDTH_DP * density).roundToInt().coerceAtLeast(24),
                     )
+                    val pubConstraints = if (opts.imageSizing && !block.isInlineGlyph && pubImg != null) {
+                        resolvePublisherImageConstraints(
+                            pubImg = pubImg,
+                            contentWidthPx = contentWidthPx,
+                            wideCappedWidth = wideCappedWidth,
+                            fullPageBudgetPx = fullPageBudgetPx,
+                            bodyTextSizePx = bodyTextSizePx,
+                            density = density,
+                        )
+                    } else {
+                        null
+                    }
+                    val tallStripTargetWidthPx = if (pubConstraints != null) {
+                        var targetW = minOf(wideCappedWidth, pubConstraints.containerBoxW)
+                        pubConstraints.imgMaxW?.let { targetW = minOf(targetW, it) }
+                        pubConstraints.imgW?.let { targetW = minOf(targetW, it.roundToInt().coerceAtLeast(1)) }
+                        if (block.intrinsicWidth > 0 && block.intrinsicHeight > 0) {
+                            pubConstraints.imgMaxH?.let { mh ->
+                                val maxWFromH = floor(mh.toDouble() * block.intrinsicWidth.toDouble() / block.intrinsicHeight.toDouble())
+                                    .toInt()
+                                    .coerceAtLeast(1)
+                                targetW = minOf(targetW, maxWFromH)
+                            }
+                            pubConstraints.imgH?.let { ih ->
+                                val wFromH = floor(ih.toDouble() * block.intrinsicWidth.toDouble() / block.intrinsicHeight.toDouble())
+                                    .toInt()
+                                    .coerceAtLeast(1)
+                                targetW = minOf(targetW, wFromH)
+                            }
+                        }
+                        targetW.coerceIn(1, wideCappedWidth)
+                    } else {
+                        wideCappedWidth
+                    }
                     val fullWidthDrawHeightPx = if (!block.isInlineGlyph &&
                         block.intrinsicWidth >= TALL_IMAGE_MIN_INTRINSIC_WIDTH_PX &&
                         block.intrinsicHeight > 0
                     ) {
-                        (wideCappedWidth.toDouble() * block.intrinsicHeight.toDouble() / block.intrinsicWidth.toDouble())
+                        (tallStripTargetWidthPx.toDouble() * block.intrinsicHeight.toDouble() / block.intrinsicWidth.toDouble())
                             .roundToInt()
                     } else {
                         0
                     }
+                    val tallStripThresholdPx = (fullPageBudgetPx * TALL_IMAGE_MIN_PAGE_MULTIPLE).roundToInt()
                     val isTallStripCandidate = !block.isInlineGlyph &&
                         !block.isAnimated &&
+                        tallStripTargetWidthPx >= 24 &&
                         block.intrinsicWidth >= TALL_IMAGE_MIN_INTRINSIC_WIDTH_PX &&
                         block.intrinsicHeight > 0 &&
                         (block.intrinsicHeight.toFloat() / block.intrinsicWidth.toFloat()) >= TALL_IMAGE_MIN_ASPECT_RATIO &&
-                        fullWidthDrawHeightPx > (fullPageBudgetPx * TALL_IMAGE_MIN_PAGE_MULTIPLE).roundToInt()
+                        fullWidthDrawHeightPx > tallStripThresholdPx
+
+                    val usesCssTopMargin = opts.paragraphSpacing && pubImg?.marginTopEm != null
+                    val imgTopGapPx = if (usesCssTopMargin) {
+                        PageLayoutTextSpecBuilder.cssVerticalMarginPx(pubImg!!.marginTopEm, bodyTextSizePx)
+                    } else {
+                        paragraphGapPx
+                    }
+                    val collapseTopGap = opts.paragraphSpacing
+                    val usesCssBottomMargin = opts.paragraphSpacing && !followedByCaption && pubImg?.marginBottomEm != null
+                    val imgBottomGapPx = when {
+                        followedByCaption -> imageCaptionGapPx
+                        usesCssBottomMargin -> PageLayoutTextSpecBuilder.cssVerticalMarginPx(pubImg!!.marginBottomEm, bodyTextSizePx)
+                        else -> paragraphGapPx
+                    }
+                    val imageAlign = if (opts.alignment) pubImg?.textAlign else null
 
                     if (isTallStripCandidate) {
                         currentPage = layoutTallImageBlock(
@@ -911,15 +964,17 @@ class PageLayoutEngine(
                             blockIndex = blockIndex,
                             blockGlobalStart = blockGlobalStart,
                             blockGlobalEnd = blockGlobalEnd,
-                            wideCappedWidth = wideCappedWidth,
+                            wideCappedWidth = tallStripTargetWidthPx,
                             fullWidthDrawHeightPx = fullWidthDrawHeightPx,
                             contentLeftPx = contentLeftPx,
                             contentWidthPx = contentWidthPx,
                             contentBottomLimitPx = contentBottomLimitPx,
                             fullPageBudgetPx = fullPageBudgetPx,
-                            paragraphGapPx = paragraphGapPx,
-                            imageCaptionGapPx = imageCaptionGapPx,
-                            followedByCaption = followedByCaption,
+                            topGapPx = imgTopGapPx,
+                            bottomGapPx = imgBottomGapPx,
+                            collapseTopGap = collapseTopGap,
+                            usesCssBottomMargin = usesCssBottomMargin,
+                            imageAlign = imageAlign,
                             baseShowAltBadge = showAltBadge,
                             enableContinuousTallImageStrips = enableContinuousTallImageStrips,
                             isCancelled = isCancelled,
@@ -927,7 +982,6 @@ class PageLayoutEngine(
                             commitCurrentPageAndReset = ::commitCurrentPageAndReset,
                         )
                     } else {
-                        val topGap = if (currentPage.items.isEmpty()) 0 else paragraphGapPx
                         val (drawW, drawH) = if (block.isInlineGlyph) {
                             val glyphPx = (bodyTextSizePx * INLINE_GLYPH_SIZE_EM).roundToInt().coerceAtLeast(16)
                             computeImageDimensions(
@@ -947,11 +1001,67 @@ class PageLayoutEngine(
                             } else {
                                 wideCappedWidth
                             }.coerceAtLeast(24)
-                            computeImageDimensions(
-                                intrinsicW = block.intrinsicWidth,
-                                intrinsicH = block.intrinsicHeight,
-                                maxWidthPx = effectiveMaxImgWidth,
-                                maxHeightPx = maxImgHeight,
+                            if (pubConstraints != null) {
+                                val hasExplicitTarget = pubConstraints.imgW != null || pubConstraints.imgH != null
+                                val maxW = if (hasExplicitTarget) {
+                                    minOf(
+                                        wideCappedWidth,
+                                        pubConstraints.imgMaxW ?: wideCappedWidth,
+                                        pubConstraints.containerBoxW,
+                                    )
+                                } else {
+                                    minOf(
+                                        effectiveMaxImgWidth,
+                                        pubConstraints.imgMaxW ?: effectiveMaxImgWidth,
+                                        pubConstraints.containerBoxW,
+                                    )
+                                }.coerceAtLeast(1)
+                                val maxH = minOf(
+                                    maxImgHeight,
+                                    pubConstraints.imgMaxH ?: maxImgHeight,
+                                ).coerceAtLeast(1)
+                                if (hasExplicitTarget) {
+                                    computeExplicitPublisherImageDimensions(
+                                        intrinsicW = block.intrinsicWidth,
+                                        intrinsicH = block.intrinsicHeight,
+                                        targetW = pubConstraints.imgW,
+                                        targetH = pubConstraints.imgH,
+                                        maxW = maxW,
+                                        maxH = maxH,
+                                        density = density,
+                                    )
+                                } else {
+                                    val isNarrowedByPublisher = maxW < effectiveMaxImgWidth || maxH < maxImgHeight
+                                    val minDimPx = if (isNarrowedByPublisher) {
+                                        val proportionalFloor = (4f * density).roundToInt().coerceAtLeast(4)
+                                        minOf(proportionalFloor, maxW, maxH).coerceAtLeast(1)
+                                    } else {
+                                        24
+                                    }
+                                    computeImageDimensions(
+                                        intrinsicW = block.intrinsicWidth,
+                                        intrinsicH = block.intrinsicHeight,
+                                        maxWidthPx = maxW,
+                                        maxHeightPx = maxH,
+                                        minDimensionPx = minDimPx,
+                                    )
+                                }
+                            } else {
+                                computeImageDimensions(
+                                    intrinsicW = block.intrinsicWidth,
+                                    intrinsicH = block.intrinsicHeight,
+                                    maxWidthPx = effectiveMaxImgWidth,
+                                    maxHeightPx = maxImgHeight,
+                                )
+                            }
+                        }
+                        val topGap = if (currentPage.items.isEmpty()) {
+                            0
+                        } else {
+                            PageLayoutTextSpecBuilder.collapseCssTopGap(
+                                topGapPx = imgTopGapPx,
+                                usesCssVerticalMargins = collapseTopGap,
+                                lastCssBottomGapPx = currentPage.lastCssBottomGapPx,
                             )
                         }
                         if (currentPage.items.isNotEmpty() &&
@@ -959,8 +1069,16 @@ class PageLayoutEngine(
                         ) {
                             commitCurrentPageAndReset()
                         }
-                        val y = currentPage.cursorY + (if (currentPage.items.isEmpty()) 0 else paragraphGapPx)
-                        val x = contentLeftPx + (contentWidthPx - drawW) / 2
+                        val y = currentPage.cursorY + if (currentPage.items.isEmpty()) {
+                            0
+                        } else {
+                            PageLayoutTextSpecBuilder.collapseCssTopGap(
+                                topGapPx = imgTopGapPx,
+                                usesCssVerticalMargins = collapseTopGap,
+                                lastCssBottomGapPx = currentPage.lastCssBottomGapPx,
+                            )
+                        }
+                        val x = resolveImageHorizontalX(contentLeftPx, contentWidthPx, drawW, imageAlign)
                         currentPage.addSlice(
                             slice = PageSlice.ImageSlice(
                                 blockIndex = blockIndex,
@@ -981,9 +1099,9 @@ class PageLayoutEngine(
                             ),
                             charStart = blockGlobalStart,
                             charEnd = blockGlobalEnd,
-                            nextCursorY = y + drawH + (if (followedByCaption) imageCaptionGapPx else paragraphGapPx),
+                            nextCursorY = y + drawH + imgBottomGapPx,
                         )
-                        currentPage.lastCssBottomGapPx = 0
+                        currentPage.lastCssBottomGapPx = if (usesCssBottomMargin) imgBottomGapPx else 0
                     }
                 }
 
@@ -1483,9 +1601,11 @@ class PageLayoutEngine(
         contentWidthPx: Int,
         contentBottomLimitPx: Int,
         fullPageBudgetPx: Int,
-        paragraphGapPx: Int,
-        imageCaptionGapPx: Int,
-        followedByCaption: Boolean,
+        topGapPx: Int,
+        bottomGapPx: Int,
+        collapseTopGap: Boolean,
+        usesCssBottomMargin: Boolean,
+        imageAlign: BlockTextAlign?,
         baseShowAltBadge: Boolean,
         enableContinuousTallImageStrips: Boolean,
         isCancelled: () -> Boolean,
@@ -1493,7 +1613,15 @@ class PageLayoutEngine(
         commitCurrentPageAndReset: () -> PageBuilder,
     ): PageBuilder {
         var page = currentPage
-        val topGapIfSharing = if (page.items.isEmpty()) 0 else paragraphGapPx
+        val topGapIfSharing = if (page.items.isEmpty()) {
+            0
+        } else {
+            PageLayoutTextSpecBuilder.collapseCssTopGap(
+                topGapPx = topGapPx,
+                usesCssVerticalMargins = collapseTopGap,
+                lastCssBottomGapPx = page.lastCssBottomGapPx,
+            )
+        }
         val remainingOnCurrentPage = contentBottomLimitPx - (page.cursorY + topGapIfSharing)
         val minFirstStripSpace = (fullPageBudgetPx * TALL_IMAGE_START_REMAINING_FRACTION)
             .roundToInt()
@@ -1511,10 +1639,11 @@ class PageLayoutEngine(
         val advanceFactor = if (enableContinuousTallImageStrips) 1.0 else (1.0 - TALL_IMAGE_OVERLAP_FRACTION)
         val maxTotalDrawHAtCap = (MAX_TALL_IMAGE_STRIPS.toDouble() * normalStripMaxH.toDouble() * advanceFactor)
             .coerceAtLeast(normalStripMaxH.toDouble())
+        val minStripW = minOf(24, wideCappedWidth).coerceAtLeast(1)
         val stripDrawW = if (fullWidthDrawHeightPx.toDouble() > maxTotalDrawHAtCap) {
             (wideCappedWidth.toDouble() * (maxTotalDrawHAtCap / fullWidthDrawHeightPx.toDouble()))
                 .roundToInt()
-                .coerceIn(24, wideCappedWidth)
+                .coerceIn(minStripW, wideCappedWidth)
         } else {
             wideCappedWidth
         }
@@ -1522,7 +1651,15 @@ class PageLayoutEngine(
         val intrinsicW = block.intrinsicWidth
         val intrinsicH = block.intrinsicHeight
         val pixelsPerSrcPx = stripDrawW.toDouble() / intrinsicW.toDouble()
-        val firstStripTopGap = if (page.items.isEmpty()) 0 else paragraphGapPx
+        val firstStripTopGap = if (page.items.isEmpty()) {
+            0
+        } else {
+            PageLayoutTextSpecBuilder.collapseCssTopGap(
+                topGapPx = topGapPx,
+                usesCssVerticalMargins = collapseTopGap,
+                lastCssBottomGapPx = page.lastCssBottomGapPx,
+            )
+        }
         val firstStripAvailH = (contentBottomLimitPx - (page.cursorY + firstStripTopGap)).coerceAtLeast(1)
 
         val planned = ArrayList<PlannedImageStrip>()
@@ -1686,14 +1823,14 @@ class PageLayoutEngine(
                 page = commitCurrentPageAndReset()
             }
             val y = if (stripIdx == 0) {
-                page.cursorY + (if (page.items.isEmpty()) 0 else paragraphGapPx)
+                page.cursorY + firstStripTopGap
             } else {
                 page.cursorY
             }
-            val x = contentLeftPx + (contentWidthPx - strip.drawWidthPx) / 2
+            val x = resolveImageHorizontalX(contentLeftPx, contentWidthPx, strip.drawWidthPx, imageAlign)
             val isLastStrip = stripIdx == planned.lastIndex
             val nextCursorY = if (isLastStrip) {
-                y + strip.drawHeightPx + (if (followedByCaption) imageCaptionGapPx else paragraphGapPx)
+                y + strip.drawHeightPx + bottomGapPx
             } else {
                 y + strip.drawHeightPx
             }
@@ -1744,9 +1881,114 @@ class PageLayoutEngine(
                 charEnd = stripCharEnd,
                 nextCursorY = nextCursorY,
             )
-            page.lastCssBottomGapPx = 0
+            page.lastCssBottomGapPx = if (isLastStrip && usesCssBottomMargin) bottomGapPx else 0
         }
         return page
+    }
+
+    private data class ResolvedPublisherImageConstraints(
+        val containerBoxW: Int,
+        val imgW: Float?,
+        val imgMaxW: Int?,
+        val imgH: Float?,
+        val imgMaxH: Int?,
+    )
+
+    private fun resolveCssLengthPx(
+        length: CssLength,
+        percentBasePx: Int,
+        bodyTextSizePx: Float,
+        density: Float,
+    ): Float = when (length.unit) {
+        CssLengthUnit.EM -> length.value * bodyTextSizePx
+        CssLengthUnit.PERCENT -> length.value * percentBasePx.toFloat()
+        CssLengthUnit.PX -> length.value * density
+    }.coerceAtLeast(1f)
+
+    private fun resolvePublisherImageConstraints(
+        pubImg: PublisherImageStyle,
+        contentWidthPx: Int,
+        wideCappedWidth: Int,
+        fullPageBudgetPx: Int,
+        bodyTextSizePx: Float,
+        density: Float,
+    ): ResolvedPublisherImageConstraints {
+        var containerBoxW = contentWidthPx
+        pubImg.containerWidth?.let { cw ->
+            val resolved = resolveCssLengthPx(cw, contentWidthPx, bodyTextSizePx, density).roundToInt()
+            containerBoxW = minOf(containerBoxW, resolved)
+        }
+        for (cmw in pubImg.containerMaxWidths) {
+            val resolved = resolveCssLengthPx(cmw, contentWidthPx, bodyTextSizePx, density).roundToInt()
+            containerBoxW = minOf(containerBoxW, resolved)
+        }
+        containerBoxW = containerBoxW.coerceIn(1, wideCappedWidth)
+
+        val imgW = pubImg.width?.let { resolveCssLengthPx(it, containerBoxW, bodyTextSizePx, density) }
+        val imgMaxW = pubImg.maxWidth?.let {
+            resolveCssLengthPx(it, containerBoxW, bodyTextSizePx, density).roundToInt().coerceAtLeast(1)
+        }
+        val imgH = pubImg.height?.let { resolveCssLengthPx(it, fullPageBudgetPx, bodyTextSizePx, density) }
+        val imgMaxH = pubImg.maxHeight?.let {
+            resolveCssLengthPx(it, fullPageBudgetPx, bodyTextSizePx, density).roundToInt().coerceAtLeast(1)
+        }
+        return ResolvedPublisherImageConstraints(
+            containerBoxW = containerBoxW,
+            imgW = imgW,
+            imgMaxW = imgMaxW,
+            imgH = imgH,
+            imgMaxH = imgMaxH,
+        )
+    }
+
+    private fun computeExplicitPublisherImageDimensions(
+        intrinsicW: Int,
+        intrinsicH: Int,
+        targetW: Float?,
+        targetH: Float?,
+        maxW: Int,
+        maxH: Int,
+        density: Float,
+    ): Pair<Int, Int> {
+        val safeMaxW = maxW.coerceAtLeast(1)
+        val safeMaxH = maxH.coerceAtLeast(1)
+        val baseW = (if (intrinsicW > 0) intrinsicW else safeMaxW).toFloat().coerceAtLeast(1f)
+        val baseH = (if (intrinsicH > 0) intrinsicH else ((safeMaxW * 3) / 4).coerceAtLeast(1)).toFloat().coerceAtLeast(1f)
+
+        var scale = when {
+            targetW != null && targetH != null -> minOf(targetW / baseW, targetH / baseH)
+            targetW != null -> targetW / baseW
+            targetH != null -> targetH / baseH
+            else -> minOf(safeMaxW / baseW, safeMaxH / baseH)
+        }
+        val maxScale = minOf(safeMaxW / baseW, safeMaxH / baseH)
+        if (scale > maxScale) {
+            scale = maxScale
+        }
+        val minAxisPx = (4f * density).roundToInt().coerceAtLeast(4).toFloat()
+        val maxBaseAxis = maxOf(baseW, baseH)
+        if (maxBaseAxis * scale < minAxisPx) {
+            val minScale = minAxisPx / maxBaseAxis
+            scale = minOf(maxOf(scale, minScale), maxScale)
+        }
+        val w = (baseW * scale).roundToInt().coerceIn(1, safeMaxW)
+        val h = (baseH * scale).roundToInt().coerceIn(1, safeMaxH)
+        return w to h
+    }
+
+    private fun resolveImageHorizontalX(
+        contentLeftPx: Int,
+        contentWidthPx: Int,
+        drawWidthPx: Int,
+        textAlign: BlockTextAlign?,
+    ): Int {
+        if (drawWidthPx >= contentWidthPx) return contentLeftPx
+        return when (textAlign) {
+            BlockTextAlign.LEFT -> contentLeftPx
+            BlockTextAlign.RIGHT -> contentLeftPx + contentWidthPx - drawWidthPx
+            BlockTextAlign.CENTER, BlockTextAlign.JUSTIFY, null ->
+                contentLeftPx + (contentWidthPx - drawWidthPx) / 2
+        }
     }
 
     private fun estimateEmbedTitleLines(title: String?, innerWidthPx: Int, titleTextSizePx: Float): Int {
@@ -1768,7 +2010,7 @@ class PageLayoutEngine(
         val minW = minOf(minDimensionPx, safeMaxW).coerceAtLeast(1)
         val minH = minOf(minDimensionPx, safeMaxH).coerceAtLeast(1)
         val baseW = if (intrinsicW > 0) intrinsicW else safeMaxW
-        val baseH = if (intrinsicH > 0) intrinsicH else (safeMaxW * 3) / 4
+        val baseH = if (intrinsicH > 0) intrinsicH else ((safeMaxW * 3) / 4).coerceAtLeast(1)
         val scaleW = safeMaxW.toFloat() / baseW.toFloat()
         val scaleH = safeMaxH.toFloat() / baseH.toFloat()
         val isTinyIcon = intrinsicW in 1..63 && intrinsicH in 1..63

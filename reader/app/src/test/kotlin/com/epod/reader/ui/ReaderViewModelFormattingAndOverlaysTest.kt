@@ -580,9 +580,11 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
     @Test
     fun bookPublisherStyleOverrides_repaginateLiveAndIsolatePerBookAndArticlesStayOff() = runTest(testDispatcher) {
         assertEquals("All", PublisherStyleOptions.ALL_ON.summaryLabel())
-        assertEquals("6/7", PublisherStyleOptions.DEFAULT.summaryLabel())
+        assertEquals("7/8", PublisherStyleOptions.DEFAULT.summaryLabel())
         assertEquals("Off", PublisherStyleOptions.ALL_OFF.summaryLabel())
-        assertEquals("4/7", PublisherStyleOptions(firstLineIndent = false, alignment = false).summaryLabel())
+        assertEquals("5/8", PublisherStyleOptions(firstLineIndent = false, alignment = false).summaryLabel())
+        assertTrue(PublisherStyleOptions.DEFAULT.imageSizing)
+        assertFalse(PublisherStyleOptions.ALL_OFF.imageSizing)
 
         val epubFileA = File(tempDir, "book_a.epub").apply { writeBytes(buildMinimalEpubBytes()) }
         val epubFileB = File(tempDir, "book_b.epub").apply { writeBytes(buildMinimalEpubBytes()) }
@@ -627,7 +629,7 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         val initialPaginatedA = harness.viewModel.uiState.value.paginatedDocument
 
         // Override Book A -> live repagination + flag set
-        val overrideA = PublisherStyleOptions(firstLineIndent = false, textSizing = false)
+        val overrideA = PublisherStyleOptions(firstLineIndent = false, textSizing = false, imageSizing = false)
         harness.viewModel.setActiveBookPublisherStyles(overrideA)
         advanceUntilIdle()
         assertEquals(overrideA, harness.viewModel.uiState.value.formatting.publisherStyles)
@@ -661,12 +663,14 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertEquals(overrideA, harness.viewModel.uiState.value.formatting.publisherStyles)
+        assertFalse(harness.viewModel.uiState.value.formatting.publisherStyles.imageSizing)
         assertTrue(harness.viewModel.uiState.value.hasActiveBookStyleOverride)
 
         // Reset Book A -> restores default
         harness.viewModel.resetActiveBookPublisherStyles()
         advanceUntilIdle()
         assertEquals(PublisherStyleOptions.DEFAULT, harness.viewModel.uiState.value.formatting.publisherStyles)
+        assertTrue(harness.viewModel.uiState.value.formatting.publisherStyles.imageSizing)
         assertFalse(harness.viewModel.uiState.value.hasActiveBookStyleOverride)
 
         // Open Article C -> ALL_OFF and mutators are ignored
@@ -675,9 +679,11 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertEquals(PublisherStyleOptions.ALL_OFF, harness.viewModel.uiState.value.formatting.publisherStyles)
+        assertFalse(harness.viewModel.uiState.value.formatting.publisherStyles.imageSizing)
         harness.viewModel.setActiveBookPublisherStyles(PublisherStyleOptions.DEFAULT)
         advanceUntilIdle()
         assertEquals(PublisherStyleOptions.ALL_OFF, harness.viewModel.uiState.value.formatting.publisherStyles)
+        assertFalse(harness.viewModel.uiState.value.formatting.publisherStyles.imageSizing)
     }
 
     @Test

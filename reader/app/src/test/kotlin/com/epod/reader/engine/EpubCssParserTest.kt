@@ -325,4 +325,132 @@ class EpubCssParserTest {
         assertEquals(w2, w3)
         assertEquals(1, span.metricsComputationCount)
     }
+
+    @Test
+    fun parseDimensions_unitsClampingAndInvalidRejection() {
+        val css = """
+            .em-rem { width: 2.5em; max-width: 10rem; height: 0.2em; max-height: 100rem; }
+            .pct-vw-vh { width: 35%; max-width: 80vw; height: 25%; max-height: 60vh; }
+            .cross-axis { width: 50vh; max-width: 50vh; height: 50vw; max-height: 50vw; }
+            .abs-units { width: 120px; max-width: 75pt; height: 1.5in; max-height: 2.54cm; }
+            .mm-unit { width: 25.4mm; }
+            .clamped { width: 0.01em; max-width: 500%; height: 0.2px; max-height: 9999px; }
+            .invalid-zero { width: 0; max-width: 0px; height: -2em; max-height: -10%; }
+            .invalid-expr { width: calc(50% - 10px); max-width: NaNpx; height: Infinityem; max-height: 10dvh; }
+            .invalid-suffix { width: 10fpx; height: 20ex; }
+            img.height-only { height: 0.2em; }
+        """.trimIndent()
+
+        val sheet = EpubCssParser.parse(css)
+
+        val emRem = sheet.resolve("img", setOf("em-rem"))
+        assertEquals(CssLength(2.5f, CssLengthUnit.EM), emRem.width)
+        assertEquals(CssLength(10f, CssLengthUnit.EM), emRem.maxWidth)
+        assertEquals(CssLength(0.2f, CssLengthUnit.EM), emRem.height)
+        assertEquals(CssLength(60f, CssLengthUnit.EM), emRem.maxHeight)
+
+        val pct = sheet.resolve("img", setOf("pct-vw-vh"))
+        assertEquals(CssLength(0.35f, CssLengthUnit.PERCENT), pct.width)
+        assertEquals(CssLength(0.80f, CssLengthUnit.PERCENT), pct.maxWidth)
+        assertEquals(CssLength(0.25f, CssLengthUnit.PERCENT), pct.height)
+        assertEquals(CssLength(0.60f, CssLengthUnit.PERCENT), pct.maxHeight)
+
+        val cross = sheet.resolve("img", setOf("cross-axis"))
+        assertNull(cross.width)
+        assertNull(cross.maxWidth)
+        assertNull(cross.height)
+        assertNull(cross.maxHeight)
+
+        val abs = sheet.resolve("img", setOf("abs-units"))
+        assertEquals(120f, abs.width!!.value, 0.01f)
+        assertEquals(CssLengthUnit.PX, abs.width!!.unit)
+        assertEquals(100f, abs.maxWidth!!.value, 0.01f) // 75pt * 4/3 = 100px
+        assertEquals(144f, abs.height!!.value, 0.01f) // 1.5in * 96 = 144px
+        assertEquals(96f, abs.maxHeight!!.value, 0.01f) // 2.54cm = 96px
+
+        val mm = sheet.resolve("img", setOf("mm-unit"))
+        assertEquals(96f, mm.width!!.value, 0.01f) // 25.4mm = 96px
+        assertEquals(CssLengthUnit.PX, mm.width!!.unit)
+
+        val clamped = sheet.resolve("img", setOf("clamped"))
+        assertEquals(CssLength(0.05f, CssLengthUnit.EM), clamped.width)
+        assertEquals(CssLength(1.0f, CssLengthUnit.PERCENT), clamped.maxWidth)
+        assertEquals(CssLength(1f, CssLengthUnit.PX), clamped.height)
+        assertEquals(CssLength(4096f, CssLengthUnit.PX), clamped.maxHeight)
+
+        val invZero = sheet.resolve("img", setOf("invalid-zero"))
+        assertNull(invZero.width)
+        assertNull(invZero.maxWidth)
+        assertNull(invZero.height)
+        assertNull(invZero.maxHeight)
+
+        val invExpr = sheet.resolve("img", setOf("invalid-expr"))
+        assertNull(invExpr.width)
+        assertNull(invExpr.maxWidth)
+        assertNull(invExpr.height)
+        assertNull(invExpr.maxHeight)
+
+        val invSuffix = sheet.resolve("img", setOf("invalid-suffix"))
+        assertNull(invSuffix.width)
+        assertNull(invSuffix.height)
+
+        val heightOnly = sheet.resolve("img", setOf("height-only"))
+        assertEquals(CssLength(0.2f, CssLengthUnit.EM), heightOnly.height)
+    }
+
+    @Test
+    fun parseDimensions_specificityImportantAndAutoNoneOverrides() {
+        val css = """
+            img.fill { width: 100%; max-width: 80%; height: 2em; max-height: 50%; }
+            img.locked { width: 40% !important; max-width: 60% !important; }
+            img.fallback { width: 50%; width: calc(100% - 10px); }
+        """.trimIndent()
+        val sheet = EpubCssParser.parse(css)
+
+        val base = sheet.resolve("img", setOf("fill"))
+        assertEquals(CssLength(1.0f, CssLengthUnit.PERCENT), base.width)
+        assertEquals(CssLength(0.8f, CssLengthUnit.PERCENT), base.maxWidth)
+        assertEquals(CssLength(2.0f, CssLengthUnit.EM), base.height)
+        assertEquals(CssLength(0.5f, CssLengthUnit.PERCENT), base.maxHeight)
+
+        // Explicit inline auto/none clears lower-specificity rules
+        val cleared = sheet.resolve(
+            tag = "img",
+            classes = setOf("fill"),
+            inlineStyle = "width: auto; max-width: none; height: auto; max-height: none;",
+        )
+        assertNull(cleared.width)
+        assertNull(cleared.maxWidth)
+        assertNull(cleared.height)
+        assertNull(cleared.maxHeight)
+        assertTrue(cleared.widthExplicitAuto)
+        assertTrue(cleared.heightExplicitAuto)
+
+        // Invalid keyword for property (width: none, max-width: auto, height: none, max-height: auto) is rejected
+        val invalidKeywords = sheet.resolve(
+            tag = "img",
+            classes = setOf("fill"),
+            inlineStyle = "width: none; max-width: auto; height: none; max-height: auto;",
+        )
+        assertEquals(CssLength(1.0f, CssLengthUnit.PERCENT), invalidKeywords.width)
+        assertEquals(CssLength(0.8f, CssLengthUnit.PERCENT), invalidKeywords.maxWidth)
+        assertEquals(CssLength(2.0f, CssLengthUnit.EM), invalidKeywords.height)
+        assertEquals(CssLength(0.5f, CssLengthUnit.PERCENT), invalidKeywords.maxHeight)
+        assertTrue(!invalidKeywords.widthExplicitAuto)
+        assertTrue(!invalidKeywords.heightExplicitAuto)
+
+        // Stylesheet !important beats non-important inline auto; inline !important beats stylesheet !important
+        val imp = sheet.resolve(
+            tag = "img",
+            classes = setOf("locked"),
+            inlineStyle = "width: auto; max-width: none !important;",
+        )
+        assertEquals(CssLength(0.4f, CssLengthUnit.PERCENT), imp.width)
+        assertNull(imp.maxWidth)
+        assertTrue(!imp.widthExplicitAuto)
+
+        // Invalid declaration does not overwrite earlier valid declaration
+        val fallback = sheet.resolve("img", setOf("fallback"))
+        assertEquals(CssLength(0.5f, CssLengthUnit.PERCENT), fallback.width)
+    }
 }

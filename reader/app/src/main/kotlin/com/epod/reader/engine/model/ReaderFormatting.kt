@@ -133,6 +133,7 @@ data class PublisherStyleOptions(
     val paragraphSpacing: Boolean = false,
     val blockIndents: Boolean = true,
     val firstLineIndent: Boolean = true,
+    val imageSizing: Boolean = true,
 ) {
     val enabledCount: Int
         get() = listOf(
@@ -143,6 +144,7 @@ data class PublisherStyleOptions(
             paragraphSpacing,
             blockIndents,
             firstLineIndent,
+            imageSizing,
         ).count { it }
 
     val allEnabled: Boolean
@@ -152,7 +154,8 @@ data class PublisherStyleOptions(
             alignment &&
             paragraphSpacing &&
             blockIndents &&
-            firstLineIndent
+            firstLineIndent &&
+            imageSizing
 
     val allDisabled: Boolean
         get() = !textSizing &&
@@ -161,12 +164,13 @@ data class PublisherStyleOptions(
             !alignment &&
             !paragraphSpacing &&
             !blockIndents &&
-            !firstLineIndent
+            !firstLineIndent &&
+            !imageSizing
 
     fun summaryLabel(): String = when {
         allEnabled -> "All"
         allDisabled -> "Off"
-        else -> "$enabledCount/7"
+        else -> "$enabledCount/8"
     }
 
     companion object {
@@ -179,6 +183,7 @@ data class PublisherStyleOptions(
             paragraphSpacing = true,
             blockIndents = true,
             firstLineIndent = true,
+            imageSizing = true,
         )
         val ALL_OFF = PublisherStyleOptions(
             textSizing = false,
@@ -188,6 +193,7 @@ data class PublisherStyleOptions(
             paragraphSpacing = false,
             blockIndents = false,
             firstLineIndent = false,
+            imageSizing = false,
         )
     }
 }
