@@ -202,6 +202,7 @@ data class ReaderFormatting(
     val dualPane: Boolean = false,
     val fontId: String = fontFamily.defaultFontId,
     val fontWeight: EInkFontWeight = EInkFontWeight.REGULAR,
+    val fontWidthPercent: Int? = null,
     val customFontGeneration: Long = 0L,
     val publisherStyles: PublisherStyleOptions = PublisherStyleOptions.DEFAULT,
 ) {
@@ -233,6 +234,7 @@ data class ReaderFormatting(
             fontId: String = fontFamily.defaultFontId,
             fontWeight: EInkFontWeight = EInkFontWeight.REGULAR,
             customFontGeneration: Long = 0L,
+            fontWidthPercent: Int? = null,
         ): ReaderFormatting = when (bucket) {
             DisplayConfigBucket.COMPACT_PORTRAIT -> ReaderFormatting(
                 fontFamily = fontFamily,
@@ -244,6 +246,7 @@ data class ReaderFormatting(
                 dualPane = false,
                 fontId = fontId,
                 fontWeight = fontWeight,
+                fontWidthPercent = fontWidthPercent,
                 customFontGeneration = customFontGeneration,
             )
             DisplayConfigBucket.COMPACT_LANDSCAPE -> ReaderFormatting(
@@ -256,6 +259,7 @@ data class ReaderFormatting(
                 dualPane = false,
                 fontId = fontId,
                 fontWeight = fontWeight,
+                fontWidthPercent = fontWidthPercent,
                 customFontGeneration = customFontGeneration,
             )
             DisplayConfigBucket.EXPANDED_PORTRAIT -> ReaderFormatting(
@@ -268,6 +272,7 @@ data class ReaderFormatting(
                 dualPane = false,
                 fontId = fontId,
                 fontWeight = fontWeight,
+                fontWidthPercent = fontWidthPercent,
                 customFontGeneration = customFontGeneration,
             )
             DisplayConfigBucket.EXPANDED_LANDSCAPE -> ReaderFormatting(
@@ -280,6 +285,7 @@ data class ReaderFormatting(
                 dualPane = true,
                 fontId = fontId,
                 fontWeight = fontWeight,
+                fontWidthPercent = fontWidthPercent,
                 customFontGeneration = customFontGeneration,
             )
         }

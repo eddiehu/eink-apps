@@ -303,10 +303,16 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertEquals(EInkFontWeight.SEMIBOLD, EInkFontWeight.fromStorageKey("600"))
         assertEquals(EInkFontWeight.SEMIBOLD, EInkFontWeight.fromStorageKey("  SemiBold  "))
 
-        // Verify opsz and wdth on bundled variable fonts and variation formatting
+        // Verify opsz and wdth ranges on bundled variable fonts and variation formatting
         val expectedOpsz = mapOf("literata" to 15f, "inter" to 15f)
-        val expectedWdth = mapOf("noto_serif" to 90f, "roboto" to 90f)
+        val expectedWidthRanges = mapOf(
+            "noto_serif" to EInkFontWidthRange(65, 100, 100),
+            "roboto" to EInkFontWidthRange(75, 100, 100),
+        )
         for (font in bundled) {
+            val expectedRange = expectedWidthRanges[font.id]
+            assertEquals("Unexpected family widthRange for ${font.id}", expectedRange, font.widthRange)
+            assertEquals(expectedRange != null, font.supportsWidth)
             val src = font.source
             if (src is EInkFontSource.VariableResources) {
                 val opsz = expectedOpsz[font.id]
@@ -315,16 +321,13 @@ class OpenTypeTableSnifferAndCatalogTest {
                 } else {
                     assertNull("Expected null opticalSize for ${font.id}", src.opticalSize)
                 }
-                val wdth = expectedWdth[font.id]
-                if (wdth != null) {
-                    assertEquals("Expected width=$wdth for ${font.id}", wdth, src.width!!, 0.01f)
-                } else {
-                    assertNull("Expected null width for ${font.id}", src.width)
-                }
+                assertEquals("Unexpected source widthRange for ${font.id}", expectedRange, src.widthRange)
             }
         }
 
         assertEquals("'wght' 500", buildFontVariationSettingsString(weight = 500))
+        assertEquals("'wdth' 85", buildFontVariationSettingsString(weight = null, width = 85f))
+        assertEquals("", buildFontVariationSettingsString(weight = null, width = null))
         assertEquals("'wght' 400, 'opsz' 15", buildFontVariationSettingsString(weight = 400, opticalSize = 15f))
         assertEquals("'wght' 500, 'opsz' 15.5", buildFontVariationSettingsString(weight = 500, opticalSize = 15.5f))
         assertEquals("'wght' 600, 'wdth' 90", buildFontVariationSettingsString(weight = 600, width = 90f))
@@ -447,7 +450,15 @@ class OpenTypeTableSnifferAndCatalogTest {
 
         assertEquals(FontFamily.Serif, buildEInkTypography(EInkFontSelection("system_serif", EInkFontWeight.REGULAR)).body.fontFamily)
         assertEquals(FontFamily.SansSerif, buildEInkTypography(EInkFontSelection("system_sans", EInkFontWeight.REGULAR)).body.fontFamily)
-        assertEquals(FontFamily.Monospace, buildEInkTypography(EInkFontSelection("system_mono", EInkFontWeight.REGULAR)).body.fontFamily)
+        // Legacy bundled system_mono / hack fall back to DEFAULT_UI_FONT_ID (Lato)
+        assertEquals(
+            defaultTypo.body.fontFamily,
+            buildEInkTypography(EInkFontSelection("system_mono", EInkFontWeight.REGULAR)).body.fontFamily,
+        )
+        assertEquals(
+            defaultTypo.body.fontFamily,
+            buildEInkTypography(EInkFontSelection("hack", EInkFontWeight.REGULAR)).body.fontFamily,
+        )
 
         // UI / REGULAR mode keeps distinct Normal (400) vs Medium (500) vs Bold (700) faces for StaticResources
         val sixFaceStatic = EInkFontFamily(
@@ -741,27 +752,32 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertEquals(ResolvedVariableTypefaceSpec(literataSrc.uprightVfRes, 800, false, "'wght' 800, 'opsz' 15", Typeface.NORMAL), litSemiBold)
 
         val notoSrc = EInkFontCatalog.findById("noto_serif")!!.source as EInkFontSource.VariableResources
+        assertEquals(EInkFontWidthRange(65, 100, 100), notoSrc.widthRange)
         assertEquals(
-            ResolvedVariableTypefaceSpec(notoSrc.uprightVfRes, 600, false, "'wght' 600, 'wdth' 90", Typeface.NORMAL),
+            ResolvedVariableTypefaceSpec(notoSrc.uprightVfRes, 600, false, "'wght' 600, 'wdth' 100", Typeface.NORMAL),
             resolveVariableResourceSpec(notoSrc, EInkFontWeight.SEMIBOLD, isBold = false, isItalic = false),
         )
         assertEquals(
-            ResolvedVariableTypefaceSpec(notoSrc.italicVfRes, 800, true, "'wght' 800, 'wdth' 90", Typeface.NORMAL),
-            resolveVariableResourceSpec(notoSrc, EInkFontWeight.SEMIBOLD, isBold = true, isItalic = true),
+            ResolvedVariableTypefaceSpec(notoSrc.uprightVfRes, 600, false, "'wght' 600, 'wdth' 85", Typeface.NORMAL),
+            resolveVariableResourceSpec(notoSrc, EInkFontWeight.SEMIBOLD, isBold = false, isItalic = false, preferredWidthPercent = 85),
+        )
+        assertEquals(
+            ResolvedVariableTypefaceSpec(notoSrc.italicVfRes, 800, true, "'wght' 800, 'wdth' 65", Typeface.NORMAL),
+            resolveVariableResourceSpec(notoSrc, EInkFontWeight.SEMIBOLD, isBold = true, isItalic = true, preferredWidthPercent = 50),
         )
 
         val robotoSrc = EInkFontCatalog.findById("roboto")!!.source as EInkFontSource.VariableResources
         assertEquals(100, robotoSrc.minWeight)
         assertEquals(900, robotoSrc.maxWeight)
-        assertEquals(90f, robotoSrc.width!!, 0.01f)
+        assertEquals(EInkFontWidthRange(75, 100, 100), robotoSrc.widthRange)
         assertNull(robotoSrc.opticalSize)
         assertEquals(
-            ResolvedVariableTypefaceSpec(robotoSrc.uprightVfRes, 600, false, "'wght' 600, 'wdth' 90", Typeface.NORMAL),
+            ResolvedVariableTypefaceSpec(robotoSrc.uprightVfRes, 600, false, "'wght' 600, 'wdth' 100", Typeface.NORMAL),
             resolveVariableResourceSpec(robotoSrc, EInkFontWeight.SEMIBOLD, isBold = false, isItalic = false),
         )
         assertEquals(
-            ResolvedVariableTypefaceSpec(robotoSrc.italicVfRes, 800, true, "'wght' 800, 'wdth' 90", Typeface.NORMAL),
-            resolveVariableResourceSpec(robotoSrc, EInkFontWeight.SEMIBOLD, isBold = true, isItalic = true),
+            ResolvedVariableTypefaceSpec(robotoSrc.italicVfRes, 800, true, "'wght' 800, 'wdth' 80", Typeface.NORMAL),
+            resolveVariableResourceSpec(robotoSrc, EInkFontWeight.SEMIBOLD, isBold = true, isItalic = true, preferredWidthPercent = 80),
         )
 
         // Variable bold stepping: SEMIBOLD body steps bold to 800 when maxWeight >= 800, else clamps to maxWeight
@@ -770,10 +786,10 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertEquals(800, resolveVariableBoldWeight(EInkFontWeight.SEMIBOLD, 100, 900))
         assertEquals(800, resolveVariableBoldWeight(EInkFontWeight.SEMIBOLD, 200, 800))
         assertEquals(700, resolveVariableBoldWeight(EInkFontWeight.SEMIBOLD, 100, 750))
-        val semiSlots900 = resolveVariableResourceSlots(robotoSrc, EInkFontWeight.SEMIBOLD)
+        val semiSlots900 = resolveVariableResourceSlots(robotoSrc, EInkFontWeight.SEMIBOLD, preferredWidthPercent = 85)
         assertEquals(listOf(400, 500, 600, 700, 400, 500, 600, 700), semiSlots900.map { it.slotWeight })
         assertEquals(listOf(600, 600, 700, 800, 600, 600, 700, 800), semiSlots900.map { it.variationWeight })
-        assertTrue(semiSlots900.all { it.width == 90f && it.opticalSize == null })
+        assertTrue(semiSlots900.all { it.width == 85f && it.opticalSize == null })
         val vf700Src = EInkFontSource.VariableResources(uprightVfRes = 202, minWeight = 300, maxWeight = 700, supportsSemiBold = true)
         val semiSlots700 = resolveVariableResourceSlots(vf700Src, EInkFontWeight.SEMIBOLD)
         assertEquals(listOf(600, 600, 700, 700), semiSlots700.map { it.variationWeight })
@@ -1137,6 +1153,165 @@ class OpenTypeTableSnifferAndCatalogTest {
         val vfSemiFamily = OpenTypeTableSniffer.groupFontFilesIntoFamilies(listOf(vfSemi)).single()
         assertTrue(vfSemiFamily.supportsMedium)
         assertTrue(vfSemiFamily.supportsSemiBold)
+    }
+
+    @Test
+    fun widthRange_snifferFvarWdth_customSlotsCacheKeysAndMonoPolicy_workEndToEnd() {
+        // 1. EInkFontWidth & EInkFontWidthRange math & bounds
+        assertEquals(25, EInkFontWidth.normalizePercent(5))
+        assertEquals(25, EInkFontWidth.normalizePercent(27))
+        assertEquals(30, EInkFontWidth.normalizePercent(28))
+        assertEquals(100, EInkFontWidth.normalizePercent(100))
+        assertEquals(200, EInkFontWidth.normalizePercent(250))
+        assertEquals("85%", EInkFontWidth.formatPercent(85))
+
+        val notoRange = EInkFontWidthRange.fromAxisBounds(62.5f, 100f, 100f)!!
+        assertEquals(EInkFontWidthRange(65, 100, 100), notoRange)
+        assertEquals(100, notoRange.effectivePercent(null))
+        assertEquals(85, notoRange.effectivePercent(87))
+        assertEquals(65, notoRange.effectivePercent(40))
+        assertEquals(100, notoRange.effectivePercent(130))
+        assertEquals(95, notoRange.stepPercent(100, -1))
+        assertEquals(100, notoRange.stepPercent(100, +1))
+        assertEquals(65, notoRange.stepPercent(65, -1))
+
+        assertEquals(EInkFontWidthRange(75, 100, 100), EInkFontWidthRange.fromAxisBounds(75f, 100f, 100f))
+        assertEquals(EInkFontWidthRange(25, 200, 100), EInkFontWidthRange.fromAxisBounds(10f, 300f, 100f))
+        assertEquals(EInkFontWidthRange(80, 120, 100), EInkFontWidthRange.fromAxisBounds(80f, 120f, Float.NaN))
+        assertEquals(EInkFontWidthRange(110, 140, 110), EInkFontWidthRange.fromAxisBounds(110f, 140f, 90f))
+        assertNull(EInkFontWidthRange.fromAxisBounds(Float.NaN, 100f))
+        assertNull(EInkFontWidthRange.fromAxisBounds(0f, 100f))
+        assertNull(EInkFontWidthRange.fromAxisBounds(100f, 100f))
+        assertNull(EInkFontWidthRange.fromAxisBounds(72f, 74f))
+        assertNull(EInkFontWidthRange.fromAxisBounds(250f, 300f))
+        assertNull(EInkFontWidthRange.fromAxisBounds(1e20f, 2e20f))
+
+        // 2. Selectable categories & mono fallback policy
+        assertEquals(listOf(EInkFontCategory.SERIF, EInkFontCategory.SANS), EInkFontCatalog.selectableCategories)
+        assertEquals("lato", EInkFontCatalog.resolveSelectableOrFallback("hack", fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID).id)
+        assertEquals("lato", EInkFontCatalog.resolveSelectableOrFallback("system_mono", fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID).id)
+        assertEquals("literata", EInkFontCatalog.resolveSelectableOrFallback("hack", fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID).id)
+        assertEquals("literata", EInkFontCatalog.resolveSelectableOrFallback("system_mono", fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID).id)
+        assertEquals("lato", EInkFontCatalog.resolveSelectableOrFallback("hack", fallbackId = EInkFontCatalog.DEFAULT_READING_MONO_ID).id)
+        // Internal resolveOrFallback still finds bundled hack for code blocks
+        assertEquals("hack", EInkFontCatalog.resolveOrFallback("hack", fallbackId = EInkFontCatalog.DEFAULT_READING_MONO_ID).id)
+
+        val userMono = EInkFontFamily(
+            id = "user_custom_mono",
+            displayName = "Arcade Mono",
+            category = EInkFontCategory.MONO,
+            isUserFont = true,
+            supportsMedium = false,
+            source = EInkFontSource.CustomFiles(File("arcade_mono.ttf")),
+        )
+        val userSans = EInkFontFamily(
+            id = "user_custom_sans",
+            displayName = "Boreal Sans",
+            category = EInkFontCategory.SANS,
+            isUserFont = true,
+            supportsMedium = false,
+            source = EInkFontSource.CustomFiles(File("boreal_sans.ttf")),
+        )
+        assertEquals("user_custom_mono", EInkFontCatalog.resolveSelectableOrFallback("user_custom_mono", userFonts = listOf(userMono)).id)
+        assertEquals(EInkFontCategory.SANS, EInkFontCatalog.selectableCategoryFor(userMono))
+        assertEquals(EInkFontCategory.SERIF, EInkFontCatalog.selectableCategoryFor(EInkFontCatalog.findById("literata")!!))
+        val sansWithUserMono = EInkFontCatalog.fontsForCategory(EInkFontCategory.SANS, listOf(userSans, userMono))
+        assertEquals(listOf("Arcade Mono", "Boreal Sans"), sansWithUserMono.take(2).map { it.displayName })
+
+        // 3. OpenType fvar wdth sniffing: wdth-only, wght+wdth, and italic intersection
+        val dir = tempFolder.newFolder("wdth_fonts")
+        val wdthOnlyFile = File(dir, "FlexWidth-Regular.ttf")
+        val wdthOnlyParsed = OpenTypeTableSniffer.sniffBytes(
+            buildMinimalSfnt(
+                family1 = "FlexWidth",
+                fvarWdthAxis = Triple(75f, 95f, 125f),
+            ),
+            wdthOnlyFile,
+        )!!
+        assertFalse(wdthOnlyParsed.isVariableWght)
+        assertTrue(wdthOnlyParsed.isVariableWdth)
+        assertEquals(75f, wdthOnlyParsed.wdthMin!!, 0.01f)
+        assertEquals(95f, wdthOnlyParsed.wdthDefault!!, 0.01f)
+        assertEquals(125f, wdthOnlyParsed.wdthMax!!, 0.01f)
+
+        val wdthOnlyFamily = OpenTypeTableSniffer.groupFontFilesIntoFamilies(listOf(wdthOnlyParsed)).single()
+        assertEquals(EInkFontWidthRange(75, 125, 95), wdthOnlyFamily.widthRange)
+        assertTrue(wdthOnlyFamily.supportsWidth)
+        val wdthOnlySrc = wdthOnlyFamily.source as EInkFontSource.CustomFiles
+        assertFalse(wdthOnlySrc.isVariableUpright)
+        assertTrue(wdthOnlySrc.isVariableWdthUpright)
+        assertEquals(EInkFontWidthRange(75, 125, 95), wdthOnlySrc.uprightWidthRange)
+        val wdthOnlySlots = resolveCustomFileSlots(wdthOnlySrc, EInkFontWeight.REGULAR, preferredWidthPercent = 85)
+        assertTrue(wdthOnlySlots.isNotEmpty())
+        assertTrue(wdthOnlySlots.all { it.variationWeight == null && it.width == 85f })
+        val wdthOnlyChosen = selectCustomFile(wdthOnlySrc, EInkFontWeight.REGULAR, isBold = false, isItalic = false)
+        assertFalse(wdthOnlyChosen.isVariable)
+        assertTrue(wdthOnlyChosen.isVariableWdth)
+        assertEquals(EInkFontWidthRange(75, 125, 95), wdthOnlyChosen.widthRange)
+
+        // wght+wdth upright (65..125) + italic (75..100) -> intersection 75..100
+        val dualUpright = OpenTypeTableSniffer.sniffBytes(
+            buildMinimalSfnt(
+                family1 = "DualAxis",
+                fvarWghtRange = 100f to 900f,
+                fvarWdthAxis = Triple(62.5f, 100f, 125f),
+            ),
+            File(dir, "DualAxis-VF.ttf"),
+        )!!
+        val dualItalic = OpenTypeTableSniffer.sniffBytes(
+            buildMinimalSfnt(
+                family1 = "DualAxis",
+                subfamily2 = "Italic",
+                fsSelection = 0x01,
+                fvarWghtRange = 100f to 900f,
+                fvarWdthAxis = Triple(75f, 100f, 100f),
+            ),
+            File(dir, "DualAxis-Italic-VF.ttf"),
+        )!!
+        val dualFamily = OpenTypeTableSniffer.groupFontFilesIntoFamilies(listOf(dualUpright, dualItalic)).single()
+        assertEquals(EInkFontWidthRange(75, 100, 100), dualFamily.widthRange)
+        val dualSrc = dualFamily.source as EInkFontSource.CustomFiles
+        assertEquals(EInkFontWidthRange(65, 125, 100), dualSrc.uprightWidthRange)
+        assertEquals(EInkFontWidthRange(75, 100, 100), dualSrc.italicWidthRange)
+        val dualSlots = resolveCustomFileSlots(dualSrc, EInkFontWeight.MEDIUM, preferredWidthPercent = 80)
+        assertTrue(dualSlots.all { it.width == 80f && it.variationWeight != null })
+
+        // 4. CustomFontStore manifest persists wdth columns and reads legacy 9-column manifests
+        val manifestDir = tempFolder.newFolder("wdth_manifest")
+        val keptVf = File(manifestDir, "FlexWidth.ttf").apply {
+            writeBytes(buildMinimalSfnt(family1 = "FlexWidth", fvarWdthAxis = Triple(75f, 95f, 125f)))
+        }
+        CustomFontStore.writeManifest(
+            manifestDir,
+            listOf(wdthOnlyParsed.copy(file = keptVf)),
+        )
+        val reloadedManifest = CustomFontStore.readCachedManifest(manifestDir).single()
+        assertTrue(reloadedManifest.isVariableWdth)
+        assertEquals(75f, reloadedManifest.wdthMin!!, 0.01f)
+        assertEquals(95f, reloadedManifest.wdthDefault!!, 0.01f)
+        assertEquals(125f, reloadedManifest.wdthMax!!, 0.01f)
+
+        File(manifestDir, "manifest.tsv").writeText(
+            "FlexWidth.ttf\tFlexWidth\tRegular\tserif\t400\tfalse\tfalse\t\t\n",
+        )
+        val legacyManifest = CustomFontStore.readCachedManifest(manifestDir).single()
+        assertFalse(legacyManifest.isVariableWdth)
+        assertNull(legacyManifest.wdthMin)
+
+        // 5. ComposeFontCacheKey distinguishes effective widths and shares default/non-width entries
+        clearComposeFontCacheForTest()
+        val notoFamily = EInkFontCatalog.findById("noto_serif")!!
+        val notoDefault = notoFamily.toComposeFontFamily(EInkFontWeight.REGULAR, preferredWidthPercent = null)
+        val noto100 = notoFamily.toComposeFontFamily(EInkFontWeight.REGULAR, preferredWidthPercent = 100)
+        val noto85 = notoFamily.toComposeFontFamily(EInkFontWeight.REGULAR, preferredWidthPercent = 85)
+        assertSame(notoDefault, noto100)
+        assertNotSame(notoDefault, noto85)
+        assertSame(noto85, peekCachedComposeFontFamily(notoFamily, EInkFontWeight.REGULAR, preferredWidthPercent = 87))
+
+        val literataFamily = EInkFontCatalog.findById("literata")!!
+        val litNull = literataFamily.toComposeFontFamily(EInkFontWeight.REGULAR, preferredWidthPercent = null)
+        val lit85 = literataFamily.toComposeFontFamily(EInkFontWeight.REGULAR, preferredWidthPercent = 85)
+        assertSame(litNull, lit85)
     }
 
     private data class RawNameRecord(

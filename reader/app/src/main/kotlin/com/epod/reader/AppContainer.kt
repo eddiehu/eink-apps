@@ -338,7 +338,7 @@ class AppContainer(context: Context) {
                 val userFonts = customFontStore.state.value.userFonts
                 val activeTabKey = appPreferences.selectedHomeTabFlow.value
                 val activeReadingSel = appPreferences.readingFontSelectionFor(activeTabKey)
-                val activeReadingFamily = EInkFontCatalog.resolveOrFallback(
+                val activeReadingFamily = EInkFontCatalog.resolveSelectableOrFallback(
                     fontId = activeReadingSel.fontId,
                     userFonts = userFonts,
                     fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
@@ -347,6 +347,7 @@ class AppContainer(context: Context) {
                     family = activeReadingFamily,
                     preferredWeight = activeReadingSel.weight,
                     context = appContext,
+                    preferredWidthPercent = activeReadingSel.widthPercent,
                 )
                 launch {
                     accountStore.stateFlow.collect { snapshot ->
@@ -384,7 +385,7 @@ class AppContainer(context: Context) {
             val userFonts = customFontStore.state.value.userFonts
             for (tabKey in HomeTabKey.entries) {
                 val sel = appPreferences.readingFontSelectionFor(tabKey)
-                val family = EInkFontCatalog.resolveOrFallback(
+                val family = EInkFontCatalog.resolveSelectableOrFallback(
                     fontId = sel.fontId,
                     userFonts = userFonts,
                     fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
@@ -393,6 +394,7 @@ class AppContainer(context: Context) {
                     family = family,
                     preferredWeight = sel.weight,
                     context = appContext,
+                    preferredWidthPercent = sel.widthPercent,
                 )
             }
             val topBookIds = runCatching {

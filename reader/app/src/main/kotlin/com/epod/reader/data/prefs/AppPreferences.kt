@@ -111,7 +111,7 @@ interface AppPreferences : EInkAppearancePreferences, TabSyncStateStore {
     ): ReaderFormatting {
         val base = formattingFor(bucket)
         val selection = readingFontSelectionFor(tabKey)
-        val resolved = EInkFontCatalog.resolveOrFallback(
+        val resolved = EInkFontCatalog.resolveSelectableOrFallback(
             fontId = selection.fontId,
             userFonts = userFonts,
             fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
@@ -120,6 +120,7 @@ interface AppPreferences : EInkAppearancePreferences, TabSyncStateStore {
             fontFamily = ReaderFontFamily.fromCategory(resolved.category),
             fontId = resolved.id,
             fontWeight = resolved.effectiveWeight(selection.weight),
+            fontWidthPercent = resolved.effectiveWidthPercent(selection.widthPercent),
             customFontGeneration = customFontGeneration,
             publisherStyles = resolvedPublisherStylesFor(docId, isBook),
         )
@@ -474,6 +475,7 @@ class SharedPrefsAppPreferences private constructor(
             fontIdKey = readingFontIdPrefKey(tabKey),
             weightKey = readingFontWeightPrefKey(tabKey),
             defaultFontId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            widthKey = readingFontWidthPrefKey(tabKey),
         )
         _readingFontSelectionsFlow.value = _readingFontSelectionsFlow.value + (tabKey to normalized)
     }
@@ -489,12 +491,13 @@ class SharedPrefsAppPreferences private constructor(
                 fontIdKey = readingFontIdPrefKey(tab),
                 weightKey = readingFontWeightPrefKey(tab),
                 defaultFontId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+                widthKey = readingFontWidthPrefKey(tab),
             )
             mapped
         }
         _readingFontSelectionsFlow.value = updatedTabs
         _formattingByBucketFlow.value = _formattingByBucketFlow.value.mapValues { (_, fmt) ->
-            fmt.copy(fontFamily = family, fontId = family.defaultFontId)
+            fmt.copy(fontFamily = family, fontId = family.defaultFontId, fontWidthPercent = null)
         }
     }
 
@@ -900,12 +903,14 @@ class SharedPrefsAppPreferences private constructor(
         return HomeTabKey.entries.associateWith { tab ->
             val idKey = readingFontIdPrefKey(tab)
             val weightKey = readingFontWeightPrefKey(tab)
-            if (prefs.contains(idKey) || prefs.contains(weightKey)) {
+            val widthKey = readingFontWidthPrefKey(tab)
+            if (prefs.contains(idKey) || prefs.contains(weightKey) || prefs.contains(widthKey)) {
                 EInkFontSelection.readFromPrefs(
                     prefs = prefs,
                     fontIdKey = idKey,
                     weightKey = weightKey,
                     defaultFontId = defaultSelection.fontId,
+                    widthKey = widthKey,
                 )
             } else {
                 defaultSelection
@@ -923,6 +928,12 @@ class SharedPrefsAppPreferences private constructor(
         HomeTabKey.FEED -> KEY_READING_FONT_WEIGHT_FEED
         HomeTabKey.LATER -> KEY_READING_FONT_WEIGHT_LATER
         HomeTabKey.BOOKS -> KEY_READING_FONT_WEIGHT_BOOKS
+    }
+
+    private fun readingFontWidthPrefKey(tab: HomeTabKey): String = when (tab) {
+        HomeTabKey.FEED -> KEY_READING_FONT_WIDTH_FEED
+        HomeTabKey.LATER -> KEY_READING_FONT_WIDTH_LATER
+        HomeTabKey.BOOKS -> KEY_READING_FONT_WIDTH_BOOKS
     }
 
     private fun loadFooterMetricModes(): Map<HomeTabKey, ReaderFooterMetricMode> {
@@ -1177,10 +1188,13 @@ class SharedPrefsAppPreferences private constructor(
         private const val KEY_FONT_FAMILY = "font_family"
         private const val KEY_READING_FONT_ID_FEED = "reading_font_id_feed"
         private const val KEY_READING_FONT_WEIGHT_FEED = "reading_font_weight_feed"
+        private const val KEY_READING_FONT_WIDTH_FEED = "reading_font_width_feed"
         private const val KEY_READING_FONT_ID_LATER = "reading_font_id_later"
         private const val KEY_READING_FONT_WEIGHT_LATER = "reading_font_weight_later"
+        private const val KEY_READING_FONT_WIDTH_LATER = "reading_font_width_later"
         private const val KEY_READING_FONT_ID_BOOKS = "reading_font_id_books"
         private const val KEY_READING_FONT_WEIGHT_BOOKS = "reading_font_weight_books"
+        private const val KEY_READING_FONT_WIDTH_BOOKS = "reading_font_width_books"
         private const val KEY_FONT_SIZE_SP = "font_size_sp"
         private const val KEY_LINE_HEIGHT = "line_height_multiplier"
         private const val KEY_MARGIN_PRESET = "margin_preset"

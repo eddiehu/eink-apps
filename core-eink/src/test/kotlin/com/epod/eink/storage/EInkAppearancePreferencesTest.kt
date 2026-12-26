@@ -30,6 +30,24 @@ class EInkAppearancePreferencesTest {
         prefs.setNonEInkMode(true)
         prefs.setLightColorTheme(LightColorTheme.SEPIA)
         prefs.setDarkColorTheme(DarkColorTheme.NAVY)
+        prefs.setUiFontSelection(EInkFontSelection("noto_serif", EInkFontWeight.MEDIUM, widthPercent = 87))
+        assertEquals(
+            EInkFontSelection("noto_serif", EInkFontWeight.MEDIUM, widthPercent = 85),
+            prefs.uiFontSelectionFlow.value,
+        )
+        assertEquals(85, backing.getInt(EInkFontSelection.KEY_UI_FONT_WIDTH, -1))
+        val reloadedWidth = SharedPrefsEInkAppearancePreferences(backing)
+        assertEquals(
+            EInkFontSelection("noto_serif", EInkFontWeight.MEDIUM, widthPercent = 85),
+            reloadedWidth.uiFontSelectionFlow.value,
+        )
+        reloadedWidth.setUiFontSelection(EInkFontSelection("literata", EInkFontWeight.MEDIUM, widthPercent = null))
+        assertFalse(backing.contains(EInkFontSelection.KEY_UI_FONT_WIDTH))
+        assertEquals(
+            EInkFontSelection("literata", EInkFontWeight.MEDIUM, widthPercent = null),
+            SharedPrefsEInkAppearancePreferences(backing).uiFontSelectionFlow.value,
+        )
+
         prefs.setUiFontSelection(EInkFontSelection("literata", EInkFontWeight.MEDIUM))
         prefs.setUiFontScalePercent(120)
         prefs.setWifiOnlyDownloads(false)

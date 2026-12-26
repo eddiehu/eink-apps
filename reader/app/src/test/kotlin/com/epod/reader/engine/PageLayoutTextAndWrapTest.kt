@@ -545,14 +545,16 @@ class PageLayoutTextAndWrapTest {
             source = EInkFontSource.CustomFiles(File("custom_mono.ttf"), supportsMedium = true),
         )
         val loaderCalls = mutableListOf<Triple<String, EInkFontWeight, Int>>()
-        val typefaces = HashMap<Triple<String, EInkFontWeight, Int>, Typeface>()
+        val loaderWidths = mutableListOf<Int?>()
+        val typefaces = HashMap<Pair<Triple<String, EInkFontWeight, Int>, Int?>, Typeface>()
         val measurer = AndroidStaticLayoutMeasurer(
             context = null,
             userFontsProvider = { listOf(userFont, userMonoFont) },
-            typefaceLoader = { family, weight, style ->
+            typefaceLoader = { family, weight, widthPercent, style ->
                 val triple = Triple(family.id, weight, style)
                 loaderCalls += triple
-                typefaces.getOrPut(triple) { allocateTestTypeface() }
+                loaderWidths += widthPercent
+                typefaces.getOrPut(triple to widthPercent) { allocateTestTypeface() }
             },
         )
 
@@ -675,6 +677,118 @@ class PageLayoutTextAndWrapTest {
             )
         }
         assertTrue(measurer.cachedTypefaceCountForTest() <= AndroidStaticLayoutMeasurer.MAX_TYPEFACE_CACHE_ENTRIES)
+    }
+
+    @Test
+    fun androidStaticLayoutMeasurer_andTextSpecBuilder_propagateWidthAndIsolateCodeSpans() {
+        val loaderHistory = mutableListOf<Pair<String, Int?>>()
+        val typefaces = HashMap<Triple<String, Int?, Int>, Typeface>()
+        val measurer = AndroidStaticLayoutMeasurer(
+            context = null,
+            typefaceLoader = { family, _, widthPercent, style ->
+                loaderHistory += family.id to widthPercent
+                typefaces.getOrPut(Triple(family.id, widthPercent, style)) { allocateTestTypeface() }
+            },
+        )
+
+        // Noto Serif caches width 85 separately from default (null == 100), while Literata ignores width
+        val notoDefault = measurer.resolveTypefaceOrNull("noto_serif", EInkFontWeight.REGULAR, Typeface.NORMAL, fontWidthPercent = null)
+        val noto100 = measurer.resolveTypefaceOrNull("noto_serif", EInkFontWeight.REGULAR, Typeface.NORMAL, fontWidthPercent = 100)
+        val noto85 = measurer.resolveTypefaceOrNull("noto_serif", EInkFontWeight.REGULAR, Typeface.NORMAL, fontWidthPercent = 85)
+        assertSame(notoDefault, noto100)
+        assertNotSame(notoDefault, noto85)
+        assertTrue(measurer.isTypefaceCachedForTest("noto_serif", EInkFontWeight.REGULAR, Typeface.NORMAL, isUserFont = false, fontWidthPercent = 100))
+        assertTrue(measurer.isTypefaceCachedForTest("noto_serif", EInkFontWeight.REGULAR, Typeface.NORMAL, isUserFont = false, fontWidthPercent = 85))
+
+        val litNull = measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, Typeface.NORMAL, fontWidthPercent = null)
+        val lit85 = measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, Typeface.NORMAL, fontWidthPercent = 85)
+        assertSame(litNull, lit85)
+
+        // resolveMeasurementStyle keeps width for body blocks and strips width for code blocks
+        val bodyStyle = measurer.resolveMeasurementStyle(
+            BlockTextStyle(
+                fontFamily = ReaderFontFamily.SERIF,
+                fontId = "noto_serif",
+                fontWeight = EInkFontWeight.MEDIUM,
+                fontWidthPercent = 80,
+                textSizePx = 24f,
+                lineHeightMultiplier = 1.2f,
+            ),
+        )
+        assertEquals(80, bodyStyle.effectiveWidthPercent)
+        assertNull(bodyStyle.codeFontWidthPercent)
+
+        val codeStyle = measurer.resolveMeasurementStyle(
+            BlockTextStyle(
+                fontFamily = ReaderFontFamily.SERIF,
+                fontId = "noto_serif",
+                fontWeight = EInkFontWeight.MEDIUM,
+                fontWidthPercent = 80,
+                textSizePx = 24f,
+                lineHeightMultiplier = 1.2f,
+                isCodeBlock = true,
+            ),
+        )
+        assertEquals(EInkFontCatalog.DEFAULT_READING_MONO_ID, codeStyle.effectiveFontId)
+        assertNull(codeStyle.effectiveWidthPercent)
+        assertNull(codeStyle.codeFontWidthPercent)
+
+        // PaintKey distinguishes widthPercent in pass paintPool
+        val paintPool = HashMap<AndroidStaticLayoutMeasurer.PaintKey, TextPaint>()
+        val paint80 = measurer.obtainTextPaint(bodyStyle, 24f, paintPool)
+        val paint95 = measurer.obtainTextPaint(bodyStyle.copy(effectiveWidthPercent = 95), 24f, paintPool)
+        assertNotSame(paint80, paint95)
+        assertEquals(2, paintPool.size)
+
+        // buildSpannable propagates baseFontWidthPercent to inline BOLD/ITALIC spans and null to inline CODE
+        loaderHistory.clear()
+        val rich = RichText(
+            plainText = "bold ital code",
+            spans = listOf(
+                InlineStyleSpan(0, 4, InlineStyle.BOLD),
+                InlineStyleSpan(5, 9, InlineStyle.ITALIC),
+                InlineStyleSpan(10, 14, InlineStyle.CODE),
+            ),
+        )
+        measurer.buildSpannable(
+            rich = rich,
+            baseFontId = "noto_serif",
+            baseFontWeight = EInkFontWeight.REGULAR,
+            baseStyle = Typeface.NORMAL,
+            codeFontId = EInkFontCatalog.DEFAULT_READING_MONO_ID,
+            codeFontWeight = EInkFontWeight.REGULAR,
+            customFontGeneration = 0L,
+            baseFontWidthPercent = 75,
+            codeFontWidthPercent = null,
+        )
+        assertTrue(loaderHistory.any { it == ("noto_serif" to 75) })
+        assertTrue(loaderHistory.any { it == (EInkFontCatalog.DEFAULT_READING_MONO_ID to null) })
+        assertFalse(loaderHistory.any { it.first == EInkFontCatalog.DEFAULT_READING_MONO_ID && it.second != null })
+
+        // PageLayoutEngine propagates formatting.fontWidthPercent to body/heading/quote/list and keeps code/meta null
+        val recorder = RecordingParagraphMeasurer()
+        val localEngine = PageLayoutEngine(recorder)
+        val doc = ParsedDocument.create(
+            docId = "width_doc",
+            title = "Width Doc",
+            author = "Author",
+            blocks = listOf(
+                DocBlock.ArticleMeta(RichText.plain("Author · Example")),
+                DocBlock.Heading(level = 1, text = RichText.plain("Heading")),
+                DocBlock.Paragraph(RichText.plain("Body paragraph text.")),
+                DocBlock.Blockquote(RichText.plain("Quoted text."), quoteGroupId = 1),
+                DocBlock.ListItem(prefix = "•", text = RichText.plain("Bullet item."), depth = 0),
+                DocBlock.CodeBlock("val x = 1"),
+            ),
+        )
+        val fmt80 = ReaderFormatting(fontId = "noto_serif", fontWidthPercent = 80)
+        localEngine.paginate(doc, 480, 800, fmt80, density = 1.5f, scaledDensity = 1.5f, finalPageFooterReservePx = 0)
+        assertNull(recorder.capturedRequests.first { it.text.plainText == "Author · Example" }.style.fontWidthPercent)
+        assertEquals(80, recorder.capturedRequests.first { it.text.plainText == "Heading" }.style.fontWidthPercent)
+        assertEquals(80, recorder.capturedRequests.first { it.text.plainText == "Body paragraph text." }.style.fontWidthPercent)
+        assertEquals(80, recorder.capturedRequests.first { it.text.plainText == "Quoted text." }.style.fontWidthPercent)
+        assertEquals(80, recorder.capturedRequests.first { it.text.plainText == "Bullet item." }.style.fontWidthPercent)
+        assertNull(recorder.capturedRequests.first { it.text.plainText == "val x = 1" }.style.fontWidthPercent)
     }
 
     @Test

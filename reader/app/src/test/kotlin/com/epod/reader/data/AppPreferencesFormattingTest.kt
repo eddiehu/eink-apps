@@ -416,7 +416,7 @@ class AppPreferencesFormattingTest {
             semiReloaded.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT, HomeTabKey.FEED).fontWeight,
         )
         assertEquals(
-            "Bitter · Semi",
+            "Bitter",
             com.epod.eink.ui.font.formatFontSelectionSummary(
                 selection = semiReloaded.readingFontSelectionFor(HomeTabKey.FEED),
                 fallbackId = com.epod.eink.ui.font.EInkFontCatalog.DEFAULT_READING_FONT_ID,
@@ -441,6 +441,38 @@ class AppPreferencesFormattingTest {
         assertEquals(EInkFontSelection("lato", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.FEED))
         assertEquals(EInkFontSelection("lato", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.LATER))
         assertEquals(EInkFontSelection("lato", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.BOOKS))
+
+        // Per-tab reading font width persists, normalizes, clamps in formattingFor, clears on null,
+        // and legacy saved bundled mono falls back to Literata
+        val widthRaw = EphemeralMemorySharedPreferences()
+        val widthPrefs = SharedPrefsAppPreferences(widthRaw)
+        widthPrefs.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection("noto_serif", EInkFontWeight.MEDIUM, widthPercent = 87))
+        widthPrefs.setReadingFontSelection(HomeTabKey.LATER, EInkFontSelection("roboto", EInkFontWeight.REGULAR, widthPercent = 60))
+        widthPrefs.setReadingFontSelection(HomeTabKey.BOOKS, EInkFontSelection("literata", EInkFontWeight.REGULAR, widthPercent = 85))
+
+        val widthReloaded = SharedPrefsAppPreferences(widthRaw)
+        assertEquals(EInkFontSelection("noto_serif", EInkFontWeight.MEDIUM, widthPercent = 85), widthReloaded.readingFontSelectionFor(HomeTabKey.FEED))
+        assertEquals(EInkFontSelection("roboto", EInkFontWeight.REGULAR, widthPercent = 60), widthReloaded.readingFontSelectionFor(HomeTabKey.LATER))
+        assertEquals(EInkFontSelection("literata", EInkFontWeight.REGULAR, widthPercent = 85), widthReloaded.readingFontSelectionFor(HomeTabKey.BOOKS))
+        assertEquals(85, widthRaw.getInt("reading_font_width_feed", -1))
+        assertEquals(60, widthRaw.getInt("reading_font_width_later", -1))
+
+        assertEquals(85, widthReloaded.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT, HomeTabKey.FEED).fontWidthPercent)
+        // Roboto clamps 60 -> 75
+        assertEquals(75, widthReloaded.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT, HomeTabKey.LATER).fontWidthPercent)
+        // Non-width font (Literata) resolves fontWidthPercent = null
+        assertNull(widthReloaded.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT, HomeTabKey.BOOKS).fontWidthPercent)
+
+        // Clearing widthPercent removes the persisted key and uses font default (100 for Noto Serif)
+        widthReloaded.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection("noto_serif", EInkFontWeight.REGULAR, widthPercent = null))
+        assertFalse(widthRaw.contains("reading_font_width_feed"))
+        assertEquals(100, widthReloaded.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT, HomeTabKey.FEED).fontWidthPercent)
+
+        // Legacy saved bundled mono ("hack", "system_mono") falls back to Literata in formattingFor
+        widthReloaded.setReadingFontSelection(HomeTabKey.BOOKS, EInkFontSelection("hack", EInkFontWeight.REGULAR))
+        val legacyMonoBook = widthReloaded.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT, HomeTabKey.BOOKS)
+        assertEquals("literata", legacyMonoBook.fontId)
+        assertNull(legacyMonoBook.fontWidthPercent)
     }
 
     @Test

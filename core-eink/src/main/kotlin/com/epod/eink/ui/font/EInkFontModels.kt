@@ -8,6 +8,9 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.font.FontFamily
 import java.io.File
 import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
 
 enum class EInkFontCategory(
     val displayName: String,
@@ -48,29 +51,111 @@ enum class EInkFontWeight(
     }
 }
 
+object EInkFontWidth {
+    const val STEP_PERCENT = 5
+    const val DEFAULT_PERCENT = 100
+    const val MIN_PERCENT = 25
+    const val MAX_PERCENT = 200
+
+    fun normalizePercent(percent: Int): Int {
+        val clamped = percent.coerceIn(MIN_PERCENT, MAX_PERCENT)
+        val offset = clamped - MIN_PERCENT
+        val snapped = ((offset + STEP_PERCENT / 2) / STEP_PERCENT) * STEP_PERCENT + MIN_PERCENT
+        return snapped.coerceIn(MIN_PERCENT, MAX_PERCENT)
+    }
+
+    fun formatPercent(percent: Int): String = "${percent}%"
+}
+
+@Immutable
+data class EInkFontWidthRange(
+    val minPercent: Int,
+    val maxPercent: Int,
+    val defaultPercent: Int = EInkFontWidth.DEFAULT_PERCENT,
+) {
+    fun effectivePercent(preferredPercent: Int?): Int {
+        if (preferredPercent == null) return defaultPercent
+        return EInkFontWidth.normalizePercent(preferredPercent).coerceIn(minPercent, maxPercent)
+    }
+
+    fun stepPercent(currentPercent: Int, deltaSteps: Int): Int {
+        val base = effectivePercent(currentPercent)
+        val target = (base.toLong() + deltaSteps.toLong() * EInkFontWidth.STEP_PERCENT)
+            .coerceIn(minPercent.toLong(), maxPercent.toLong())
+            .toInt()
+        return EInkFontWidth.normalizePercent(target).coerceIn(minPercent, maxPercent)
+    }
+
+    companion object {
+        fun fromAxisBounds(
+            minAxis: Float,
+            maxAxis: Float,
+            defaultAxis: Float = EInkFontWidth.DEFAULT_PERCENT.toFloat(),
+        ): EInkFontWidthRange? {
+            if (!minAxis.isFinite() || !maxAxis.isFinite()) return null
+            if (minAxis <= 0f || maxAxis <= minAxis) return null
+            val minGridUnits = EInkFontWidth.MIN_PERCENT / EInkFontWidth.STEP_PERCENT
+            val maxGridUnits = EInkFontWidth.MAX_PERCENT / EInkFontWidth.STEP_PERCENT
+            val minStep = ceil(minAxis.toDouble() / EInkFontWidth.STEP_PERCENT)
+                .coerceIn(minGridUnits.toDouble(), maxGridUnits.toDouble())
+                .toInt() * EInkFontWidth.STEP_PERCENT
+            val maxStep = floor(maxAxis.toDouble() / EInkFontWidth.STEP_PERCENT)
+                .coerceIn(minGridUnits.toDouble(), maxGridUnits.toDouble())
+                .toInt() * EInkFontWidth.STEP_PERCENT
+            if (maxStep <= minStep) return null
+            val safeDefault = defaultAxis
+                .takeIf { it.isFinite() && it > 0f }
+                ?.coerceIn(EInkFontWidth.MIN_PERCENT.toFloat(), EInkFontWidth.MAX_PERCENT.toFloat())
+                ?: EInkFontWidth.DEFAULT_PERCENT.toFloat()
+            val defStep = EInkFontWidth.normalizePercent(safeDefault.roundToInt())
+                .coerceIn(minStep, maxStep)
+            return EInkFontWidthRange(
+                minPercent = minStep,
+                maxPercent = maxStep,
+                defaultPercent = defStep,
+            )
+        }
+    }
+}
+
 @Immutable
 data class EInkFontSelection(
     val fontId: String = EInkFontCatalog.DEFAULT_UI_FONT_ID,
     val weight: EInkFontWeight = EInkFontWeight.REGULAR,
+    val widthPercent: Int? = null,
 ) {
     fun normalized(fallbackFontId: String = EInkFontCatalog.DEFAULT_UI_FONT_ID): EInkFontSelection {
         val cleaned = fontId.trim().ifEmpty { fallbackFontId }
-        return if (cleaned == fontId) this else copy(fontId = cleaned)
+        val normalizedWidth = widthPercent?.let(EInkFontWidth::normalizePercent)
+        return if (cleaned == fontId && normalizedWidth == widthPercent) {
+            this
+        } else {
+            copy(fontId = cleaned, widthPercent = normalizedWidth)
+        }
     }
 
     companion object {
         const val KEY_UI_FONT_ID = "ui_font_id"
         const val KEY_UI_FONT_WEIGHT = "ui_font_weight"
+        const val KEY_UI_FONT_WIDTH = "ui_font_width"
 
         fun readFromPrefs(
             prefs: SharedPreferences,
             fontIdKey: String = KEY_UI_FONT_ID,
             weightKey: String = KEY_UI_FONT_WEIGHT,
             defaultFontId: String = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+            widthKey: String? = KEY_UI_FONT_WIDTH,
         ): EInkFontSelection {
             val rawId = prefs.getString(fontIdKey, null)?.trim()?.takeIf { it.isNotEmpty() } ?: defaultFontId
             val rawWeight = EInkFontWeight.fromStorageKey(prefs.getString(weightKey, null))
-            return EInkFontSelection(fontId = rawId, weight = rawWeight)
+            val rawWidth = if (widthKey != null && prefs.contains(widthKey)) {
+                runCatching { prefs.getInt(widthKey, EInkFontWidth.DEFAULT_PERCENT) }
+                    .getOrNull()
+                    ?.let(EInkFontWidth::normalizePercent)
+            } else {
+                null
+            }
+            return EInkFontSelection(fontId = rawId, weight = rawWeight, widthPercent = rawWidth)
         }
 
         fun writeToPrefs(
@@ -79,12 +164,21 @@ data class EInkFontSelection(
             fontIdKey: String = KEY_UI_FONT_ID,
             weightKey: String = KEY_UI_FONT_WEIGHT,
             defaultFontId: String = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+            widthKey: String? = KEY_UI_FONT_WIDTH,
         ) {
             val normalized = selection.normalized(defaultFontId)
-            prefs.edit()
+            val editor = prefs.edit()
                 .putString(fontIdKey, normalized.fontId)
                 .putString(weightKey, normalized.weight.storageKey)
-                .apply()
+            if (widthKey != null) {
+                val width = normalized.widthPercent
+                if (width != null) {
+                    editor.putInt(widthKey, width)
+                } else {
+                    editor.remove(widthKey)
+                }
+            }
+            editor.apply()
         }
     }
 }
@@ -173,7 +267,7 @@ sealed interface EInkFontSource {
         val opticalSize: Float? = null,
         val italicSlant: Float? = null,
         val supportsSemiBold: Boolean = false,
-        val width: Float? = null,
+        val widthRange: EInkFontWidthRange? = null,
     ) : EInkFontSource
 
     data class CustomFiles(
@@ -194,6 +288,10 @@ sealed interface EInkFontSource {
         val semiBoldFile: File? = null,
         val semiBoldItalicFile: File? = null,
         val supportsSemiBold: Boolean = false,
+        val uprightWidthRange: EInkFontWidthRange? = null,
+        val italicWidthRange: EInkFontWidthRange? = null,
+        val isVariableWdthUpright: Boolean = false,
+        val isVariableWdthItalic: Boolean = false,
     ) : EInkFontSource
 }
 
@@ -206,7 +304,11 @@ data class EInkFontFamily(
     val supportsMedium: Boolean,
     val source: EInkFontSource,
     val supportsSemiBold: Boolean = false,
+    val widthRange: EInkFontWidthRange? = null,
 ) {
+    val supportsWidth: Boolean
+        get() = widthRange != null
+
     fun effectiveWeight(preferredWeight: EInkFontWeight): EInkFontWeight = when (preferredWeight) {
         EInkFontWeight.SEMIBOLD -> when {
             supportsSemiBold -> EInkFontWeight.SEMIBOLD
@@ -217,24 +319,31 @@ data class EInkFontFamily(
         EInkFontWeight.REGULAR -> EInkFontWeight.REGULAR
     }
 
+    fun effectiveWidthPercent(preferredWidthPercent: Int?): Int? =
+        widthRange?.effectivePercent(preferredWidthPercent)
+
     fun toComposeFontFamily(
         preferredWeight: EInkFontWeight = EInkFontWeight.REGULAR,
         context: Context? = null,
+        preferredWidthPercent: Int? = null,
     ): FontFamily = buildComposeFontFamily(
         family = this,
         preferredWeight = preferredWeight,
         context = context,
+        preferredWidthPercent = preferredWidthPercent,
     )
 
     fun resolveAndroidTypefaceOrNull(
         context: Context?,
         preferredWeight: EInkFontWeight = EInkFontWeight.REGULAR,
         styleFlags: Int = Typeface.NORMAL,
+        preferredWidthPercent: Int? = null,
     ): Typeface? = resolveAndroidTypefaceOrNullImpl(
         family = this,
         context = context,
         preferredWeight = preferredWeight,
         styleFlags = styleFlags,
+        preferredWidthPercent = preferredWidthPercent,
     )
 }
 
@@ -243,34 +352,22 @@ fun formatFontSelectionSummary(
     userFonts: List<EInkFontFamily> = emptyList(),
     fallbackId: String = EInkFontCatalog.DEFAULT_UI_FONT_ID,
 ): String {
-    val resolved = EInkFontCatalog.resolveOrFallback(
+    val resolved = EInkFontCatalog.resolveSelectableOrFallback(
         fontId = selection.fontId,
         userFonts = userFonts,
         fallbackId = fallbackId,
     )
-    val effectiveWeight = resolved.effectiveWeight(selection.weight)
-    return if (effectiveWeight != EInkFontWeight.REGULAR) {
-        "${resolved.displayName} · ${effectiveWeight.shortLabel}"
-    } else {
-        resolved.displayName
-    }
+    return resolved.displayName
 }
 
+@Suppress("UNUSED_PARAMETER")
 fun formatUiFontSelectionSummary(
     selection: EInkFontSelection,
     uiFontScalePercent: Int = EInkUiFontScale.DEFAULT_PERCENT,
     userFonts: List<EInkFontFamily> = emptyList(),
     fallbackId: String = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-): String {
-    val base = formatFontSelectionSummary(
-        selection = selection.copy(weight = EInkFontWeight.REGULAR),
-        userFonts = userFonts,
-        fallbackId = fallbackId,
-    )
-    val normalizedScale = EInkUiFontScale.normalizePercent(uiFontScalePercent)
-    return if (normalizedScale == EInkUiFontScale.DEFAULT_PERCENT) {
-        base
-    } else {
-        "$base \u00B7 ${EInkUiFontScale.formatPercent(normalizedScale)}"
-    }
-}
+): String = formatFontSelectionSummary(
+    selection = selection,
+    userFonts = userFonts,
+    fallbackId = fallbackId,
+)

@@ -863,6 +863,32 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
 
         assertEquals(literataMed, harness.preferences.readingFontSelectionsFlow.value[HomeTabKey.BOOKS])
         assertEquals("pt_serif", harness.viewModel.uiState.value.formatting.fontId)
+
+        // Updating widthPercent on a width-capable font updates formatting.fontWidthPercent and repaginates
+        val notoDefault = EInkFontSelection("noto_serif", EInkFontWeight.REGULAR, widthPercent = null)
+        harness.viewModel.setReadingFontSelection(notoDefault)
+        advanceUntilIdle()
+        val afterNotoDefault = harness.viewModel.uiState.value
+        assertEquals("noto_serif", afterNotoDefault.formatting.fontId)
+        assertEquals(100, afterNotoDefault.formatting.fontWidthPercent)
+        val notoDefaultPaginated = afterNotoDefault.paginatedDocument
+
+        val notoNarrow = EInkFontSelection("noto_serif", EInkFontWeight.REGULAR, widthPercent = 80)
+        harness.viewModel.setReadingFontSelection(notoNarrow)
+        advanceUntilIdle()
+        val afterNotoNarrow = harness.viewModel.uiState.value
+        assertEquals(notoNarrow, afterNotoNarrow.activeReadingFontSelection)
+        assertEquals(80, afterNotoNarrow.formatting.fontWidthPercent)
+        assertFalse(afterNotoNarrow.paginatedDocument === notoDefaultPaginated)
+
+        // Out-of-bounds width clamps to Noto Serif min (65) and switching to non-width font resolves null
+        harness.viewModel.setReadingFontSelection(EInkFontSelection("noto_serif", EInkFontWeight.REGULAR, widthPercent = 40))
+        advanceUntilIdle()
+        assertEquals(65, harness.viewModel.uiState.value.formatting.fontWidthPercent)
+
+        harness.viewModel.setReadingFontSelection(EInkFontSelection("literata", EInkFontWeight.REGULAR, widthPercent = 80))
+        advanceUntilIdle()
+        assertNull(harness.viewModel.uiState.value.formatting.fontWidthPercent)
     }
 
     @Test

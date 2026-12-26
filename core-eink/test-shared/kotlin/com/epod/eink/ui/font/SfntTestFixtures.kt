@@ -16,6 +16,7 @@ fun buildMinimalSfnt(
     isFixedPitch: Long = 0L,
     macStyle: Int = 0,
     fvarWghtRange: Pair<Float, Float>? = null,
+    fvarWdthAxis: Triple<Float, Float, Float>? = null,
 ): ByteArray {
     val tables = LinkedHashMap<String, ByteArray>()
     tables["name"] = buildNameTable(
@@ -27,11 +28,26 @@ fun buildMinimalSfnt(
     tables["OS/2"] = buildOs2Table(usWeightClass, sFamilyClass, panose, fsSelection)
     tables["post"] = buildPostTable(isFixedPitch)
     tables["head"] = buildHeadTable(macStyle)
-    if (fvarWghtRange != null) {
-        tables["fvar"] = buildFvarTable(fvarWghtRange.first, fvarWghtRange.second)
+    val axes = buildList {
+        if (fvarWghtRange != null) {
+            add(FvarAxisSpec("wght", fvarWghtRange.first, 400f, fvarWghtRange.second))
+        }
+        if (fvarWdthAxis != null) {
+            add(FvarAxisSpec("wdth", fvarWdthAxis.first, fvarWdthAxis.second, fvarWdthAxis.third))
+        }
+    }
+    if (axes.isNotEmpty()) {
+        tables["fvar"] = buildFvarTable(axes)
     }
     return buildSfntWithTables(tables = tables, sfntVersion = sfntVersion)
 }
+
+data class FvarAxisSpec(
+    val tag: String,
+    val minValue: Float,
+    val defaultValue: Float,
+    val maxValue: Float,
+)
 
 fun buildSfntWithTables(
     tables: Map<String, ByteArray>,
@@ -123,15 +139,21 @@ fun buildHeadTable(macStyle: Int): ByteArray {
     return bytes
 }
 
-fun buildFvarTable(minWght: Float, maxWght: Float): ByteArray {
-    val bytes = ByteArray(16 + 20)
+fun buildFvarTable(minWght: Float, maxWght: Float): ByteArray =
+    buildFvarTable(listOf(FvarAxisSpec("wght", minWght, 400f, maxWght)))
+
+fun buildFvarTable(axes: List<FvarAxisSpec>): ByteArray {
+    val bytes = ByteArray(16 + 20 * axes.size)
     putUInt16(bytes, 4, 16) // axesArrayOffset
-    putUInt16(bytes, 8, 1) // axisCount
+    putUInt16(bytes, 8, axes.size) // axisCount
     putUInt16(bytes, 10, 20) // axisSize
-    "wght".toByteArray(StandardCharsets.ISO_8859_1).copyInto(bytes, 16)
-    putInt32(bytes, 20, (minWght * 65536f).toInt())
-    putInt32(bytes, 24, (400f * 65536f).toInt())
-    putInt32(bytes, 28, (maxWght * 65536f).toInt())
+    axes.forEachIndexed { idx, axis ->
+        val pos = 16 + idx * 20
+        axis.tag.toByteArray(StandardCharsets.ISO_8859_1).copyInto(bytes, pos, 0, 4)
+        putInt32(bytes, pos + 4, (axis.minValue * 65536f).toInt())
+        putInt32(bytes, pos + 8, (axis.defaultValue * 65536f).toInt())
+        putInt32(bytes, pos + 12, (axis.maxValue * 65536f).toInt())
+    }
     return bytes
 }
 

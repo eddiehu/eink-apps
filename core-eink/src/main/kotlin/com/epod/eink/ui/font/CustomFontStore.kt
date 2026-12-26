@@ -520,7 +520,11 @@ class CustomFontStore internal constructor(
                     append(item.isItalic).append('\t')
                     append(item.isVariableWght).append('\t')
                     append(item.wghtMin?.toString().orEmpty()).append('\t')
-                    append(item.wghtMax?.toString().orEmpty()).append('\n')
+                    append(item.wghtMax?.toString().orEmpty()).append('\t')
+                    append(item.isVariableWdth).append('\t')
+                    append(item.wdthMin?.toString().orEmpty()).append('\t')
+                    append(item.wdthDefault?.toString().orEmpty()).append('\t')
+                    append(item.wdthMax?.toString().orEmpty()).append('\n')
                 }
             }
             SafeKey.writeTextAtomically(dest, content)
@@ -539,6 +543,7 @@ class CustomFontStore internal constructor(
                 if (fileName.isBlank() || fileName.contains('/') || fileName.contains('\\')) continue
                 val fontFile = File(cacheDir, fileName)
                 if (!fontFile.isFile) continue
+                val hasWdthCols = parts.size >= 13
                 out += SniffedFontFile(
                     file = fontFile,
                     familyName = parts[1].ifBlank { "Custom Font" },
@@ -549,6 +554,10 @@ class CustomFontStore internal constructor(
                     isVariableWght = parts[6].toBooleanStrictOrNull() ?: false,
                     wghtMin = parts[7].toFloatOrNull(),
                     wghtMax = parts[8].toFloatOrNull(),
+                    isVariableWdth = if (hasWdthCols) parts[9].toBooleanStrictOrNull() ?: false else false,
+                    wdthMin = if (hasWdthCols) parts[10].toFloatOrNull() else null,
+                    wdthDefault = if (hasWdthCols) parts[11].toFloatOrNull() else null,
+                    wdthMax = if (hasWdthCols) parts[12].toFloatOrNull() else null,
                 )
             }
             return out

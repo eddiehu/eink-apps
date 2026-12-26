@@ -295,7 +295,7 @@ internal class ReaderAppearanceCoordinator(
     ): ReaderFormatting {
         val selection = readingFonts[tabKey]
             ?: EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID)
-        val resolved = EInkFontCatalog.resolveOrFallback(
+        val resolved = EInkFontCatalog.resolveSelectableOrFallback(
             fontId = selection.fontId,
             userFonts = userFonts,
             fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
@@ -309,6 +309,7 @@ internal class ReaderAppearanceCoordinator(
             fontFamily = ReaderFontFamily.fromCategory(resolved.category),
             fontId = resolved.id,
             fontWeight = resolved.effectiveWeight(selection.weight),
+            fontWidthPercent = resolved.effectiveWidthPercent(selection.widthPercent),
             customFontGeneration = customFontGeneration,
             publisherStyles = resolvedPublisherStyles,
         )
