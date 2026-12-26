@@ -143,6 +143,7 @@ class ContentDownloadManager(
     private val animatedCachePruneMutex = Mutex()
     private val viewerImageLocks = Array(LOCK_STRIPE_COUNT) { Mutex() }
     private val viewerCachePruneMutex = Mutex()
+    private val viewerCacheGeneration = AtomicLong(0L)
     private val downloadGeneration = AtomicLong(0L)
     private val tabGenerations = TabSlot.entries.associateWith { AtomicLong(0L) }
     private val mapGuard = Any()
@@ -215,6 +216,7 @@ class ContentDownloadManager(
             viewerCachePruneMutex = viewerCachePruneMutex,
             currentDownloadGeneration = { downloadGeneration.get() },
             currentTabGeneration = { tab -> tabGenerations[tab]?.get() ?: 0L },
+            currentViewerCacheGeneration = { viewerCacheGeneration.get() },
             isGenerationValid = ::isGenerationValid,
             resolveAccountForDoc = { doc ->
                 doc.accountId.takeIf { it.isNotBlank() }?.let { id ->
@@ -833,57 +835,76 @@ class ContentDownloadManager(
         }
     }
 
-    suspend fun clearUnpinnedCache(pinnedDocIds: Set<String>) = withContext(ioDispatcher) {
-        val trackedUnpinnedIds = invalidateAndSnapshotUnpinnedDocEpochs(pinnedDocIds)
-        val localDocs = documentDao.getDownloadedOrLocalDocs()
-        val unpinnedCachedIds = ArrayList<String>()
-        val lockedCleanedIds = HashSet<String>()
-        for (doc in localDocs) {
-            if (doc.id !in pinnedDocIds) {
-                mutexFor(doc.id).withLock {
-                    deleteDocumentLocalFilesUnlocked(doc.id)
+    suspend fun clearUnpinnedCache(pinnedDocIds: Set<String>) {
+        viewerCacheGeneration.incrementAndGet()
+        withContext(ioDispatcher) {
+            val trackedUnpinnedIds = invalidateAndSnapshotUnpinnedDocEpochs(pinnedDocIds)
+            val localDocs = documentDao.getDownloadedOrLocalDocs()
+            val unpinnedCachedIds = ArrayList<String>()
+            val lockedCleanedIds = HashSet<String>()
+            for (doc in localDocs) {
+                if (doc.id !in pinnedDocIds) {
+                    mutexFor(doc.id).withLock {
+                        deleteDocumentLocalFilesUnlocked(doc.id)
+                    }
+                    unpinnedCachedIds.add(doc.id)
+                    lockedCleanedIds.add(doc.id)
                 }
-                unpinnedCachedIds.add(doc.id)
-                lockedCleanedIds.add(doc.id)
             }
-        }
-        for (docId in trackedUnpinnedIds) {
-            if (docId !in lockedCleanedIds) {
-                mutexFor(docId).withLock {
-                    deleteDocumentLocalFilesUnlocked(docId)
+            for (docId in trackedUnpinnedIds) {
+                if (docId !in lockedCleanedIds) {
+                    mutexFor(docId).withLock {
+                        deleteDocumentLocalFilesUnlocked(docId)
+                    }
+                    lockedCleanedIds.add(docId)
                 }
-                lockedCleanedIds.add(docId)
             }
+            if (unpinnedCachedIds.isNotEmpty()) {
+                documentDao.resetUnpinnedDownloadStateByIds(unpinnedCachedIds)
+            }
+            val allowedStems = pinnedDocIds.mapTo(HashSet()) { SafeKey.toSafeFileStem(it) }
+            articlesDir.listFiles()?.forEach { file ->
+                val stem = file.name.removeSuffix(".html").removeSuffix(".tmp")
+                if (stem !in allowedStems) file.delete()
+            }
+            articleImagesRootDir.listFiles()?.forEach { dir ->
+                if (dir.name !in allowedStems) dir.deleteRecursively()
+            }
+            booksDir.listFiles()?.forEach { file ->
+                val stem = file.name
+                    .removeSuffix(".epub.staged")
+                    .removeSuffix(".epub.part")
+                    .removeSuffix(".epub")
+                if (stem !in allowedStems) file.delete()
+            }
+            epubAssetsCacheDir.listFiles()?.forEach { dir ->
+                if (dir.name !in allowedStems) dir.deleteRecursively()
+            }
+            bookDownloader.evictUnpinnedParsedBooks(pinnedDocIds)
+            animatedMediaCacheDir.listFiles()?.forEach { it.deleteRecursively() }
+            wipeViewerImagesCacheLocked()
         }
-        if (unpinnedCachedIds.isNotEmpty()) {
-            documentDao.resetUnpinnedDownloadStateByIds(unpinnedCachedIds)
-        }
-        val allowedStems = pinnedDocIds.mapTo(HashSet()) { SafeKey.toSafeFileStem(it) }
-        articlesDir.listFiles()?.forEach { file ->
-            val stem = file.name.removeSuffix(".html").removeSuffix(".tmp")
-            if (stem !in allowedStems) file.delete()
-        }
-        articleImagesRootDir.listFiles()?.forEach { dir ->
-            if (dir.name !in allowedStems) dir.deleteRecursively()
-        }
-        booksDir.listFiles()?.forEach { file ->
-            val stem = file.name
-                .removeSuffix(".epub.staged")
-                .removeSuffix(".epub.part")
-                .removeSuffix(".epub")
-            if (stem !in allowedStems) file.delete()
-        }
-        epubAssetsCacheDir.listFiles()?.forEach { dir ->
-            if (dir.name !in allowedStems) dir.deleteRecursively()
-        }
-        bookDownloader.evictUnpinnedParsedBooks(pinnedDocIds)
-        animatedMediaCacheDir.listFiles()?.forEach { it.deleteRecursively() }
-        viewerImagesCacheDir.listFiles()?.forEach { it.deleteRecursively() }
     }
 
     suspend fun clearAnimatedMediaCache() = withContext(ioDispatcher) {
         runCatching {
             animatedMediaCacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        }
+    }
+
+    suspend fun clearViewerImageCache() {
+        viewerCacheGeneration.incrementAndGet()
+        withContext(ioDispatcher) {
+            wipeViewerImagesCacheLocked()
+        }
+    }
+
+    private suspend fun wipeViewerImagesCacheLocked() {
+        viewerCachePruneMutex.withLock {
+            runCatching {
+                viewerImagesCacheDir.listFiles()?.forEach { it.deleteRecursively() }
+            }
+            viewerCacheGeneration.incrementAndGet()
         }
     }
 
@@ -1264,6 +1285,7 @@ class ContentDownloadManager(
 
     suspend fun clearAllLocalFiles() {
         downloadGeneration.incrementAndGet()
+        viewerCacheGeneration.incrementAndGet()
         bookDownloader.clearParsedBookCache()
         withContext(ioDispatcher) {
             articlesDir.listFiles()?.forEach { it.deleteRecursively() }
@@ -1271,7 +1293,7 @@ class ContentDownloadManager(
             booksDir.listFiles()?.forEach { it.deleteRecursively() }
             epubAssetsCacheDir.listFiles()?.forEach { it.deleteRecursively() }
             animatedMediaCacheDir.listFiles()?.forEach { it.deleteRecursively() }
-            viewerImagesCacheDir.listFiles()?.forEach { it.deleteRecursively() }
+            wipeViewerImagesCacheLocked()
             artworkRepository.clearAllCovers()
             faviconCacheRepository?.clearCache()
         }

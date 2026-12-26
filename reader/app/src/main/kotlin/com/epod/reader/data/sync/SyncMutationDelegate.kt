@@ -1175,6 +1175,7 @@ internal class SyncMutationDelegate(
         }
         if (!accountStore.hasAnyConfiguredTab()) {
             downloadManager.clearAnimatedMediaCache()
+            downloadManager.clearViewerImageCache()
             onAllTabsDisconnected?.invoke()
         }
         return disconnectedTabs
@@ -1242,6 +1243,7 @@ internal class SyncMutationDelegate(
                             outboxDbMutex.withLock { documentDao.getById(id) == null }
                         }
                     }
+                    downloadManager.clearViewerImageCache()
                     if (tab == TabSlot.BOOKS) {
                         artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
                         runCatching { onBooksDisconnected?.invoke() }
@@ -1263,6 +1265,7 @@ internal class SyncMutationDelegate(
             }
             if (notifyAllTabsDisconnected && !accountStore.hasAnyConfiguredTab()) {
                 downloadManager.clearAnimatedMediaCache()
+                downloadManager.clearViewerImageCache()
                 onAllTabsDisconnected?.invoke()
             }
         }

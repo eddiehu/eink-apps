@@ -49,9 +49,17 @@ internal class ViewerHighResImageCache(
     private val viewerCachePruneMutex: Mutex,
     private val currentDownloadGeneration: () -> Long,
     private val currentTabGeneration: (TabSlot) -> Long,
+    private val currentViewerCacheGeneration: () -> Long,
     private val isGenerationValid: (Long, TabSlot?, Long) -> Boolean,
     private val resolveAccountForDoc: (ReaderDocumentEntity) -> AccountRecord?,
 ) {
+    private fun isAllGenerationsValid(
+        expectedGen: Long,
+        expectedTab: TabSlot?,
+        expectedTabGen: Long,
+        expectedViewerGen: Long,
+    ): Boolean = isGenerationValid(expectedGen, expectedTab, expectedTabGen) &&
+        currentViewerCacheGeneration() == expectedViewerGen
     private data class ExistingInlineInfo(
         val widthPx: Int,
         val heightPx: Int,
@@ -91,8 +99,9 @@ internal class ViewerHighResImageCache(
         val expectedGen = currentDownloadGeneration()
         val expectedTab = doc?.resolvedTabSlot
         val expectedTabGen = expectedTab?.let(currentTabGeneration) ?: 0L
+        val expectedViewerGen = currentViewerCacheGeneration()
         return withContext(ioDispatcher) {
-            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
                 return@withContext null
             }
             val colorMode = artworkRepository.isColorMode
@@ -104,6 +113,7 @@ internal class ViewerHighResImageCache(
                     expectedGen = expectedGen,
                     expectedTab = expectedTab,
                     expectedTabGen = expectedTabGen,
+                    expectedViewerGen = expectedViewerGen,
                 )
             } else {
                 getOrFetchArticleViewerImage(
@@ -113,6 +123,7 @@ internal class ViewerHighResImageCache(
                     expectedGen = expectedGen,
                     expectedTab = expectedTab,
                     expectedTabGen = expectedTabGen,
+                    expectedViewerGen = expectedViewerGen,
                 )
             }
         }
@@ -125,6 +136,7 @@ internal class ViewerHighResImageCache(
         expectedGen: Long,
         expectedTab: TabSlot?,
         expectedTabGen: Long,
+        expectedViewerGen: Long,
     ): ViewerHighResImage? {
         val normalizedZipPath = validateAndNormalizeEpubZipPath(image.src) ?: return null
         val epubFile = doc.localContentPath?.takeIf { it.isNotBlank() }?.let(::File)
@@ -136,22 +148,38 @@ internal class ViewerHighResImageCache(
         val destFile = runCatching { viewerImageFile(cacheKey, colorMode) }.getOrNull() ?: return null
         val noopFile = runCatching { viewerNoopMarkerFile(cacheKey, colorMode) }.getOrNull() ?: return null
 
-        tryReadCachedViewerImage(destFile)?.let { return it }
+        tryReadCachedViewerImage(destFile)?.let { hit ->
+            return if (isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                hit
+            } else {
+                null
+            }
+        }
 
         val existingInfo = resolveExistingInlineInfo(image, colorMode)
         val lockKey = "$cacheKey:${modeTag(colorMode)}"
         return viewerMutexFor(lockKey).withLock {
             currentCoroutineContext().ensureActive()
-            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                return@withLock null
+            }
 
-            tryReadCachedViewerImage(destFile)?.let { return@withLock it }
+            tryReadCachedViewerImage(destFile)?.let { hit ->
+                return@withLock if (isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                    hit
+                } else {
+                    null
+                }
+            }
             if (isNoopApplicable(noopFile, existingInfo)) return@withLock null
 
             val rawBytes = extractBoundedEpubImageBytes(epubFile, normalizedZipPath)
                 ?: return@withLock null
 
             currentCoroutineContext().ensureActive()
-            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                return@withLock null
+            }
 
             val origDims = ImageHeaderSniffer.sniffBytes(rawBytes) ?: return@withLock null
             val (origW, origH) = origDims
@@ -160,10 +188,16 @@ internal class ViewerHighResImageCache(
             }
 
             if (isAlreadyAtOriginalResolution(existingInfo, origW, origH)) {
-                if (isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    writeNoopMarker(noopFile, origW, origH)
-                    pruneViewerCacheIfNeeded(keepFile = null, keepMarkerFile = noopFile)
-                }
+                commitNoopMarkerLocked(
+                    noopFile = noopFile,
+                    failFile = null,
+                    origW = origW,
+                    origH = origH,
+                    expectedGen = expectedGen,
+                    expectedTab = expectedTab,
+                    expectedTabGen = expectedTabGen,
+                    expectedViewerGen = expectedViewerGen,
+                )
                 return@withLock null
             }
 
@@ -190,6 +224,7 @@ internal class ViewerHighResImageCache(
                 expectedGen = expectedGen,
                 expectedTab = expectedTab,
                 expectedTabGen = expectedTabGen,
+                expectedViewerGen = expectedViewerGen,
             )
         }
     }
@@ -201,6 +236,7 @@ internal class ViewerHighResImageCache(
         expectedGen: Long,
         expectedTab: TabSlot?,
         expectedTabGen: Long,
+        expectedViewerGen: Long,
     ): ViewerHighResImage? {
         val trimmedUrl = image.src.trim()
         if (!isSupportedHttpMediaUrl(trimmedUrl, ContentDownloadManager.MAX_IMAGE_URL_CHARS)) {
@@ -213,15 +249,29 @@ internal class ViewerHighResImageCache(
         val failFile = runCatching { viewerFailMarkerFile(cacheKey) }.getOrNull() ?: return null
 
         // Offline-friendly fast path when already cached
-        tryReadCachedViewerImage(destFile)?.let { return it }
+        tryReadCachedViewerImage(destFile)?.let { hit ->
+            return if (isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                hit
+            } else {
+                null
+            }
+        }
 
         val existingInfo = resolveExistingInlineInfo(image, colorMode)
         val lockKey = "$cacheKey:${modeTag(colorMode)}"
         return viewerMutexFor(lockKey).withLock {
             currentCoroutineContext().ensureActive()
-            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                return@withLock null
+            }
 
-            tryReadCachedViewerImage(destFile)?.let { return@withLock it }
+            tryReadCachedViewerImage(destFile)?.let { hit ->
+                return@withLock if (isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                    hit
+                } else {
+                    null
+                }
+            }
             if (isNoopApplicable(noopFile, existingInfo)) return@withLock null
             if (hasFreshFailureMarker(failFile)) return@withLock null
 
@@ -250,13 +300,20 @@ internal class ViewerHighResImageCache(
             }
 
             currentCoroutineContext().ensureActive()
-            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                return@withLock null
+            }
 
             if (extracted == null) {
                 val err = fetchError
                 if (err != null && isPermanentAssetFailure(err)) {
-                    writeFailureMarker(failFile)
-                    pruneViewerCacheIfNeeded(keepFile = null, keepMarkerFile = failFile)
+                    commitFailureMarkerLocked(
+                        failFile = failFile,
+                        expectedGen = expectedGen,
+                        expectedTab = expectedTab,
+                        expectedTabGen = expectedTabGen,
+                        expectedViewerGen = expectedViewerGen,
+                    )
                 }
                 return@withLock null
             }
@@ -266,20 +323,28 @@ internal class ViewerHighResImageCache(
             if (origDims == null ||
                 !MonochromeLuminanceConverter.isWithinSourcePixelLimits(origDims.first, origDims.second)
             ) {
-                if (isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    writeFailureMarker(failFile)
-                    pruneViewerCacheIfNeeded(keepFile = null, keepMarkerFile = failFile)
-                }
+                commitFailureMarkerLocked(
+                    failFile = failFile,
+                    expectedGen = expectedGen,
+                    expectedTab = expectedTab,
+                    expectedTabGen = expectedTabGen,
+                    expectedViewerGen = expectedViewerGen,
+                )
                 return@withLock null
             }
             val (origW, origH) = origDims
 
             if (isAlreadyAtOriginalResolution(existingInfo, origW, origH)) {
-                if (isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    runCatching { failFile.delete() }
-                    writeNoopMarker(noopFile, origW, origH)
-                    pruneViewerCacheIfNeeded(keepFile = null, keepMarkerFile = noopFile)
-                }
+                commitNoopMarkerLocked(
+                    noopFile = noopFile,
+                    failFile = failFile,
+                    origW = origW,
+                    origH = origH,
+                    expectedGen = expectedGen,
+                    expectedTab = expectedTab,
+                    expectedTabGen = expectedTabGen,
+                    expectedViewerGen = expectedViewerGen,
+                )
                 return@withLock null
             }
 
@@ -306,6 +371,7 @@ internal class ViewerHighResImageCache(
                 expectedGen = expectedGen,
                 expectedTab = expectedTab,
                 expectedTabGen = expectedTabGen,
+                expectedViewerGen = expectedViewerGen,
             )
         }
     }
@@ -318,39 +384,121 @@ internal class ViewerHighResImageCache(
         expectedGen: Long,
         expectedTab: TabSlot?,
         expectedTabGen: Long,
+        expectedViewerGen: Long,
     ): ViewerHighResImage? {
         if (transcodedBytes.isEmpty() ||
             transcodedBytes.size > MonochromeArtworkRepository.MAX_IMAGE_DOWNLOAD_BYTES
         ) {
             return null
         }
-        if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-            return null
+        return viewerCachePruneMutex.withLock {
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                return@withLock null
+            }
+            try {
+                viewerImagesCacheDir.mkdirs()
+                SafeKey.writeBytesAtomically(destFile, transcodedBytes, syncFd = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                runCatching { destFile.delete() }
+                return@withLock null
+            }
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                runCatching { destFile.delete() }
+                return@withLock null
+            }
+            val outDims = ImageHeaderSniffer.sniffFile(destFile)
+            if (outDims == null || outDims.first <= 0 || outDims.second <= 0) {
+                runCatching { destFile.delete() }
+                return@withLock null
+            }
+            runCatching { destFile.setLastModified(nowMs()) }
+            runCatching { noopFile.delete() }
+            failFile?.let { runCatching { it.delete() } }
+            pruneViewerCacheLocked(keepFile = destFile, keepMarkerFile = null)
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                runCatching { destFile.delete() }
+                return@withLock null
+            }
+            ViewerHighResImage(
+                localPath = destFile.absolutePath,
+                widthPx = outDims.first,
+                heightPx = outDims.second,
+            )
         }
-        viewerImagesCacheDir.mkdirs()
-        SafeKey.writeBytesAtomically(destFile, transcodedBytes, syncFd = false)
-        if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-            runCatching { destFile.delete() }
-            return null
+    }
+
+    private suspend fun commitNoopMarkerLocked(
+        noopFile: File,
+        failFile: File?,
+        origW: Int,
+        origH: Int,
+        expectedGen: Long,
+        expectedTab: TabSlot?,
+        expectedTabGen: Long,
+        expectedViewerGen: Long,
+    ) {
+        viewerCachePruneMutex.withLock {
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                return@withLock
+            }
+            failFile?.let { runCatching { it.delete() } }
+            val wrote = try {
+                viewerImagesCacheDir.mkdirs()
+                val ts = nowMs()
+                SafeKey.writeTextAtomically(noopFile, "${origW}x${origH}", syncFd = false)
+                runCatching { noopFile.setLastModified(ts) }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                runCatching { noopFile.delete() }
+                false
+            }
+            if (!wrote) return@withLock
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                runCatching { noopFile.delete() }
+                return@withLock
+            }
+            pruneViewerCacheLocked(keepFile = null, keepMarkerFile = noopFile)
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                runCatching { noopFile.delete() }
+            }
         }
-        val outDims = ImageHeaderSniffer.sniffFile(destFile)
-        if (outDims == null || outDims.first <= 0 || outDims.second <= 0) {
-            runCatching { destFile.delete() }
-            return null
+    }
+
+    private suspend fun commitFailureMarkerLocked(
+        failFile: File,
+        expectedGen: Long,
+        expectedTab: TabSlot?,
+        expectedTabGen: Long,
+        expectedViewerGen: Long,
+    ) {
+        viewerCachePruneMutex.withLock {
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                return@withLock
+            }
+            val wrote = try {
+                viewerImagesCacheDir.mkdirs()
+                CacheFailureMarkers.writeTimestampAtomically(failFile, nowMs(), syncFd = false)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                runCatching { failFile.delete() }
+                false
+            }
+            if (!wrote) return@withLock
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                runCatching { failFile.delete() }
+                return@withLock
+            }
+            pruneViewerCacheLocked(keepFile = null, keepMarkerFile = failFile)
+            if (!isAllGenerationsValid(expectedGen, expectedTab, expectedTabGen, expectedViewerGen)) {
+                runCatching { failFile.delete() }
+            }
         }
-        runCatching { destFile.setLastModified(nowMs()) }
-        runCatching { noopFile.delete() }
-        failFile?.let { runCatching { it.delete() } }
-        pruneViewerCacheIfNeeded(keepFile = destFile, keepMarkerFile = null)
-        if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-            runCatching { destFile.delete() }
-            return null
-        }
-        return ViewerHighResImage(
-            localPath = destFile.absolutePath,
-            widthPx = outDims.first,
-            heightPx = outDims.second,
-        )
     }
 
     private fun tryReadCachedViewerImage(destFile: File): ViewerHighResImage? {
@@ -424,24 +572,8 @@ internal class ViewerHighResImageCache(
         return origW <= existing.widthPx && origH <= existing.heightPx
     }
 
-    private fun writeNoopMarker(noopFile: File, origW: Int, origH: Int) {
-        runCatching {
-            viewerImagesCacheDir.mkdirs()
-            val ts = nowMs()
-            SafeKey.writeTextAtomically(noopFile, "${origW}x${origH}", syncFd = false)
-            runCatching { noopFile.setLastModified(ts) }
-        }
-    }
-
     private fun hasFreshFailureMarker(markerFile: File, currentMs: Long = nowMs()): Boolean =
         CacheFailureMarkers.isFresh(markerFile, currentMs, ContentDownloadManager.FAILURE_MARKER_TTL_MS)
-
-    private fun writeFailureMarker(markerFile: File, currentMs: Long = nowMs()) {
-        runCatching {
-            viewerImagesCacheDir.mkdirs()
-            CacheFailureMarkers.writeTimestampAtomically(markerFile, currentMs, syncFd = false)
-        }
-    }
 
     private fun isPermanentAssetFailure(error: Throwable): Boolean = when (error) {
         is BackendException.PermanentProtocol,
@@ -476,43 +608,52 @@ internal class ViewerHighResImageCache(
         }
     }
 
-    private suspend fun pruneViewerCacheIfNeeded(
+    private fun pruneViewerCacheLocked(
         keepFile: File?,
         keepMarkerFile: File? = null,
     ) {
-        viewerCachePruneMutex.withLock {
-            val now = nowMs()
-            val allFiles = viewerImagesCacheDir.listFiles()?.filter { it.isFile }.orEmpty()
-            val remainingFiles = ArrayList<File>(allFiles.size)
-            for (file in allFiles) {
-                if (file.name.endsWith(VIEWER_FAIL_MARKER_SUFFIX) && !hasFreshFailureMarker(file, now)) {
+        val now = nowMs()
+        val allFiles = viewerImagesCacheDir.listFiles()?.filter { it.isFile }.orEmpty()
+        val remainingFiles = ArrayList<File>(allFiles.size)
+        for (file in allFiles) {
+            val name = file.name
+            if (name.endsWith(TEMP_FILE_SUFFIX)) {
+                if (now - file.lastModified() > ContentDownloadManager.STALE_ANIMATED_PART_TTL_MS) {
                     file.delete()
                     continue
                 }
-                remainingFiles.add(file)
+            } else if (name.endsWith(VIEWER_FAIL_MARKER_SUFFIX) && !hasFreshFailureMarker(file, now)) {
+                file.delete()
+                continue
             }
+            remainingFiles.add(file)
+        }
 
-            var totalBytes = remainingFiles.sumOf { it.length() }
-            if (totalBytes <= maxViewerCacheTotalBytes) return@withLock
+        var totalBytes = remainingFiles.sumOf { it.length() }
+        if (totalBytes <= maxViewerCacheTotalBytes) return
 
-            val evictionOrder = remainingFiles
-                .filter { it != keepFile && it != keepMarkerFile }
-                .sortedWith(
-                    compareBy<File> { it.lastModified() }
-                        .thenBy { it.name },
-                )
-            for (victim in evictionOrder) {
-                if (totalBytes <= maxViewerCacheTotalBytes) break
-                val victimBytes = victim.length()
-                if (victim.delete()) {
-                    totalBytes -= victimBytes
-                }
+        val evictionOrder = remainingFiles
+            .filter {
+                it != keepFile &&
+                    it != keepMarkerFile &&
+                    !it.name.endsWith(TEMP_FILE_SUFFIX)
+            }
+            .sortedWith(
+                compareBy<File> { it.lastModified() }
+                    .thenBy { it.name },
+            )
+        for (victim in evictionOrder) {
+            if (totalBytes <= maxViewerCacheTotalBytes) break
+            val victimBytes = victim.length()
+            if (victim.delete()) {
+                totalBytes -= victimBytes
             }
         }
     }
 
     companion object {
         const val VIEWER_FAIL_MARKER_SUFFIX = ".vfail"
+        private const val TEMP_FILE_SUFFIX = ".tmp"
 
         fun noopSuffixFor(colorMode: Boolean): String =
             if (colorMode) ".vnoop.c" else ".vnoop.m"

@@ -124,6 +124,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -255,7 +256,13 @@ internal fun ReaderImageViewerSheet(
         mutableStateOf<ViewerHighResImage?>(null)
     }
     LaunchedEffect(image.src, image.localPath, nonEInkMode) {
-        val upgraded = withContext(Dispatchers.IO) { latestLoadViewerHighResImage(image) }
+        val upgraded = try {
+            withContext(Dispatchers.IO) { latestLoadViewerHighResImage(image) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
         if (upgraded != null && upgraded.localPath.isNotBlank() && upgraded.widthPx > 0 && upgraded.heightPx > 0) {
             upgradedImage = upgraded
         }
