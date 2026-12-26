@@ -96,19 +96,16 @@ class ReaderImageViewerComposeTest {
             }
         }
 
-        composeRule.onNodeWithTag("image_viewer_header_title").assertIsDisplayed()
+        composeRule.onNodeWithTag("image_viewer_header_title")
+            .assertIsDisplayed()
+            .assertTextEquals("Tall Comic Strip")
         composeRule.onNodeWithText("Width").assertIsDisplayed()
         // Removed header buttons must not exist
         composeRule.onNodeWithContentDescription("Rotate 90 degrees").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("Show alt text").assertDoesNotExist()
-        // Alt text is permanently displayed at the bottom (collapsed to primary title initially, expands to reveal alt)
+        // Alt text is permanently displayed at the bottom without duplicating the header title
         composeRule.onNodeWithTag("image_viewer_alt_card").assertIsDisplayed()
-        composeRule.onNodeWithText("Orbital mechanics alt description.").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("Expand alt text").performClick()
-        composeRule.waitForIdle()
         composeRule.onNodeWithText("Orbital mechanics alt description.").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Collapse alt text").performClick()
-        composeRule.waitForIdle()
 
         // Next page increments rowPage
         composeRule.onNodeWithContentDescription("Next image page").performClick()
@@ -165,16 +162,13 @@ class ReaderImageViewerComposeTest {
             }
         }
 
-        composeRule.onNodeWithTag("image_viewer_header_title").assertIsDisplayed()
+        composeRule.onNodeWithTag("image_viewer_header_title")
+            .assertIsDisplayed()
+            .assertTextEquals("Tall Strip")
         composeRule.onNodeWithContentDescription("Rotate 90 degrees").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("Show alt text").assertDoesNotExist()
         composeRule.onNodeWithTag("image_viewer_alt_card").assertIsDisplayed()
-        composeRule.onNodeWithText("Tonal scroll alt text.").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("Expand alt text").performClick()
-        composeRule.waitForIdle()
         composeRule.onNodeWithText("Tonal scroll alt text.").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Collapse alt text").performClick()
-        composeRule.waitForIdle()
 
         // Double-tap zooms to 250% and displays zoom bar with Reset button
         composeRule.onNodeWithTag("image_viewer_viewport").performTouchInput { doubleClick(center) }
@@ -250,6 +244,85 @@ class ReaderImageViewerComposeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("Expand alt text").assertIsDisplayed()
         composeRule.onNodeWithText(secondaryAlt).assertDoesNotExist()
+    }
+
+    @Test
+    fun imageViewerSheet_deduplicatesHeaderTitleFromBottomAltAndFallsBackHeaderToImage() {
+        val sampleBmp = createPreviewComicStripBitmap(width = 400, height = 300)
+        val longAlt = "Line one of a detailed scientific figure description explaining orbital transfer " +
+            "trajectories, delta-v budgets, atmospheric aerobraking corridors, and multi-stage capture maneuvers."
+        var currentImage by mutableStateOf(
+            DocBlock.ImageBlock(
+                src = "https://example.com/titled_alt.png",
+                alt = longAlt,
+                title = "Orbital Transfer",
+                localPath = "/preview/titled_alt.png",
+                intrinsicWidth = sampleBmp.width,
+                intrinsicHeight = sampleBmp.height,
+            ),
+        )
+        var currentTitleLabel by mutableStateOf<String?>("Orbital Transfer")
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                ReaderImageViewerSheet(
+                    image = currentImage,
+                    titleLabel = currentTitleLabel,
+                    colPage = 0,
+                    rowPage = 0,
+                    nonEInkMode = false,
+                    horizontalCutoutInset = 0.dp,
+                    onColPageChange = {},
+                    onRowPageChange = {},
+                    onReportPageBounds = { _, _ -> },
+                    peekInlineImageBitmap = { sampleBmp },
+                    peekInlineImageRegionBitmap = { _, _, _, _, _, _, _, _, _ -> sampleBmp },
+                    onDismiss = {},
+                    computeLayoutAsync = false,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Header shows title; bottom alt card immediately shows truncated alt text (not duplicated title) and expands on click
+        composeRule.onNodeWithTag("image_viewer_header_title")
+            .assertIsDisplayed()
+            .assertTextEquals("Orbital Transfer")
+        composeRule.onNodeWithTag("image_viewer_alt_card").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Expand alt text").assertIsDisplayed()
+        composeRule.onNodeWithText(longAlt).assertIsDisplayed()
+        val collapsedHeight = composeRule.onNodeWithTag("image_viewer_alt_card")
+            .fetchSemanticsNode()
+            .boundsInRoot
+            .height
+
+        composeRule.onNodeWithContentDescription("Expand alt text").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Collapse alt text").assertIsDisplayed()
+        val expandedHeight = composeRule.onNodeWithTag("image_viewer_alt_card")
+            .fetchSemanticsNode()
+            .boundsInRoot
+            .height
+        assertTrue("Expected expanded alt card ($expandedHeight) > collapsed ($collapsedHeight)", expandedHeight > collapsedHeight)
+
+        // Alt-only image (title = null, titleLabel = null): header falls back to "Image" and bottom shows alt text
+        composeRule.runOnUiThread {
+            currentTitleLabel = null
+            currentImage = DocBlock.ImageBlock(
+                src = "https://example.com/alt_only.png",
+                alt = "Alt only description",
+                title = null,
+                localPath = "/preview/alt_only.png",
+                intrinsicWidth = sampleBmp.width,
+                intrinsicHeight = sampleBmp.height,
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image_viewer_header_title")
+            .assertIsDisplayed()
+            .assertTextEquals("Image")
+        composeRule.onNodeWithTag("image_viewer_alt_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Alt only description").assertIsDisplayed()
     }
 
     @Test

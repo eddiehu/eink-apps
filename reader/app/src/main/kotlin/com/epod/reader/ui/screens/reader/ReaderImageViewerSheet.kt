@@ -210,11 +210,18 @@ internal fun ReaderImageViewerSheet(
     val altDisplay = remember(image.alt, image.title) {
         resolveImageAltDisplay(image.alt, image.title)
     }
-    val resolvedTitle = remember(titleLabel, altDisplay) {
+    val resolvedTitle = remember(titleLabel, image.title) {
         titleLabel?.trim()?.takeIf { it.isNotEmpty() }
-            ?: altDisplay?.primary
-            ?: altDisplay?.secondary
+            ?: image.title?.trim()?.takeIf { it.isNotEmpty() }
             ?: "Image"
+    }
+    val bottomAltDisplay = remember(altDisplay, resolvedTitle) {
+        when {
+            altDisplay == null -> null
+            altDisplay.secondary != null && altDisplay.primary.equals(resolvedTitle, ignoreCase = true) ->
+                ImageAltText(primary = altDisplay.secondary)
+            else -> altDisplay
+        }
     }
 
     val resolvedIntrinsicDims: Pair<Int, Int>? = if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0) {
@@ -284,7 +291,7 @@ internal fun ReaderImageViewerSheet(
                 effectiveLocalPath = effectiveLocalPath,
                 title = resolvedTitle,
                 intrinsicDims = effectiveIntrinsicDims,
-                altDisplay = altDisplay,
+                altDisplay = bottomAltDisplay,
                 colPage = colPage,
                 rowPage = rowPage,
                 topCutoutInset = topCutoutInset,
@@ -311,7 +318,7 @@ internal fun ReaderImageViewerSheet(
                 effectiveLocalPath = effectiveLocalPath,
                 title = resolvedTitle,
                 intrinsicDims = effectiveIntrinsicDims,
-                altDisplay = altDisplay,
+                altDisplay = bottomAltDisplay,
                 topCutoutInset = topCutoutInset,
                 horizontalCutoutInset = horizontalCutoutInset,
                 bottomCutoutInset = bottomCutoutInset,
