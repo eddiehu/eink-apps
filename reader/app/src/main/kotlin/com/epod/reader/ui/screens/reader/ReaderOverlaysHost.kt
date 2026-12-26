@@ -26,6 +26,7 @@ import com.epod.eink.ui.components.EInkToastHost
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.reader.data.ViewerHighResImage
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
@@ -113,6 +114,9 @@ internal fun BoxScope.ReaderOverlaysHost(
     loadInlineImageBitmap: suspend (String) -> Bitmap? = { null },
     peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
     loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
+    peekViewerImageBitmap: (String) -> Bitmap? = peekInlineImageBitmap,
+    loadViewerImageBitmap: suspend (String) -> Bitmap? = loadInlineImageBitmap,
+    loadViewerHighResImage: suspend (DocBlock.ImageBlock) -> ViewerHighResImage? = { null },
     onDismissImageAlt: () -> Unit,
     onExplainWordOnline: () -> Unit = {},
     onDismissWordLookup: () -> Unit = {},
@@ -287,6 +291,9 @@ internal fun BoxScope.ReaderOverlaysHost(
             loadInlineImageBitmap = loadInlineImageBitmap,
             peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
             loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
+            peekViewerImageBitmap = peekViewerImageBitmap,
+            loadViewerImageBitmap = loadViewerImageBitmap,
+            loadViewerHighResImage = loadViewerHighResImage,
             onDismiss = onDismissImageViewer,
             hostedInModal = true,
             formatting = formatting,

@@ -111,6 +111,7 @@ import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.MonochromeArtworkRepository
+import com.epod.reader.data.ViewerHighResImage
 import com.epod.reader.engine.AndroidImageGutterResolver
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.ImageAltText
@@ -120,10 +121,23 @@ import com.epod.reader.engine.resolveImageAltDisplay
 import com.epod.reader.ui.ReaderImageLoadContext
 import com.epod.reader.ui.components.RotateRightGlyph
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private data class ZoomDetailTile(
+    val localPath: String,
+    val rotated90: Boolean,
+    val srcLeft: Int,
+    val srcTop: Int,
+    val srcWidth: Int,
+    val srcHeight: Int,
+    val bitmap: ImageBitmap,
+)
 
 @Composable
 internal fun ReaderImageViewerSheet(
@@ -160,6 +174,9 @@ internal fun ReaderImageViewerSheet(
         expectedSrcWidthPx: Int,
         expectedSrcHeightPx: Int,
     ) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
+    peekViewerImageBitmap: (String) -> Bitmap? = peekInlineImageBitmap,
+    loadViewerImageBitmap: suspend (String) -> Bitmap? = loadInlineImageBitmap,
+    loadViewerHighResImage: suspend (DocBlock.ImageBlock) -> ViewerHighResImage? = { null },
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     topCutoutInset: Dp = 0.dp,
@@ -233,6 +250,20 @@ internal fun ReaderImageViewerSheet(
         null
     }
 
+    val latestLoadViewerHighResImage by rememberUpdatedState(loadViewerHighResImage)
+    var upgradedImage by remember(image.src, image.localPath, nonEInkMode) {
+        mutableStateOf<ViewerHighResImage?>(null)
+    }
+    LaunchedEffect(image.src, image.localPath, nonEInkMode) {
+        val upgraded = withContext(Dispatchers.IO) { latestLoadViewerHighResImage(image) }
+        if (upgraded != null && upgraded.localPath.isNotBlank() && upgraded.widthPx > 0 && upgraded.heightPx > 0) {
+            upgradedImage = upgraded
+        }
+    }
+    val effectiveLocalPath = upgradedImage?.localPath ?: image.localPath
+    val effectiveIntrinsicDims: Pair<Int, Int>? =
+        upgradedImage?.let { it.widthPx to it.heightPx } ?: resolvedIntrinsicDims
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -246,8 +277,9 @@ internal fun ReaderImageViewerSheet(
         if (!nonEInkMode || !style.isTonal) {
             EInkImageViewerBody(
                 image = image,
+                effectiveLocalPath = effectiveLocalPath,
                 title = resolvedTitle,
-                intrinsicDims = resolvedIntrinsicDims,
+                intrinsicDims = effectiveIntrinsicDims,
                 altDisplay = altDisplay,
                 showAltCard = showAltCard,
                 rotated90 = rotated90,
@@ -262,8 +294,8 @@ internal fun ReaderImageViewerSheet(
                 readingFontSelection = readingFontSelection,
                 userFonts = userFonts,
                 imageLoadContext = imageLoadContext,
-                peekInlineImageBitmap = peekInlineImageBitmap,
-                loadInlineImageBitmap = loadInlineImageBitmap,
+                peekViewerImageBitmap = peekViewerImageBitmap,
+                loadViewerImageBitmap = loadViewerImageBitmap,
                 peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
                 loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
                 onToggleRotate = {
@@ -280,8 +312,9 @@ internal fun ReaderImageViewerSheet(
         } else {
             NonEInkImageViewerBody(
                 image = image,
+                effectiveLocalPath = effectiveLocalPath,
                 title = resolvedTitle,
-                intrinsicDims = resolvedIntrinsicDims,
+                intrinsicDims = effectiveIntrinsicDims,
                 altDisplay = altDisplay,
                 showAltCard = showAltCard,
                 rotated90 = rotated90,
@@ -292,8 +325,8 @@ internal fun ReaderImageViewerSheet(
                 readingFontSelection = readingFontSelection,
                 userFonts = userFonts,
                 imageLoadContext = imageLoadContext,
-                peekInlineImageBitmap = peekInlineImageBitmap,
-                loadInlineImageBitmap = loadInlineImageBitmap,
+                peekViewerImageBitmap = peekViewerImageBitmap,
+                loadViewerImageBitmap = loadViewerImageBitmap,
                 peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
                 loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
                 onToggleRotate = { rotated90 = !rotated90 },
@@ -519,6 +552,7 @@ private fun ImageViewerAltCard(
 @Composable
 private fun EInkImageViewerBody(
     image: DocBlock.ImageBlock,
+    effectiveLocalPath: String?,
     title: String,
     intrinsicDims: Pair<Int, Int>?,
     altDisplay: ImageAltText?,
@@ -535,8 +569,8 @@ private fun EInkImageViewerBody(
     readingFontSelection: EInkFontSelection,
     userFonts: List<EInkFontFamily>,
     imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
-    peekInlineImageBitmap: (String) -> Bitmap?,
-    loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    peekViewerImageBitmap: (String) -> Bitmap?,
+    loadViewerImageBitmap: suspend (String) -> Bitmap?,
     peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     onToggleRotate: () -> Unit,
@@ -548,14 +582,25 @@ private fun EInkImageViewerBody(
 ) {
     val density = LocalDensity.current
     val colors = EInkTheme.colors
-    val defaultMode = remember(intrinsicDims, rotated90) {
-        if (intrinsicDims != null) {
-            resolveDefaultZoomMode(intrinsicDims.first, intrinsicDims.second, rotated90 = rotated90)
-        } else {
-            ImageViewerZoomMode.FIT
+    var zoomMode by remember(image.src, image.localPath, rotated90) {
+        mutableStateOf(
+            intrinsicDims?.let { (w, h) ->
+                resolveDefaultZoomMode(w, h, rotated90 = rotated90)
+            } ?: ImageViewerZoomMode.FIT,
+        )
+    }
+    var hasInitialZoomDims by remember(image.src, image.localPath, rotated90) {
+        mutableStateOf(intrinsicDims != null)
+    }
+    var userSelectedZoomMode by remember(image.src, image.localPath, rotated90) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(image.src, image.localPath, rotated90, intrinsicDims) {
+        if (!hasInitialZoomDims && !userSelectedZoomMode && intrinsicDims != null) {
+            hasInitialZoomDims = true
+            zoomMode = resolveDefaultZoomMode(intrinsicDims.first, intrinsicDims.second, rotated90 = rotated90)
         }
     }
-    var zoomMode by remember(image.src, image.localPath, rotated90, defaultMode) { mutableStateOf(defaultMode) }
 
     val effectiveGutterResolver = remember(gutterResolver) {
         gutterResolver ?: AndroidImageGutterResolver()
@@ -606,10 +651,10 @@ private fun EInkImageViewerBody(
                     viewportHeightPx,
                     zoomMode,
                     rotated90,
-                    image.localPath,
+                    effectiveLocalPath,
                 ) {
                     asyncGrid = withContext(Dispatchers.IO) {
-                        val path = image.localPath
+                        val path = effectiveLocalPath
                         val lookup: ((Int, Int, Int) -> Int?)? =
                             if (!path.isNullOrBlank() && !rotated90 && zoomMode == ImageViewerZoomMode.FIT_WIDTH) {
                                 { minY, maxY, prefY ->
@@ -674,7 +719,7 @@ private fun EInkImageViewerBody(
                 onReportPageBounds(grid.colCount, grid.rowCount)
             }
 
-            val localPath = image.localPath
+            val localPath = effectiveLocalPath
             val isFullImageTile = activeTile.srcLeft == 0 &&
                 activeTile.srcTop == 0 &&
                 activeTile.srcWidth == srcW &&
@@ -701,7 +746,7 @@ private fun EInkImageViewerBody(
                     null
                 } else {
                     val bmp = if (isFullImageTile && srcW <= 2048 && srcH <= 2048) {
-                        peekInlineImageBitmap(localPath)
+                        peekViewerImageBitmap(localPath)
                             ?: peekInlineImageRegionBitmap(
                                 localPath,
                                 activeTile.srcLeft,
@@ -724,20 +769,19 @@ private fun EInkImageViewerBody(
                             maxOutH,
                             expectedSrcW,
                             expectedSrcH,
-                        ) ?: if (isFullImageTile) peekInlineImageBitmap(localPath) else null
+                        ) ?: if (isFullImageTile) peekViewerImageBitmap(localPath) else null
                     }
                     bmp?.let { DecodedBitmapState.Loaded(it.asImageBitmap()) } ?: DecodedBitmapState.Loading
                 }
             }
 
             val tileBitmapState = remember(
-                localPath,
-                activeTile,
-                isFullImageTile,
-                maxOutW,
-                maxOutH,
-                expectedSrcW,
-                expectedSrcH,
+                image.src,
+                image.localPath,
+                rotated90,
+                zoomMode,
+                safeRow,
+                safeCol,
             ) {
                 mutableStateOf(warmTileBitmap)
             }
@@ -752,10 +796,15 @@ private fun EInkImageViewerBody(
             ) {
                 if (localPath.isNullOrBlank()) {
                     tileBitmapState.value = null
-                } else if (warmTileBitmap !is DecodedBitmapState.Loaded) {
+                } else if (warmTileBitmap is DecodedBitmapState.Loaded) {
+                    tileBitmapState.value = warmTileBitmap
+                } else {
+                    if (tileBitmapState.value !is DecodedBitmapState.Loaded) {
+                        tileBitmapState.value = DecodedBitmapState.Loading
+                    }
                     val loaded = withContext(Dispatchers.IO) {
                         val bmp = if (isFullImageTile && srcW <= 2048 && srcH <= 2048) {
-                            loadInlineImageBitmap(localPath)
+                            loadViewerImageBitmap(localPath)
                                 ?: loadInlineImageRegionBitmap(
                                     localPath,
                                     activeTile.srcLeft,
@@ -778,11 +827,15 @@ private fun EInkImageViewerBody(
                                 maxOutH,
                                 expectedSrcW,
                                 expectedSrcH,
-                            ) ?: if (isFullImageTile) loadInlineImageBitmap(localPath) else null
+                            ) ?: if (isFullImageTile) loadViewerImageBitmap(localPath) else null
                         }
-                        bmp?.let { DecodedBitmapState.Loaded(it.asImageBitmap()) } ?: DecodedBitmapState.Failed
+                        bmp?.let { DecodedBitmapState.Loaded(it.asImageBitmap()) }
                     }
-                    tileBitmapState.value = loaded
+                    if (loaded != null) {
+                        tileBitmapState.value = loaded
+                    } else if (tileBitmapState.value !is DecodedBitmapState.Loaded) {
+                        tileBitmapState.value = DecodedBitmapState.Failed
+                    }
                 }
             }
             val tileBitmap = tileBitmapState.value
@@ -954,6 +1007,7 @@ private fun EInkImageViewerBody(
                     val modes = grid.availableModes
                     val curIdx = modes.indexOf(zoomMode)
                     val nextMode = if (curIdx >= 0) modes[(curIdx + 1) % modes.size] else modes.first()
+                    userSelectedZoomMode = true
                     zoomMode = nextMode
                     onColPageChange(0)
                     onRowPageChange(0)
@@ -1121,6 +1175,7 @@ private fun ImageViewerPagerAndZoomRow(
 @Composable
 private fun NonEInkImageViewerBody(
     image: DocBlock.ImageBlock,
+    effectiveLocalPath: String?,
     title: String,
     intrinsicDims: Pair<Int, Int>?,
     altDisplay: ImageAltText?,
@@ -1133,8 +1188,8 @@ private fun NonEInkImageViewerBody(
     readingFontSelection: EInkFontSelection,
     userFonts: List<EInkFontFamily>,
     imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
-    peekInlineImageBitmap: (String) -> Bitmap?,
-    loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    peekViewerImageBitmap: (String) -> Bitmap?,
+    loadViewerImageBitmap: suspend (String) -> Bitmap?,
     peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     onToggleRotate: () -> Unit,
@@ -1407,7 +1462,7 @@ private fun NonEInkImageViewerBody(
                 val effH = if (rotated90) srcW else srcH
                 val isTallStripScroll = (effH.toFloat() / effW.toFloat() >= 2.0f)
                 val lazyListState = rememberLazyListState()
-                val localPath = image.localPath
+                val localPath = effectiveLocalPath
                 val usesTallStripLazyColumn = isTallStripScroll && !localPath.isNullOrBlank()
 
                 val curVpW by rememberUpdatedState(vpW)
@@ -1616,7 +1671,7 @@ private fun NonEInkImageViewerBody(
                             maxStripSrcPx = 1600,
                         )
                     }
-                    val stripLoadResults = remember(localPath, rotated90, srcW, srcH) {
+                    val stripLoadResults = remember(image.src, image.localPath, rotated90) {
                         mutableStateMapOf<Int, Boolean>()
                     }
                     val allAttemptedStripsFailed = stripLoadResults.isNotEmpty() &&
@@ -1643,7 +1698,7 @@ private fun NonEInkImageViewerBody(
                             ) {
                                 items(
                                     items = strips,
-                                    key = { "strip_${rotated90}_${it.rowIndex}_${it.srcLeft}_${it.srcTop}" },
+                                    key = { "strip_${rotated90}_${it.rowIndex}" },
                                 ) { strip ->
                                     val stripEffW = if (rotated90) strip.srcHeight else strip.srcWidth
                                     val stripEffH = if (rotated90) strip.srcWidth else strip.srcHeight
@@ -1690,12 +1745,10 @@ private fun NonEInkImageViewerBody(
                                         )?.asImageBitmap()
                                     }
                                     val stripBmpState = remember(
-                                        localPath,
-                                        strip,
-                                        maxOutW,
-                                        maxOutH,
-                                        expectedSrcW,
-                                        expectedSrcH,
+                                        image.src,
+                                        image.localPath,
+                                        rotated90,
+                                        strip.rowIndex,
                                     ) {
                                         mutableStateOf(warmStrip)
                                     }
@@ -1709,6 +1762,7 @@ private fun NonEInkImageViewerBody(
                                     ) {
                                         if (warmStrip != null) {
                                             stripLoadResults[strip.rowIndex] = true
+                                            stripBmpState.value = warmStrip
                                         } else {
                                             val loaded = withContext(Dispatchers.IO) {
                                                 loadInlineImageRegionBitmap(
@@ -1723,8 +1777,12 @@ private fun NonEInkImageViewerBody(
                                                     expectedSrcH,
                                                 )?.asImageBitmap()
                                             }
-                                            stripLoadResults[strip.rowIndex] = loaded != null
-                                            stripBmpState.value = loaded
+                                            if (loaded != null) {
+                                                stripLoadResults[strip.rowIndex] = true
+                                                stripBmpState.value = loaded
+                                            } else if (stripBmpState.value == null) {
+                                                stripLoadResults[strip.rowIndex] = false
+                                            }
                                         }
                                     }
                                     val stripBmp = stripBmpState.value
@@ -1805,7 +1863,7 @@ private fun NonEInkImageViewerBody(
                         if (localPath.isNullOrBlank()) {
                             null
                         } else {
-                            val bmp = peekInlineImageBitmap(localPath)
+                            val bmp = peekViewerImageBitmap(localPath)
                                 ?: peekInlineImageRegionBitmap(
                                     localPath,
                                     0,
@@ -1821,11 +1879,8 @@ private fun NonEInkImageViewerBody(
                         }
                     }
                     val fullBmpState = remember(
-                        localPath,
-                        srcW,
-                        srcH,
-                        expectedSrcW,
-                        expectedSrcH,
+                        image.src,
+                        image.localPath,
                     ) {
                         mutableStateOf(warmFull)
                     }
@@ -1838,9 +1893,14 @@ private fun NonEInkImageViewerBody(
                     ) {
                         if (localPath.isNullOrBlank()) {
                             fullBmpState.value = null
-                        } else if (warmFull !is DecodedBitmapState.Loaded) {
-                            fullBmpState.value = withContext(Dispatchers.IO) {
-                                val bmp = loadInlineImageBitmap(localPath)
+                        } else if (warmFull is DecodedBitmapState.Loaded) {
+                            fullBmpState.value = warmFull
+                        } else {
+                            if (fullBmpState.value !is DecodedBitmapState.Loaded) {
+                                fullBmpState.value = DecodedBitmapState.Loading
+                            }
+                            val loaded = withContext(Dispatchers.IO) {
+                                val bmp = loadViewerImageBitmap(localPath)
                                     ?: loadInlineImageRegionBitmap(
                                         localPath,
                                         0,
@@ -1852,18 +1912,125 @@ private fun NonEInkImageViewerBody(
                                         expectedSrcW,
                                         expectedSrcH,
                                     )
-                                bmp?.let { DecodedBitmapState.Loaded(it.asImageBitmap()) } ?: DecodedBitmapState.Failed
+                                bmp?.let { DecodedBitmapState.Loaded(it.asImageBitmap()) }
+                            }
+                            if (loaded != null) {
+                                fullBmpState.value = loaded
+                            } else if (fullBmpState.value !is DecodedBitmapState.Loaded) {
+                                fullBmpState.value = DecodedBitmapState.Failed
                             }
                         }
                     }
                     val fullBmp = fullBmpState.value
+                    val baseBmp = (fullBmp as? DecodedBitmapState.Loaded)?.bitmap
+                    var detailTile by remember(image.src, image.localPath, rotated90) {
+                        mutableStateOf<ZoomDetailTile?>(null)
+                    }
+                    LaunchedEffect(scale) {
+                        if (scale <= 1.05f) {
+                            detailTile = null
+                        }
+                    }
+                    val needsZoomDetail = scale > 1.35f &&
+                        !localPath.isNullOrBlank() &&
+                        baseBmp != null &&
+                        (srcW > baseBmp.width || srcH > baseBmp.height)
+                    LaunchedEffect(
+                        localPath,
+                        srcW,
+                        srcH,
+                        rotated90,
+                        vpW,
+                        vpH,
+                        scale,
+                        panOffset,
+                        needsZoomDetail,
+                    ) {
+                        if (!needsZoomDetail || localPath.isNullOrBlank()) {
+                            return@LaunchedEffect
+                        }
+                        delay(120L)
+                        val bmpW = baseBmp.width.coerceAtLeast(1)
+                        val bmpH = baseBmp.height.coerceAtLeast(1)
+                        val effBmpW = if (rotated90) bmpH else bmpW
+                        val effBmpH = if (rotated90) bmpW else bmpH
+                        val fitScale = minOf(
+                            vpW.toFloat() / effBmpW.toFloat(),
+                            vpH.toFloat() / effBmpH.toFloat(),
+                        )
+                        val dstEffW = (effBmpW * fitScale).coerceAtLeast(1f)
+                        val dstEffH = (effBmpH * fitScale).coerceAtLeast(1f)
+                        val cx = vpW * 0.5f
+                        val cy = vpH * 0.5f
+                        val visLocalLeft = cx + (-cx - panOffset.x) / scale
+                        val visLocalRight = cx + (vpW - cx - panOffset.x) / scale
+                        val visLocalTop = cy + (-cy - panOffset.y) / scale
+                        val visLocalBottom = cy + (vpH - cy - panOffset.y) / scale
+                        val imgLeft = cx - dstEffW * 0.5f
+                        val imgTop = cy - dstEffH * 0.5f
+                        val normEffLeft = ((visLocalLeft - imgLeft) / dstEffW).coerceIn(0f, 1f)
+                        val normEffRight = ((visLocalRight - imgLeft) / dstEffW).coerceIn(0f, 1f)
+                        val normEffTop = ((visLocalTop - imgTop) / dstEffH).coerceIn(0f, 1f)
+                        val normEffBottom = ((visLocalBottom - imgTop) / dstEffH).coerceIn(0f, 1f)
+                        if (normEffRight <= normEffLeft || normEffBottom <= normEffTop) {
+                            return@LaunchedEffect
+                        }
+                        val rectLeft: Int
+                        val rectTop: Int
+                        val rectRight: Int
+                        val rectBottom: Int
+                        if (!rotated90) {
+                            rectLeft = floor(normEffLeft * srcW).toInt().coerceIn(0, (srcW - 1).coerceAtLeast(0))
+                            rectRight = ceil(normEffRight * srcW).toInt().coerceIn(rectLeft + 1, srcW)
+                            rectTop = floor(normEffTop * srcH).toInt().coerceIn(0, (srcH - 1).coerceAtLeast(0))
+                            rectBottom = ceil(normEffBottom * srcH).toInt().coerceIn(rectTop + 1, srcH)
+                        } else {
+                            rectLeft = floor(normEffTop * srcW).toInt().coerceIn(0, (srcW - 1).coerceAtLeast(0))
+                            rectRight = ceil(normEffBottom * srcW).toInt().coerceIn(rectLeft + 1, srcW)
+                            rectTop = floor((1f - normEffRight) * srcH).toInt().coerceIn(0, (srcH - 1).coerceAtLeast(0))
+                            rectBottom = ceil((1f - normEffLeft) * srcH).toInt().coerceIn(rectTop + 1, srcH)
+                        }
+                        val rectW = (rectRight - rectLeft).coerceAtLeast(1)
+                        val rectH = (rectBottom - rectTop).coerceAtLeast(1)
+                        val maxOutW = rectW.coerceIn(64, 2048)
+                        val maxOutH = rectH.coerceIn(64, 2048)
+                        val decoded = withContext(Dispatchers.IO) {
+                            loadInlineImageRegionBitmap(
+                                localPath,
+                                rectLeft,
+                                rectTop,
+                                rectW,
+                                rectH,
+                                maxOutW,
+                                maxOutH,
+                                expectedSrcW,
+                                expectedSrcH,
+                            )
+                        }
+                        if (decoded != null) {
+                            detailTile = ZoomDetailTile(
+                                localPath = localPath,
+                                rotated90 = rotated90,
+                                srcLeft = rectLeft,
+                                srcTop = rectTop,
+                                srcWidth = rectW,
+                                srcHeight = rectH,
+                                bitmap = decoded.asImageBitmap(),
+                            )
+                        }
+                    }
 
                     Box(
                         modifier = gestureModifier,
                         contentAlignment = Alignment.Center,
                     ) {
-                        val bmp = (fullBmp as? DecodedBitmapState.Loaded)?.bitmap
+                        val bmp = baseBmp
                         if (bmp != null) {
+                            val activeDetail = detailTile?.takeIf {
+                                it.localPath == localPath &&
+                                    it.rotated90 == rotated90 &&
+                                    scale > 1.05f
+                            }
                             Canvas(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -1886,31 +2053,54 @@ private fun NonEInkImageViewerBody(
                                 val dstEffH = (effBmpH * fitScale).coerceAtLeast(1f)
                                 val cx = size.width * 0.5f
                                 val cy = size.height * 0.5f
-                                if (rotated90) {
-                                    rotate(degrees = 90f, pivot = Offset(cx, cy)) {
-                                        drawImage(
-                                            image = bmp,
-                                            dstOffset = IntOffset(
-                                                (cx - dstEffH * 0.5f).roundToInt(),
-                                                (cy - dstEffW * 0.5f).roundToInt(),
-                                            ),
-                                            dstSize = IntSize(
-                                                dstEffH.roundToInt().coerceAtLeast(1),
-                                                dstEffW.roundToInt().coerceAtLeast(1),
-                                            ),
-                                        )
-                                    }
-                                } else {
+                                val safeSrcW = srcW.toFloat().coerceAtLeast(1f)
+                                val safeSrcH = srcH.toFloat().coerceAtLeast(1f)
+                                fun drawLayer(imgLeft: Float, imgTop: Float, imgW: Float, imgH: Float) {
                                     drawImage(
                                         image = bmp,
                                         dstOffset = IntOffset(
-                                            (cx - dstEffW * 0.5f).roundToInt(),
-                                            (cy - dstEffH * 0.5f).roundToInt(),
+                                            imgLeft.roundToInt(),
+                                            imgTop.roundToInt(),
                                         ),
                                         dstSize = IntSize(
-                                            dstEffW.roundToInt().coerceAtLeast(1),
-                                            dstEffH.roundToInt().coerceAtLeast(1),
+                                            imgW.roundToInt().coerceAtLeast(1),
+                                            imgH.roundToInt().coerceAtLeast(1),
                                         ),
+                                    )
+                                    if (activeDetail != null) {
+                                        val fL = (activeDetail.srcLeft / safeSrcW).coerceIn(0f, 1f)
+                                        val fT = (activeDetail.srcTop / safeSrcH).coerceIn(0f, 1f)
+                                        val fR = ((activeDetail.srcLeft + activeDetail.srcWidth) / safeSrcW).coerceIn(fL, 1f)
+                                        val fB = ((activeDetail.srcTop + activeDetail.srcHeight) / safeSrcH).coerceIn(fT, 1f)
+                                        val dL = imgLeft + fL * imgW
+                                        val dT = imgTop + fT * imgH
+                                        val dW = (fR - fL) * imgW
+                                        val dH = (fB - fT) * imgH
+                                        drawImage(
+                                            image = activeDetail.bitmap,
+                                            dstOffset = IntOffset(dL.roundToInt(), dT.roundToInt()),
+                                            dstSize = IntSize(
+                                                dW.roundToInt().coerceAtLeast(1),
+                                                dH.roundToInt().coerceAtLeast(1),
+                                            ),
+                                        )
+                                    }
+                                }
+                                if (rotated90) {
+                                    rotate(degrees = 90f, pivot = Offset(cx, cy)) {
+                                        drawLayer(
+                                            imgLeft = cx - dstEffH * 0.5f,
+                                            imgTop = cy - dstEffW * 0.5f,
+                                            imgW = dstEffH,
+                                            imgH = dstEffW,
+                                        )
+                                    }
+                                } else {
+                                    drawLayer(
+                                        imgLeft = cx - dstEffW * 0.5f,
+                                        imgTop = cy - dstEffH * 0.5f,
+                                        imgW = dstEffW,
+                                        imgH = dstEffH,
                                     )
                                 }
                             }

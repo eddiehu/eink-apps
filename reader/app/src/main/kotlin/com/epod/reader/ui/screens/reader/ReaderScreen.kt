@@ -59,7 +59,9 @@ import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
+import com.epod.reader.data.ViewerHighResImage
 import com.epod.reader.engine.DisplayCutoutInsets
+import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PARAGRAPH_GAP_EM
@@ -161,6 +163,9 @@ private data class ReaderMediaAndChromeInputs(
     val loadInlineImageBitmap: suspend (String) -> Bitmap?,
     val peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     val loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
+    val peekViewerImageBitmap: (String) -> Bitmap? = peekInlineImageBitmap,
+    val loadViewerImageBitmap: suspend (String) -> Bitmap? = loadInlineImageBitmap,
+    val loadViewerHighResImage: suspend (DocBlock.ImageBlock) -> ViewerHighResImage? = { null },
     val loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
     val imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
     val toastMessage: String?,
@@ -371,6 +376,9 @@ fun ReaderScreen(
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
     peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
     loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
+    peekViewerImageBitmap: (String) -> Bitmap? = peekInlineImageBitmap,
+    loadViewerImageBitmap: suspend (String) -> Bitmap? = loadInlineImageBitmap,
+    loadViewerHighResImage: suspend (DocBlock.ImageBlock) -> ViewerHighResImage? = { null },
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File? = { _, _, _ -> null },
     imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
     showFetchFullArticle: Boolean = false,
@@ -463,6 +471,9 @@ fun ReaderScreen(
             loadInlineImageBitmap = loadInlineImageBitmap,
             peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
             loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
+            peekViewerImageBitmap = peekViewerImageBitmap,
+            loadViewerImageBitmap = loadViewerImageBitmap,
+            loadViewerHighResImage = loadViewerHighResImage,
             loadAnimatedMediaFile = loadAnimatedMediaFile,
             imageLoadContext = imageLoadContext,
             toastMessage = toastMessage,
@@ -1458,6 +1469,9 @@ private fun ReaderScreenContent(
             loadInlineImageBitmap = mediaInputs.loadInlineImageBitmap,
             peekInlineImageRegionBitmap = mediaInputs.peekInlineImageRegionBitmap,
             loadInlineImageRegionBitmap = mediaInputs.loadInlineImageRegionBitmap,
+            peekViewerImageBitmap = mediaInputs.peekViewerImageBitmap,
+            loadViewerImageBitmap = mediaInputs.loadViewerImageBitmap,
+            loadViewerHighResImage = mediaInputs.loadViewerHighResImage,
             onDismissImageAlt = dismissImageAltHandler,
             onExplainWordOnline = callbacks.onExplainWordOnline,
             onDismissWordLookup = callbacks.onDismissWordLookup,

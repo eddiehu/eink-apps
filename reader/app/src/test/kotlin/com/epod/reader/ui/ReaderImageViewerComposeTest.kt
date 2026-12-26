@@ -28,6 +28,7 @@ import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ViewerHighResImage
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.ImageUnavailableReason
 import com.epod.reader.engine.PageLayoutEngine
@@ -905,5 +906,155 @@ class ReaderImageViewerComposeTest {
         }
         composeRule.waitForIdle()
         assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun nonEInkImageViewerSheet_upgradesToHighResWithoutResettingZoomOrFlashingBlank() {
+        val inlineBmp = createPreviewComicStripBitmap(width = 800, height = 533)
+        val highResBmp = createPreviewComicStripBitmap(width = 2048, height = 1365)
+        val upgradeGate = CompletableDeferred<ViewerHighResImage?>()
+        val loadedViewerPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderImageViewerSheet(
+                    image = DocBlock.ImageBlock(
+                        src = "https://example.com/chart_hi.png",
+                        alt = "Detailed chart alt",
+                        title = "Chart Upgrade",
+                        localPath = "/cache/inline_chart.png",
+                        intrinsicWidth = 800,
+                        intrinsicHeight = 533,
+                    ),
+                    titleLabel = "Chart Upgrade",
+                    colPage = 0,
+                    rowPage = 0,
+                    nonEInkMode = true,
+                    horizontalCutoutInset = 0.dp,
+                    onColPageChange = {},
+                    onRowPageChange = {},
+                    onReportPageBounds = { _, _ -> },
+                    peekInlineImageBitmap = { path -> if (path == "/cache/inline_chart.png") inlineBmp else null },
+                    loadInlineImageBitmap = { path -> if (path == "/cache/inline_chart.png") inlineBmp else null },
+                    peekViewerImageBitmap = { path -> if (path == "/cache/inline_chart.png") inlineBmp else null },
+                    loadViewerImageBitmap = { path ->
+                        loadedViewerPaths.add(path)
+                        if (path == "/cache/viewer_chart_hi.png") highResBmp else inlineBmp
+                    },
+                    loadInlineImageRegionBitmap = { _, _, _, _, _, _, _, _, _ -> highResBmp },
+                    loadViewerHighResImage = { upgradeGate.await() },
+                    onDismiss = {},
+                    computeLayoutAsync = false,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Double-tap to zoom to 250% before the high-res upgrade finishes
+        composeRule.onNodeWithTag("image_viewer_viewport").performTouchInput { doubleClick(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Zoom 250%").assertIsDisplayed()
+
+        // Complete the high-res upgrade with larger intrinsic dimensions
+        upgradeGate.complete(
+            ViewerHighResImage(
+                localPath = "/cache/viewer_chart_hi.png",
+                widthPx = 2400,
+                heightPx = 1600,
+            ),
+        )
+        composeRule.waitUntil(timeoutMillis = 2_000L) {
+            loadedViewerPaths.contains("/cache/viewer_chart_hi.png")
+        }
+        composeRule.waitForIdle()
+
+        // Zoom remains at 250% and no error/blank fallback appears
+        composeRule.onNodeWithText("Zoom 250%").assertIsDisplayed()
+        composeRule.onNodeWithText("Unable to render image", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Image unavailable", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun eInkImageViewerSheet_upgradesToHighResAndFallsBackCleanlyWhenOffline() {
+        val inlineBmp = createPreviewComicStripBitmap(width = 600, height = 450)
+        val highResBmp = createPreviewComicStripBitmap(width = 1200, height = 900)
+        val upgradeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val loadedViewerPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var activeImage by mutableStateOf(
+            DocBlock.ImageBlock(
+                src = "https://example.com/eink_hi.png",
+                alt = "E-Ink upgrade alt",
+                title = "E-Ink Upgrade",
+                localPath = "/cache/eink_inline.png",
+                intrinsicWidth = 600,
+                intrinsicHeight = 450,
+            ),
+        )
+        val returnUpgrade = java.util.concurrent.atomic.AtomicBoolean(true)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                ReaderImageViewerSheet(
+                    image = activeImage,
+                    titleLabel = "E-Ink Upgrade",
+                    colPage = 0,
+                    rowPage = 0,
+                    nonEInkMode = false,
+                    horizontalCutoutInset = 0.dp,
+                    onColPageChange = {},
+                    onRowPageChange = {},
+                    onReportPageBounds = { _, _ -> },
+                    peekInlineImageBitmap = { path -> if (path == "/cache/eink_inline.png") inlineBmp else null },
+                    loadInlineImageBitmap = { path -> if (path == "/cache/eink_inline.png") inlineBmp else null },
+                    peekViewerImageBitmap = { path -> if (path == "/cache/eink_inline.png") inlineBmp else null },
+                    loadViewerImageBitmap = { path ->
+                        loadedViewerPaths.add(path)
+                        if (path == "/cache/eink_viewer_hi.png") highResBmp else inlineBmp
+                    },
+                    loadViewerHighResImage = {
+                        upgradeCalls.incrementAndGet()
+                        if (returnUpgrade.get()) {
+                            ViewerHighResImage(
+                                localPath = "/cache/eink_viewer_hi.png",
+                                widthPx = 1200,
+                                heightPx = 900,
+                            )
+                        } else {
+                            null
+                        }
+                    },
+                    onDismiss = {},
+                    computeLayoutAsync = false,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 2_000L) {
+            loadedViewerPaths.contains("/cache/eink_viewer_hi.png")
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, upgradeCalls.get())
+        composeRule.onNodeWithText("Unable to render image", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Image unavailable", substring = true).assertDoesNotExist()
+
+        // Switch to another cached image where high-res upgrade returns null (offline)
+        composeRule.runOnUiThread {
+            returnUpgrade.set(false)
+            activeImage = DocBlock.ImageBlock(
+                src = "https://example.com/eink_offline.png",
+                alt = "E-Ink offline alt",
+                title = "E-Ink Upgrade",
+                localPath = "/cache/eink_inline.png",
+                intrinsicWidth = 600,
+                intrinsicHeight = 450,
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 2_000L) {
+            upgradeCalls.get() >= 2
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Unable to render image", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Image unavailable", substring = true).assertDoesNotExist()
     }
 }

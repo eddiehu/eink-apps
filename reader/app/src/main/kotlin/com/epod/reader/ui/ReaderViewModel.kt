@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconStyle
@@ -53,11 +54,13 @@ import com.epod.reader.data.StorageStats
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.data.SyncProgress
 import com.epod.reader.data.TabSyncStatus
+import com.epod.reader.data.ViewerHighResImage
 import com.epod.reader.data.XRayIndexRepository
 import com.epod.reader.data.XRayModelPresetKind
 import com.epod.reader.data.XRayThinkingLevel
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
+import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PageWordHit
@@ -2259,6 +2262,13 @@ class ReaderViewModel(
     fun peekLocalFileBitmap(filePath: String): Bitmap? =
         artworkRepository.peekLocalFileBitmap(filePath)
 
+    fun peekViewerImageBitmap(localPath: String): Bitmap? =
+        artworkRepository.peekLocalFileBitmap(
+            localPath,
+            MonochromeLuminanceConverter.MAX_INLINE_DECODE_DIM_PX,
+            MonochromeLuminanceConverter.MAX_INLINE_DECODE_DIM_PX,
+        )
+
     fun peekLocalFileRegionBitmap(
         filePath: String,
         srcLeft: Int,
@@ -2290,6 +2300,19 @@ class ReaderViewModel(
 
     suspend fun loadInlineImageBitmap(localPath: String): Bitmap? =
         artworkRepository.decodeLocalFileBitmap(localPath)
+
+    suspend fun loadViewerImageBitmap(localPath: String): Bitmap? =
+        artworkRepository.decodeLocalFileBitmap(
+            localPath,
+            MonochromeLuminanceConverter.MAX_INLINE_DECODE_DIM_PX,
+            MonochromeLuminanceConverter.MAX_INLINE_DECODE_DIM_PX,
+        )
+
+    suspend fun loadViewerHighResImage(image: DocBlock.ImageBlock): ViewerHighResImage? =
+        downloadManager.getOrFetchViewerHighResImage(
+            doc = _uiState.value.activeDoc,
+            image = image,
+        )
 
     suspend fun loadInlineImageRegionBitmap(
         localPath: String,
