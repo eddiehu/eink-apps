@@ -14,6 +14,7 @@ import com.epod.eink.ui.font.readUiFontScalePercentFromPrefs
 import com.epod.eink.ui.font.writeUiFontScalePercentToPrefs
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -540,5 +541,27 @@ class EInkFontPickerTest {
                 uiFontScalePercent = 115,
             ),
         )
+    }
+
+    @Test
+    fun `axis control max width and inline label threshold scale cleanly across viewports`() {
+        assertEquals(152f, computeFontPickerAxisControlMaxWidthDp(0.85f), 0.001f)
+        assertEquals(152f, computeFontPickerAxisControlMaxWidthDp(1.0f), 0.001f)
+        assertEquals(168f, computeFontPickerAxisControlMaxWidthDp(1.1f), 0.001f)
+        assertEquals(172f, computeFontPickerAxisControlMaxWidthDp(1.4f), 0.001f)
+        assertEquals(172f, computeFontPickerAxisControlMaxWidthDp(2.0f), 0.001f)
+        assertEquals(152f, computeFontPickerAxisControlMaxWidthDp(Float.NaN), 0.001f)
+
+        assertFalse(shouldUseInlineAxisLabels(availableWidthDp = 320f, fontScale = 1.0f))
+        assertFalse(shouldUseInlineAxisLabels(availableWidthDp = 412f, fontScale = 1.0f))
+        assertFalse(shouldUseInlineAxisLabels(availableWidthDp = 479f, fontScale = 1.0f))
+        assertTrue(shouldUseInlineAxisLabels(availableWidthDp = 480f, fontScale = 1.0f))
+        assertTrue(shouldUseInlineAxisLabels(availableWidthDp = 600f, fontScale = 1.0f))
+        // At 140% scale, threshold scales up to ceil(480 * 1.25) = 600dp
+        assertFalse(shouldUseInlineAxisLabels(availableWidthDp = 480f, fontScale = 1.4f))
+        assertFalse(shouldUseInlineAxisLabels(availableWidthDp = 599f, fontScale = 1.4f))
+        assertTrue(shouldUseInlineAxisLabels(availableWidthDp = 600f, fontScale = 1.4f))
+        assertFalse(shouldUseInlineAxisLabels(availableWidthDp = Float.NaN, fontScale = 1.0f))
+        assertTrue(shouldUseInlineAxisLabels(availableWidthDp = 480f, fontScale = Float.NaN))
     }
 }

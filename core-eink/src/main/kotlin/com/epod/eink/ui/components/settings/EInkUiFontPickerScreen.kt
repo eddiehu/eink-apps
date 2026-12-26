@@ -296,13 +296,16 @@ fun EInkUiFontPickerScreen(
                             rightControl = renderWidthControl,
                         )
                     } else {
-                        val slotMinHeight = computeAxisControlMinHeightDp(32f, LocalDensity.current.fontScale).dp
+                        val fontScale = LocalDensity.current.fontScale
+                        val slotMinHeight = computeAxisControlMinHeightDp(32f, fontScale).dp
+                        val controlMaxWidth = computeFontPickerAxisControlMaxWidthDp(fontScale).dp
                         FontPickerAxisColumn(
                             label = "WIDTH",
                             minHeight = slotMinHeight,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .widthIn(max = controlMaxWidth)
+                                .fillMaxWidth(),
                             control = renderWidthControl,
                         )
                     }

@@ -7,16 +7,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -140,6 +142,20 @@ internal fun computeAxisControlMinHeightDp(
     val safeBase = baseMinHeightDp.takeIf { it.isFinite() && it > 0f } ?: 32f
     val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceIn(1f, 2.0f)
     return maxOf(safeBase, ceil(24f * safeScale + 8f))
+}
+
+internal fun computeFontPickerAxisControlMaxWidthDp(fontScale: Float): Float {
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceIn(1f, 2.0f)
+    return minOf(ceil(152f * safeScale), 172f)
+}
+
+internal fun shouldUseInlineAxisLabels(
+    availableWidthDp: Float,
+    fontScale: Float,
+): Boolean {
+    val safeWidth = availableWidthDp.takeIf { it.isFinite() && it > 0f } ?: return false
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceIn(1f, 1.25f)
+    return safeWidth >= ceil(480f * safeScale)
 }
 
 internal fun computeFontPickerRowsPerPage(
@@ -594,26 +610,78 @@ internal fun FontPickerAxisRow(
 ) {
     val fontScale = LocalDensity.current.fontScale
     val slotMinHeight = computeAxisControlMinHeightDp(baseControlMinHeightDp, fontScale).dp
+    val controlMaxWidth = computeFontPickerAxisControlMaxWidthDp(fontScale).dp
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val contentWidth = (maxWidth - horizontalPadding * 2).coerceAtLeast(0.dp)
+        if (shouldUseInlineAxisLabels(maxWidth.value, fontScale)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FontPickerInlineAxisGroup(
+                    label = leftLabel,
+                    minHeight = slotMinHeight,
+                    controlWidth = controlMaxWidth,
+                    control = leftControl,
+                )
+                FontPickerInlineAxisGroup(
+                    label = rightLabel,
+                    minHeight = slotMinHeight,
+                    controlWidth = controlMaxWidth,
+                    control = rightControl,
+                )
+            }
+        } else {
+            val colWidth = minOf(((contentWidth - 10.dp) / 2f).coerceAtLeast(0.dp), controlMaxWidth)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                FontPickerAxisColumn(
+                    label = leftLabel,
+                    minHeight = slotMinHeight,
+                    modifier = Modifier.width(colWidth),
+                    control = leftControl,
+                )
+                FontPickerAxisColumn(
+                    label = rightLabel,
+                    minHeight = slotMinHeight,
+                    modifier = Modifier.width(colWidth),
+                    control = rightControl,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FontPickerInlineAxisGroup(
+    label: String,
+    minHeight: Dp,
+    controlWidth: Dp,
+    control: @Composable (minHeight: Dp) -> Unit,
+) {
+    val colors = EInkTheme.colors
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        FontPickerAxisColumn(
-            label = leftLabel,
-            minHeight = slotMinHeight,
-            modifier = Modifier.weight(1f),
-            control = leftControl,
+        BasicText(
+            text = label,
+            style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
+            maxLines = 1,
+            softWrap = false,
         )
-        FontPickerAxisColumn(
-            label = rightLabel,
-            minHeight = slotMinHeight,
-            modifier = Modifier.weight(1f),
-            control = rightControl,
-        )
+        Box(modifier = Modifier.width(controlWidth)) {
+            control(minHeight)
+        }
     }
 }
 
@@ -823,22 +891,58 @@ internal fun FontCompactPercentStepper(
     onReset: (() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val borderWidth = if (enabled) style.controlBorderWidth else 1.dp
+    val borderColor = if (enabled) colors.border else colors.borderDisabled
+    val bg = if (enabled && style.isTonal) colors.surfaceElevated else Color.Transparent
+    val dividerColor = when {
+        !enabled -> colors.borderDisabled
+        style.isTonal -> colors.divider
+        else -> colors.border
+    }
+
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .defaultMinSize(minHeight = minHeight)
+            .clip(EInkButtonShape)
+            .background(bg, EInkButtonShape)
+            .border(width = borderWidth, color = borderColor, shape = EInkButtonShape),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        EInkButton(
-            text = "-",
-            contentDescription = decrementContentDescription,
-            enabled = enabled && canDecrement,
-            onClick = onDecrement,
-            minHeight = minHeight,
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 28.dp),
+        Box(
+            modifier = Modifier
+                .width(minHeight)
+                .fillMaxHeight()
+                .defaultMinSize(minWidth = minHeight, minHeight = minHeight)
+                .eInkClickable(
+                    enabled = enabled && canDecrement,
+                    role = Role.Button,
+                    contentDescription = decrementContentDescription,
+                    onClick = onDecrement,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            BasicText(
+                text = "-",
+                style = EInkTypography.button.copy(
+                    color = if (enabled && canDecrement) colors.ink else colors.inkDisabled,
+                    textAlign = TextAlign.Center,
+                ),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(1.dp)
+                .background(dividerColor),
         )
         val valueModifier = Modifier
             .weight(1f)
+            .fillMaxHeight()
             .defaultMinSize(minHeight = minHeight)
             .let { base ->
                 if (onReset != null && resetContentDescription != null) {
@@ -872,15 +976,35 @@ internal fun FontCompactPercentStepper(
                 softWrap = false,
             )
         }
-        EInkButton(
-            text = "+",
-            contentDescription = incrementContentDescription,
-            enabled = enabled && canIncrement,
-            onClick = onIncrement,
-            minHeight = minHeight,
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 28.dp),
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(1.dp)
+                .background(dividerColor),
         )
+        Box(
+            modifier = Modifier
+                .width(minHeight)
+                .fillMaxHeight()
+                .defaultMinSize(minWidth = minHeight, minHeight = minHeight)
+                .eInkClickable(
+                    enabled = enabled && canIncrement,
+                    role = Role.Button,
+                    contentDescription = incrementContentDescription,
+                    onClick = onIncrement,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            BasicText(
+                text = "+",
+                style = EInkTypography.button.copy(
+                    color = if (enabled && canIncrement) colors.ink else colors.inkDisabled,
+                    textAlign = TextAlign.Center,
+                ),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }
 

@@ -580,6 +580,17 @@ class CoreEInkComposeUiTest {
         composeRule.onNodeWithContentDescription("Decrease UI font size").assertIsEnabled()
         composeRule.onNodeWithContentDescription("Increase UI font size").assertIsEnabled()
 
+        val density = composeRule.density.density
+        for (cd in listOf("Decrease UI font size", "Increase UI font size")) {
+            val bounds = composeRule.onNodeWithContentDescription(cd).getBoundsInRoot()
+            val widthPx = (bounds.right - bounds.left).value * density
+            val heightPx = (bounds.bottom - bounds.top).value * density
+            assertTrue(
+                "Expected '$cd' stepper cell to be square: widthPx=$widthPx heightPx=$heightPx",
+                abs(widthPx - heightPx) <= 2f,
+            )
+        }
+
         composeRule.onNodeWithContentDescription("Increase UI font size").performClick()
         composeRule.waitForIdle()
         assertEquals(105, scalePercent)
@@ -1411,5 +1422,76 @@ class CoreEInkComposeUiTest {
         val nextWide140 = composeRule.onNodeWithText("Next").assertIsDisplayed().getBoundsInRoot()
         assertTrue(prevWide140.right <= labelWide140.left - 5.5.dp)
         assertTrue(labelWide140.right <= nextWide140.left - 5.5.dp)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp-xxhdpi")
+    fun fontPickerAxisRow_phone412dpCapsPillWidthAndAlignsOuterEdges() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkUiFontPickerScreen(
+                    selection = EInkFontSelection(fontId = "roboto", weight = EInkFontWeight.REGULAR),
+                    userFonts = emptyList(),
+                    uiFontScalePercent = EInkUiFontScale.DEFAULT_PERCENT,
+                    onSelectUiFontScalePercent = {},
+                    onSelect = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val sizeLabel = composeRule.onNodeWithText("SIZE").assertIsDisplayed().getBoundsInRoot()
+        val widthLabel = composeRule.onNodeWithText("WIDTH").assertIsDisplayed().getBoundsInRoot()
+        val sizeDec = composeRule.onNodeWithContentDescription("Decrease UI font size").assertIsDisplayed().getBoundsInRoot()
+        val sizeInc = composeRule.onNodeWithContentDescription("Increase UI font size").assertIsDisplayed().getBoundsInRoot()
+        val widthDec = composeRule.onNodeWithContentDescription("Decrease font width").assertIsDisplayed().getBoundsInRoot()
+        val widthInc = composeRule.onNodeWithContentDescription("Increase font width").assertIsDisplayed().getBoundsInRoot()
+
+        assertTrue("Expected stacked SIZE label above stepper on 412dp", sizeLabel.bottom <= sizeDec.top)
+        assertTrue("Expected stacked WIDTH label above stepper on 412dp", widthLabel.bottom <= widthDec.top)
+        assertTrue("Expected left pill outer-aligned near 14dp, got ${sizeDec.left}", abs(sizeDec.left.value - 14f) <= 2f)
+        assertTrue("Expected right pill outer-aligned near 398dp, got ${widthInc.right}", abs(widthInc.right.value - 398f) <= 2f)
+        val leftPillWidth = (sizeInc.right - sizeDec.left).value
+        val rightPillWidth = (widthInc.right - widthDec.left).value
+        assertTrue("Expected capped pill width <= 152dp, got left=$leftPillWidth right=$rightPillWidth", leftPillWidth <= 153f && rightPillWidth <= 153f)
+        assertTrue("Expected SpaceBetween gap > 40dp on 412dp, got ${widthDec.left - sizeInc.right}", (widthDec.left - sizeInc.right).value > 40f)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w600dp-h900dp-hdpi")
+    fun fontPickerAxisRow_tablet600dpPlacesInlineLabelsAndCapsSingleColumnWidth() {
+        var showSize by mutableStateOf(true)
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkUiFontPickerScreen(
+                    selection = EInkFontSelection(fontId = "roboto", weight = EInkFontWeight.REGULAR),
+                    userFonts = emptyList(),
+                    uiFontScalePercent = EInkUiFontScale.DEFAULT_PERCENT,
+                    onSelectUiFontScalePercent = if (showSize) { {} } else null,
+                    onSelect = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val sizeLabel = composeRule.onNodeWithText("SIZE").assertIsDisplayed().getBoundsInRoot()
+        val widthLabel = composeRule.onNodeWithText("WIDTH").assertIsDisplayed().getBoundsInRoot()
+        val sizeDec = composeRule.onNodeWithContentDescription("Decrease UI font size").assertIsDisplayed().getBoundsInRoot()
+        val sizeInc = composeRule.onNodeWithContentDescription("Increase UI font size").assertIsDisplayed().getBoundsInRoot()
+        val widthDec = composeRule.onNodeWithContentDescription("Decrease font width").assertIsDisplayed().getBoundsInRoot()
+        val widthInc = composeRule.onNodeWithContentDescription("Increase font width").assertIsDisplayed().getBoundsInRoot()
+
+        assertTrue("Expected inline SIZE label beside stepper", sizeLabel.top < sizeInc.bottom && sizeDec.top < sizeLabel.bottom && sizeLabel.right < sizeDec.left)
+        assertTrue("Expected inline WIDTH label beside stepper", widthLabel.top < widthInc.bottom && widthDec.top < widthLabel.bottom && widthLabel.right < widthDec.left)
+        assertTrue("Expected capped pill width <= 152dp on 600dp", (sizeInc.right - sizeDec.left).value <= 153f && (widthInc.right - widthDec.left).value <= 153f)
+        assertTrue("Expected right pill within 600dp bounds", widthInc.right.value <= 588f)
+
+        showSize = false
+        composeRule.waitForIdle()
+        val singleDec = composeRule.onNodeWithContentDescription("Decrease font width").assertIsDisplayed().getBoundsInRoot()
+        val singleInc = composeRule.onNodeWithContentDescription("Increase font width").assertIsDisplayed().getBoundsInRoot()
+        assertTrue("Expected single WIDTH column capped <= 152dp on 600dp, got ${singleInc.right - singleDec.left}", (singleInc.right - singleDec.left).value <= 153f)
     }
 }
