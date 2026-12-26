@@ -48,8 +48,12 @@ import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontCategory
+import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.EInkFontWidthRange
 import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.font.clearComposeFontCacheForTest
 import com.epod.eink.ui.font.peekCachedComposeFontFamily
@@ -63,6 +67,7 @@ import kotlin.math.abs
 import kotlin.math.pow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -619,6 +624,13 @@ class CoreEInkComposeUiTest {
         }
         composeRule.waitForIdle()
 
+        // Two selectable categories only (Serif | Sans); Mono is absent
+        composeRule.onNodeWithText("Serif").assertIsDisplayed()
+        composeRule.onNodeWithText("Sans").assertIsDisplayed().assertIsSelected()
+        composeRule.onNodeWithText("Mono").assertDoesNotExist()
+        composeRule.onNodeWithText("Hack").assertDoesNotExist()
+        composeRule.onNodeWithText("System Mono").assertDoesNotExist()
+
         // Default active font is Lato (Sans)
         for (expectedSans in listOf("Atkinson Hyperlegible Next", "Inter", "Jost", "Lato", "Roboto", "System Sans")) {
             composeRule.onNodeWithText(expectedSans).assertExists()
@@ -627,7 +639,7 @@ class CoreEInkComposeUiTest {
             composeRule.onNodeWithText(removedSans).assertDoesNotExist()
         }
 
-        // Switch to Serif tab
+        // Switch to Serif tab and select System Serif
         composeRule.onNodeWithText("Serif").performClick()
         composeRule.waitForIdle()
         for (expectedSerif in listOf("Bitter", "Literata", "Noto Serif", "PT Serif", "Vollkorn", "System Serif")) {
@@ -636,16 +648,89 @@ class CoreEInkComposeUiTest {
         for (removedSerif in listOf("Alegreya", "Gelasio", "Roboto Serif")) {
             composeRule.onNodeWithText(removedSerif).assertDoesNotExist()
         }
+        composeRule.onNodeWithText("Hack").assertDoesNotExist()
+        composeRule.onNodeWithText("System Mono").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("System Serif").performClick()
+        composeRule.waitForIdle()
+        assertEquals(EInkFontSelection("system_serif", EInkFontWeight.REGULAR), selected)
+    }
 
-        // Switch to Mono tab and select System Mono
-        composeRule.onNodeWithText("Mono").performClick()
-        composeRule.waitForIdle()
-        for (expectedMono in listOf("Hack", "System Mono")) {
-            composeRule.onNodeWithText(expectedMono).assertExists()
+    @Test
+    fun uiFontPickerScreen_widthStepperConditionalSteppingResetAndCarryOver() {
+        var selection by mutableStateOf(
+            EInkFontSelection(
+                fontId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+                weight = EInkFontWeight.REGULAR,
+            ),
+        )
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkUiFontPickerScreen(
+                    selection = selection,
+                    userFonts = emptyList(),
+                    uiFontScalePercent = EInkUiFontScale.DEFAULT_PERCENT,
+                    onSelectUiFontScalePercent = {},
+                    onSelect = { selection = it },
+                    onBack = {},
+                )
+            }
         }
-        composeRule.onNodeWithContentDescription("System Mono").performClick()
         composeRule.waitForIdle()
-        assertEquals(EInkFontSelection("system_mono", EInkFontWeight.REGULAR), selected)
+
+        // Lato does not support wdth -> WIDTH stepper row hidden
+        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
+
+        // Select Roboto (75%..100%) -> WIDTH stepper appears at default 100%
+        composeRule.onNodeWithContentDescription("Roboto").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Reset font width to 100%")
+            .assertIsDisplayed()
+            .assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Decrease font width").assertIsEnabled()
+        composeRule.onNodeWithContentDescription("Increase font width").assertIsNotEnabled()
+
+        // Step down to 75% minimum (5 steps from 100%)
+        repeat(5) {
+            composeRule.onNodeWithContentDescription("Decrease font width").performClick()
+        }
+        composeRule.waitForIdle()
+        assertEquals(75, selection.widthPercent)
+        composeRule.onNodeWithText("75%").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Decrease font width").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Increase font width").assertIsEnabled()
+        composeRule.onNodeWithContentDescription("Reset font width to 100%").assertIsEnabled()
+
+        // Tapping % readout resets widthPercent back to null (100%)
+        composeRule.onNodeWithContentDescription("Reset font width to 100%").performClick()
+        composeRule.waitForIdle()
+        assertNull(selection.widthPercent)
+        composeRule.onNodeWithContentDescription("Reset font width to 100%").assertIsNotEnabled()
+
+        // Step to 85% and switch to Lato -> WIDTH hides while widthPercent=85 carries over
+        repeat(3) {
+            composeRule.onNodeWithContentDescription("Decrease font width").performClick()
+        }
+        composeRule.waitForIdle()
+        assertEquals(85, selection.widthPercent)
+        composeRule.onNodeWithContentDescription("Lato").performClick()
+        composeRule.waitForIdle()
+        assertEquals(EInkFontSelection("lato", EInkFontWeight.REGULAR, widthPercent = 85), selection)
+        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
+
+        // Switch to Noto Serif (65%..100%) -> WIDTH reappears at carried-over 85%
+        composeRule.onNodeWithText("Serif").performClick()
+        composeRule.onNodeWithContentDescription("Noto Serif").performClick()
+        composeRule.waitForIdle()
+        assertEquals(EInkFontSelection("noto_serif", EInkFontWeight.REGULAR, widthPercent = 85), selection)
+        composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
+        composeRule.onNodeWithText("85%").assertIsDisplayed()
+        repeat(4) {
+            composeRule.onNodeWithContentDescription("Decrease font width").performClick()
+        }
+        composeRule.waitForIdle()
+        assertEquals(65, selection.widthPercent)
+        composeRule.onNodeWithContentDescription("Decrease font width").assertIsNotEnabled()
     }
 
     @Test
@@ -713,6 +798,11 @@ class CoreEInkComposeUiTest {
             }
         }
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("Mono").assertDoesNotExist()
+        composeRule.onNodeWithText("Serif").assertIsDisplayed()
+        composeRule.onNodeWithText("Sans").assertIsDisplayed().assertIsSelected()
+        composeRule.onNodeWithText("WEIGHT").assertIsDisplayed()
+        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
         composeRule.onNodeWithText("Reg").assertExists()
         composeRule.onNodeWithText("Med").assertExists().assertIsSelected()
         composeRule.onNodeWithText("Semi").assertExists()
@@ -730,54 +820,83 @@ class CoreEInkComposeUiTest {
         composeRule.waitForIdle()
         assertEquals("system_sans", selection.fontId)
         assertEquals(EInkFontWeight.SEMIBOLD, selection.weight)
+        composeRule.onNodeWithText("WEIGHT").assertIsDisplayed()
+        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
         composeRule.onNodeWithText("Reg").assertExists()
         composeRule.onNodeWithText("Med").assertExists().assertIsSelected()
         composeRule.onNodeWithText("Semi").assertDoesNotExist()
 
-        // Selecting Lato (supportsMedium=false, supportsSemiBold=false) hides Reg/Med/Semi without clobbering stored weight
+        // Selecting Lato (supportsMedium=false, supportsSemiBold=false, widthRange=null) hides WEIGHT and WIDTH without clobbering stored weight
         composeRule.onNodeWithText("Prev").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Lato").performClick()
         composeRule.waitForIdle()
         assertEquals("lato", selection.fontId)
         assertEquals(EInkFontWeight.SEMIBOLD, selection.weight)
+        composeRule.onNodeWithText("WEIGHT").assertDoesNotExist()
+        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
         composeRule.onNodeWithText("Reg").assertDoesNotExist()
         composeRule.onNodeWithText("Med").assertDoesNotExist()
         composeRule.onNodeWithText("Semi").assertDoesNotExist()
 
-        // Switching to Inter (supportsSemiBold=true) restores Reg|Med|Semi with Semi still selected
+        // Switching to Inter (supportsSemiBold=true) restores WEIGHT (Reg|Med|Semi) with Semi still selected
         composeRule.onNodeWithText("Inter").performClick()
         composeRule.waitForIdle()
         assertEquals("inter", selection.fontId)
         assertEquals(EInkFontWeight.SEMIBOLD, selection.weight)
+        composeRule.onNodeWithText("WEIGHT").assertIsDisplayed()
+        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
         composeRule.onNodeWithText("Reg").assertExists()
         composeRule.onNodeWithText("Med").assertExists()
         composeRule.onNodeWithText("Semi").assertExists().assertIsSelected()
 
-        // Switching to Serif/Mono 400-only fonts hides Reg/Med/Semi
+        // Switching to Serif PT Serif (400-only, no wdth) hides both WEIGHT and WIDTH
         composeRule.onNodeWithText("Serif").performClick()
         composeRule.onNodeWithText("PT Serif").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("WEIGHT").assertDoesNotExist()
+        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
         composeRule.onNodeWithText("Reg").assertDoesNotExist()
         composeRule.onNodeWithText("Med").assertDoesNotExist()
         composeRule.onNodeWithText("Semi").assertDoesNotExist()
 
-        composeRule.onNodeWithText("Mono").performClick()
-        composeRule.onNodeWithText("Hack").performClick()
+        // Switching to Noto Serif reveals both WEIGHT and WIDTH; stepping width carries over to Roboto
+        composeRule.onNodeWithText("Noto Serif").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Reg").assertDoesNotExist()
-        composeRule.onNodeWithText("Med").assertDoesNotExist()
-        composeRule.onNodeWithText("Semi").assertDoesNotExist()
+        composeRule.onNodeWithText("WEIGHT").assertIsDisplayed()
+        composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Decrease font width").performClick()
+        composeRule.waitForIdle()
+        assertEquals(95, selection.widthPercent)
+        composeRule.onNodeWithText("95%").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Sans").performClick()
+        composeRule.onNodeWithText("Roboto").performClick()
+        composeRule.waitForIdle()
+        assertEquals(EInkFontSelection("roboto", EInkFontWeight.SEMIBOLD, widthPercent = 95), selection)
+        composeRule.onNodeWithText("WEIGHT").assertIsDisplayed()
+        composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
+        composeRule.onNodeWithText("95%").assertIsDisplayed()
+
+        // Reset width readout restores null
+        composeRule.onNodeWithContentDescription("Reset font width to 100%").performClick()
+        composeRule.waitForIdle()
+        assertNull(selection.widthPercent)
+        composeRule.onNodeWithText("100%").assertIsDisplayed()
     }
 
     @Test
-    fun compactFontPickerSheet_threeWeightToggleFitsAt140ScaleOn320dp() {
+    fun compactFontPickerSheet_headerCategoriesWeightAndWidthFitAt140ScaleOn320dp() {
         var title by mutableStateOf("Font (Later)")
         composeRule.setContent {
             EInkTheme(nightMode = false, uiFontScalePercent = 140) {
                 EInkCompactFontPickerSheet(
                     title = title,
-                    selection = EInkFontSelection(fontId = "roboto", weight = EInkFontWeight.SEMIBOLD),
+                    selection = EInkFontSelection(
+                        fontId = "roboto",
+                        weight = EInkFontWeight.SEMIBOLD,
+                        widthPercent = 100,
+                    ),
                     userFonts = emptyList(),
                     onSelect = {},
                     onBack = {},
@@ -788,7 +907,7 @@ class CoreEInkComposeUiTest {
         for (testTitle in listOf("Font (Later)", "Font (Books)", "Font (Reading)")) {
             title = testTitle
             composeRule.waitForIdle()
-            for (label in listOf(testTitle, "Reg", "Med", "Semi")) {
+            for (label in listOf(testTitle, "Serif", "Sans", "WEIGHT", "Reg", "Med", "Semi", "WIDTH", "100%")) {
                 val node = composeRule.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode()
                 val results = mutableListOf<TextLayoutResult>()
                 node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(results)
@@ -801,6 +920,65 @@ class CoreEInkComposeUiTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun compactFontPickerSheet_legacyMonoFallsBackAndCustomWdthRangeAppliesBounds() {
+        val customWdthFont = EInkFontFamily(
+            id = "custom_wide",
+            displayName = "Custom Wide",
+            category = EInkFontCategory.SANS,
+            isUserFont = true,
+            supportsMedium = false,
+            widthRange = EInkFontWidthRange(minPercent = 110, maxPercent = 140, defaultPercent = 110),
+            source = EInkFontSource.CustomFiles(
+                regularFile = java.io.File("/tmp/custom_wide.ttf"),
+                uprightWidthRange = EInkFontWidthRange(minPercent = 110, maxPercent = 140, defaultPercent = 110),
+                isVariableWdthUpright = true,
+            ),
+        )
+        var selection by mutableStateOf(
+            EInkFontSelection(
+                fontId = "hack",
+                weight = EInkFontWeight.MEDIUM,
+                widthPercent = 85,
+            ),
+        )
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkCompactFontPickerSheet(
+                    title = "Font (Feed)",
+                    selection = selection,
+                    userFonts = listOf(customWdthFont),
+                    onSelect = { selection = it },
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Legacy bundled Mono falls back to Literata (Serif), hiding WIDTH while preserving selection fields until edited
+        composeRule.onNodeWithText("Mono").assertDoesNotExist()
+        composeRule.onNodeWithText("Serif").assertIsSelected()
+        composeRule.onNodeWithText("Literata").assertIsSelected()
+        composeRule.onNodeWithText("WIDTH").assertDoesNotExist()
+
+        // Switching to custom_wide shows WIDTH clamped to 110% (its default & min) with WEIGHT hidden
+        composeRule.onNodeWithText("Sans").performClick()
+        composeRule.onNodeWithText("Custom Wide").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("WEIGHT").assertDoesNotExist()
+        composeRule.onNodeWithText("WIDTH").assertIsDisplayed()
+        composeRule.onNodeWithText("110%").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Decrease font width").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Increase font width").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(115, selection.widthPercent)
+        composeRule.onNodeWithText("115%").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Reset font width to 110%").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertNull(selection.widthPercent)
+        composeRule.onNodeWithText("110%").assertIsDisplayed()
     }
 
     @Test

@@ -159,13 +159,15 @@ fun EInkUiFontPickerScreen(
     }
 
     val resolvedActiveFont = remember(selection.fontId, userFonts, fallbackId) {
-        EInkFontCatalog.resolveOrFallback(
+        EInkFontCatalog.resolveSelectableOrFallback(
             fontId = selection.fontId,
             userFonts = userFonts,
             fallbackId = fallbackId,
         )
     }
-    var selectedCategory by remember { mutableStateOf(resolvedActiveFont.category) }
+    var selectedCategory by remember {
+        mutableStateOf(EInkFontCatalog.selectableCategoryFor(resolvedActiveFont))
+    }
     var hasSwitchedCategory by remember { mutableStateOf(false) }
 
     val categoryFonts = remember(selectedCategory, userFonts) {
@@ -189,12 +191,9 @@ fun EInkUiFontPickerScreen(
             ) {
                 FontPickerHeaderRow(
                     title = title,
-                    weight = EInkFontWeight.REGULAR,
-                    showWeightToggle = false,
                     onBack = onBack,
-                    onToggleWeight = {},
                     headerHeight = 44.dp,
-                    toggleMinHeight = 30.dp,
+                    minContentHeight = 30.dp,
                     horizontalPadding = 10.dp,
                     backTextStyle = EInkTypography.headerTitle,
                     trailingContent = if (onPickCustomFontFolder != null) {
@@ -228,6 +227,7 @@ fun EInkUiFontPickerScreen(
             val sampleFontFamily = rememberResolvedComposeFontFamily(
                 family = resolvedActiveFont,
                 preferredWeight = EInkFontWeight.REGULAR,
+                preferredWidthPercent = selection.widthPercent,
             )
             Column(
                 modifier = Modifier
@@ -283,6 +283,23 @@ fun EInkUiFontPickerScreen(
                             onSelectScalePercent = onSelectUiFontScalePercent,
                         )
                     }
+                    val activeWidthRange = resolvedActiveFont.widthRange
+                    if (activeWidthRange != null) {
+                        FontWidthStepperRow(
+                            widthRange = activeWidthRange,
+                            widthPercent = selection.widthPercent,
+                            onSelectWidthPercent = { nextWidth ->
+                                onSelect(selection.copy(widthPercent = nextWidth))
+                            },
+                            minHeight = 32.dp,
+                            modifier = Modifier.padding(
+                                start = 14.dp,
+                                end = 14.dp,
+                                top = if (onSelectUiFontScalePercent != null) 4.dp else 8.dp,
+                                bottom = 2.dp,
+                            ),
+                        )
+                    }
 
                     Box(
                         modifier = Modifier
@@ -298,6 +315,7 @@ fun EInkUiFontPickerScreen(
                                 }
                             },
                             minHeight = 32.dp,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
 
@@ -307,13 +325,14 @@ fun EInkUiFontPickerScreen(
                         activeFontId = resolvedActiveFont.id,
                         hasSwitchedCategory = hasSwitchedCategory,
                         preferredWeight = EInkFontWeight.REGULAR,
+                        preferredWidthPercent = selection.widthPercent,
                         nonEInkMode = nonEInkMode,
                         useViewportConstraints = true,
                         basePagedRowHeightDp = 38f,
                         baseScrollRowHeightDp = 40f,
                         minRowsPerPage = 3,
                         onSelectFont = { font ->
-                            onSelect(EInkFontSelection(fontId = font.id, weight = EInkFontWeight.REGULAR))
+                            onSelect(selection.copy(fontId = font.id, weight = EInkFontWeight.REGULAR))
                         },
                         modifier = Modifier
                             .weight(1f)

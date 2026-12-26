@@ -82,7 +82,7 @@ internal fun ReaderImageAltBox(
     BackHandler(enabled = true) { latestOnDismiss() }
 
     val resolvedReadingFont = remember(readingFontSelection.fontId, userFonts) {
-        EInkFontCatalog.resolveOrFallback(
+        EInkFontCatalog.resolveSelectableOrFallback(
             fontId = readingFontSelection.fontId,
             userFonts = userFonts,
             fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
@@ -91,6 +91,7 @@ internal fun ReaderImageAltBox(
     val bodyFontFamily = rememberResolvedComposeFontFamily(
         family = resolvedReadingFont,
         preferredWeight = readingFontSelection.weight,
+        preferredWidthPercent = readingFontSelection.widthPercent,
         customFontGeneration = formatting.customFontGeneration,
     )
 

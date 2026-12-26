@@ -394,6 +394,28 @@ class CoreEInkScreenshotTest {
     }
 
     @Test
+    fun uiFontPickerScreen_widthAdjusted_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkUiFontPickerScreen(
+                    selection = EInkFontSelection(
+                        fontId = "roboto",
+                        weight = EInkFontWeight.REGULAR,
+                        widthPercent = 85,
+                    ),
+                    userFonts = emptyList(),
+                    uiFontScalePercent = EInkUiFontScale.DEFAULT_PERCENT,
+                    onSelectUiFontScalePercent = {},
+                    onSelect = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
     fun compactFontPickerSheet_einkDay() {
         composeRule.setContent {
             EInkTheme(nightMode = false) {
@@ -402,6 +424,27 @@ class CoreEInkScreenshotTest {
                     selection = EInkFontSelection(
                         fontId = "jost",
                         weight = EInkFontWeight.MEDIUM,
+                    ),
+                    userFonts = emptyList(),
+                    onSelect = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun compactFontPickerSheet_weightAndWidth_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkCompactFontPickerSheet(
+                    title = "Font (Later)",
+                    selection = EInkFontSelection(
+                        fontId = "noto_serif",
+                        weight = EInkFontWeight.SEMIBOLD,
+                        widthPercent = 85,
                     ),
                     userFonts = emptyList(),
                     onSelect = {},
