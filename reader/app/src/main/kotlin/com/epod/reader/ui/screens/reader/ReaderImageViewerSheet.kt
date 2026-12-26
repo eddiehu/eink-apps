@@ -63,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
@@ -95,7 +96,8 @@ import androidx.compose.ui.util.fastAny
 import com.epod.eink.artwork.ImageHeaderSniffer
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.ui.components.ChevronGlyph
-import com.epod.eink.ui.components.CloseCrossGlyph
+import com.epod.eink.ui.components.EInkButtonTone
+import com.epod.eink.ui.components.VerticalChevronGlyph
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.KompaktPreviewContainer
@@ -392,31 +394,17 @@ private fun ImageViewerHeaderBar(
                     .padding(end = 6.dp),
             )
 
-            val rotateBg = when {
-                rotated90 && isTonal -> colors.accent
-                rotated90 -> colors.ink
-                else -> colors.background
-            }
-            val rotateFg = when {
-                rotated90 && isTonal -> colors.onAccent
-                rotated90 -> colors.background
-                else -> colors.ink
-            }
-            val rotateBorder = if (rotated90 && isTonal) colors.accent else colors.border
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(controlShape)
-                    .background(rotateBg)
-                    .border(1.dp, rotateBorder, controlShape)
-                    .eInkClickable(
-                        contentDescription = if (rotated90) "Reset rotation" else "Rotate 90 degrees",
-                        onClick = onToggleRotate,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
+            EInkIconButton(
+                contentDescription = if (rotated90) "Reset rotation" else "Rotate 90 degrees",
+                onClick = onToggleRotate,
+                filled = rotated90,
+                buttonSize = 36.dp,
+                borderWidth = 1.dp,
+                shape = controlShape,
+                tone = if (isTonal) EInkButtonTone.PRIMARY else EInkButtonTone.NEUTRAL,
+            ) { iconColor ->
                 RotateRightGlyph(
-                    color = rotateFg,
+                    color = iconColor,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -426,7 +414,8 @@ private fun ImageViewerHeaderBar(
                 val altBg = when {
                     showAltCard && isTonal -> colors.accent
                     showAltCard -> colors.ink
-                    else -> colors.background
+                    isTonal -> colors.surfaceElevated
+                    else -> Color.Transparent
                 }
                 val altFg = when {
                     showAltCard && isTonal -> colors.onAccent
@@ -467,11 +456,10 @@ private fun ImageViewerHeaderBar(
                 borderWidth = 1.dp,
                 shape = controlShape,
             ) {
-                CloseCrossGlyph(
+                VerticalChevronGlyph(
                     color = colors.ink,
-                    strokeWidth = null,
-                    insetFraction = 0.20f,
-                    modifier = Modifier.size(13.dp),
+                    directionDown = true,
+                    modifier = Modifier.size(15.dp),
                 )
             }
         }
@@ -1408,34 +1396,13 @@ private fun NonEInkImageViewerBody(
             .fillMaxSize()
             .onSizeChanged { containerHeightPx = it.height },
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val effectiveH = if (containerHeightPx > 0) {
-                        containerHeightPx.toFloat()
-                    } else {
-                        size.height.coerceAtLeast(1f)
-                    }
-                    val dragFrac = (dragOffsetY.value / effectiveH).coerceIn(0f, 1f)
-                    alpha = (1f - dragFrac).coerceIn(if (isDismissing) 0f else 0.15f, 1f)
-                }
-                .background(colors.background),
-        )
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val offset = dragOffsetY.value
-                    translationY = offset
-                    if (offset > 0f && containerHeightPx > 0) {
-                        val dragFrac = (offset / containerHeightPx.toFloat()).coerceIn(0f, 1f)
-                        val subtleScale = 1f - 0.04f * dragFrac
-                        scaleX = subtleScale
-                        scaleY = subtleScale
-                    }
-                },
+                    translationY = dragOffsetY.value
+                }
+                .background(colors.background),
         ) {
             ImageViewerHeaderBar(
                 title = title,

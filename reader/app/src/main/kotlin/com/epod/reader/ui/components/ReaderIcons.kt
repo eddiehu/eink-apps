@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -774,41 +775,37 @@ fun RotateRightGlyph(
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
-        val stroke = (size.minDimension * 0.115f).coerceAtLeast(1.4.dp.toPx())
-        val r = size.minDimension * 0.32f
-        val cx = size.width * 0.48f
-        val cy = size.height * 0.52f
+        val s = size.minDimension
+        val stroke = (s * 0.11f).coerceAtLeast(1.4.dp.toPx())
+        // Bottom-left image frame
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(s * 0.12f, s * 0.44f),
+            size = Size(s * 0.46f, s * 0.42f),
+            cornerRadius = CornerRadius(s * 0.08f, s * 0.08f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        // Top-right 90° clockwise curved arrow arching from top to right
+        val r = s * 0.34f
+        val cx = s * 0.44f
+        val cy = s * 0.50f
         drawArc(
             color = color,
-            startAngle = 60f,
-            sweepAngle = 280f,
+            startAngle = -90f,
+            sweepAngle = 90f,
             useCenter = false,
             topLeft = Offset(cx - r, cy - r),
             size = Size(r * 2f, r * 2f),
             style = Stroke(width = stroke, cap = StrokeCap.Round),
         )
-        val tipAngleRad = Math.toRadians(-20.0)
-        val cosTip = cos(tipAngleRad).toFloat()
-        val sinTip = sin(tipAngleRad).toFloat()
-        val tipX = cx + r * cosTip
-        val tipY = cy + r * sinTip
-        // Clockwise unit tangent at tipAngleRad: (-sin, cos); outward unit normal: (cos, sin)
-        val tx = -sinTip
-        val ty = cosTip
-        val nx = cosTip
-        val ny = sinTip
-        val headLen = size.minDimension * 0.20f
-        val headHalfSpread = size.minDimension * 0.15f
+        val tipX = cx + r
+        val tipY = cy
+        val headHalf = s * 0.13f
+        val headLen = s * 0.15f
         val arrowPath = Path().apply {
-            moveTo(
-                tipX - tx * headLen + nx * headHalfSpread,
-                tipY - ty * headLen + ny * headHalfSpread,
-            )
+            moveTo(tipX - headHalf, tipY - headLen)
             lineTo(tipX, tipY)
-            lineTo(
-                tipX - tx * headLen - nx * headHalfSpread,
-                tipY - ty * headLen - ny * headHalfSpread,
-            )
+            lineTo(tipX + headHalf, tipY - headLen)
         }
         drawPath(
             path = arrowPath,
