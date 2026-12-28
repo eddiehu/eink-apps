@@ -5,7 +5,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/verify.sh <core-eink|reader|podcasts|camera|kompakt-utilities|adb-beam-helper|all> [options]
+Usage: ./scripts/verify.sh <core-eink|reader|podcasts|camera|kompakt-utilities|all> [options]
 
 Options:
   --unit           Run non-screenshot unit tests (qualified per-module tasks; test.sh for kompakt-utilities)
@@ -32,12 +32,12 @@ case "$1" in
     usage
     exit 0
     ;;
-  core-eink|reader|podcasts|camera|kompakt-utilities|adb-beam-helper|all)
+  core-eink|reader|podcasts|camera|kompakt-utilities|all)
     TARGET="$1"
     shift
     ;;
   *)
-    echo "Error: unknown module '$1' (expected core-eink, reader, podcasts, camera, kompakt-utilities, adb-beam-helper, or all)" >&2
+    echo "Error: unknown module '$1' (expected core-eink, reader, podcasts, camera, kompakt-utilities, or all)" >&2
     usage >&2
     exit 1
     ;;
@@ -113,7 +113,7 @@ if [ -n "${ANDROID_HOME:-}" ]; then
 fi
 
 if [ "$TARGET" = "all" ]; then
-  MODULES=(core-eink reader podcasts camera kompakt-utilities adb-beam-helper)
+  MODULES=(core-eink reader podcasts camera kompakt-utilities)
   STOP_DAEMONS=1
 else
   MODULES=("$TARGET")
@@ -177,13 +177,13 @@ run_module() {
   local mod="$1"
   local mod_dir="${REPO_ROOT}/${mod}"
 
-  if [ "$mod" = "kompakt-utilities" ] || [ "$mod" = "adb-beam-helper" ]; then
+  if [ "$mod" = "kompakt-utilities" ]; then
     echo "=== verify.sh: ${mod} ==="
     if [ "$RUN_UNIT" -eq 1 ]; then
-      "${REPO_ROOT}/${mod}/scripts/test.sh"
+      "${REPO_ROOT}/kompakt-utilities/scripts/test.sh"
     fi
     if [ "$RUN_COMPILE" -eq 1 ] || [ "$RUN_LINT" -eq 1 ]; then
-      "${REPO_ROOT}/${mod}/scripts/build.sh"
+      "${REPO_ROOT}/kompakt-utilities/scripts/build.sh"
     fi
     return 0
   fi

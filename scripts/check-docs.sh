@@ -21,7 +21,6 @@ AGENTS_FILES = [
     "podcasts/AGENTS.md",
     "camera/AGENTS.md",
     "kompakt-utilities/AGENTS.md",
-    "adb-beam-helper/AGENTS.md",
     "music/AGENTS.md",
 ]
 README_FILES = [
@@ -30,7 +29,6 @@ README_FILES = [
     "podcasts/README.md",
     "camera/README.md",
     "kompakt-utilities/README.md",
-    "adb-beam-helper/README.md",
     "music/README.md",
 ]
 TOKEN_CHECK_DOCS = [
@@ -46,8 +44,6 @@ TOKEN_CHECK_DOCS = [
     "camera/AGENTS.md",
     "kompakt-utilities/AGENTS.md",
     "kompakt-utilities/README.md",
-    "adb-beam-helper/AGENTS.md",
-    "adb-beam-helper/README.md",
 ]
 
 

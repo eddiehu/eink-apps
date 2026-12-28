@@ -267,10 +267,10 @@ detect_provision_pkgs() {
     fi
   fi
   if [ "$want" = "helper" ] || [ "$want" = "auto" ]; then
-    if "$ADB_BIN" "${ADB_ARGS[@]}" shell pm path com.epod.adbbeam >/dev/null 2>&1; then
-      provision_pkgs+=("com.epod.adbbeam")
+    if "$ADB_BIN" "${ADB_ARGS[@]}" shell pm path com.eddiehu.adbbeam >/dev/null 2>&1; then
+      provision_pkgs+=("com.eddiehu.adbbeam")
     elif [ "$want" = "helper" ]; then
-      echo "Error: com.epod.adbbeam is not installed on target device." >&2
+      echo "Error: com.eddiehu.adbbeam is not installed on target device." >&2
       exit 1
     fi
   fi
@@ -280,7 +280,7 @@ if [ -n "$DEVICE_TARGET" ]; then
   connect_and_select_adb_target "$ADB_BIN" "$DEVICE_TARGET"
   detect_provision_pkgs "$APP_TARGET"
   if [ "${#provision_pkgs[@]}" -eq 0 ]; then
-    echo "Error: Neither com.epod.utilities nor com.epod.adbbeam is installed on target device." >&2
+    echo "Error: Neither com.epod.utilities nor com.eddiehu.adbbeam is installed on target device." >&2
     exit 1
   fi
 else
@@ -289,7 +289,7 @@ else
     connect_and_select_adb_target "$ADB_BIN" ""
     detect_provision_pkgs "$APP_TARGET"
     if [ "${#provision_pkgs[@]}" -eq 0 ]; then
-      echo "Note: Connected ADB device has neither com.epod.utilities nor com.epod.adbbeam installed; skipped provisioning."
+      echo "Note: Connected ADB device has neither com.epod.utilities nor com.eddiehu.adbbeam installed; skipped provisioning."
     fi
   elif [ "$connected_count" -gt 1 ]; then
     echo "Note: Multiple adb devices connected; pass --device <target> to provision."
