@@ -221,7 +221,7 @@ final class UiKit {
             public void run() {
                 copiedFlashActive = false;
                 lastCopiedEndpoint = null;
-                labelView.setText("IP:Port");
+                updateLabelText();
             }
         };
 
@@ -307,7 +307,6 @@ final class UiKit {
             if (copiedFlashActive && !endpoint.equals(lastCopiedEndpoint)) {
                 clearCopiedFlash();
             }
-            labelView.setText(copiedFlashActive ? "IP:Port \u00b7 Copied" : "IP:Port");
             valueView.setText(endpoint);
 
             boolean showBeam = state.adbEnabled
@@ -320,12 +319,38 @@ final class UiKit {
             } else {
                 beamView.setVisibility(View.GONE);
             }
+            updateLabelText();
         }
 
         void clearCopiedFlash() {
             handler.removeCallbacks(copiedResetRunnable);
             copiedFlashActive = false;
             lastCopiedEndpoint = null;
+            updateLabelText();
+        }
+
+        private void updateLabelText() {
+            if (copiedFlashActive) {
+                labelView.setText("IP:Port \u00b7 Copied");
+                return;
+            }
+            if (latestState != null && isCopyableState(latestState)) {
+                String endpoint = latestState.displayIp + ":" + latestState.port;
+                boolean showBeam = latestState.adbEnabled
+                        && latestState.beamConfigured
+                        && AdbBeamPolicy.isBeamableEndpoint(
+                                latestState.displayIp, latestState.port, latestState.tailscaleActive);
+                if (showBeam && latestState.beamMessage != null && !latestState.beamMessage.isEmpty()) {
+                    boolean activeMsg = latestState.beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMING
+                            || latestState.beamStatus == WirelessAdbEndpointMonitor.BeamStatus.FAILED
+                            || (latestState.beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMED
+                                    && endpoint.equals(latestState.lastBeamedEndpoint));
+                    if (activeMsg) {
+                        labelView.setText("IP:Port \u00b7 " + latestState.beamMessage);
+                        return;
+                    }
+                }
+            }
             labelView.setText("IP:Port");
         }
 
@@ -369,7 +394,7 @@ final class UiKit {
             }
             if (state.beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMED
                     && endpoint.equals(state.lastBeamedEndpoint)) {
-                if ("Beamed (ADB off)".equals(state.beamMessage)) {
+                if (state.beamWarning) {
                     return R.drawable.ic_beam_error;
                 }
                 return R.drawable.ic_beam_beamed;
@@ -383,17 +408,17 @@ final class UiKit {
         private static String resolveBeamContentDescription(
                 WirelessAdbEndpointMonitor.State state, String endpoint) {
             if (state.beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
-                return "Beaming IP and port";
+                return state.beamMessage.isEmpty() ? "Beaming IP and port" : state.beamMessage;
             }
             if (state.beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMED
                     && endpoint.equals(state.lastBeamedEndpoint)) {
-                if ("Beamed (ADB off)".equals(state.beamMessage)) {
+                if (state.beamWarning) {
                     return "Beamed, ADB auto-connect failed. Tap to retry";
                 }
-                return "Beamed. Tap to beam again";
+                return state.beamMessage + ". Tap to beam again";
             }
             if (state.beamStatus == WirelessAdbEndpointMonitor.BeamStatus.FAILED) {
-                return "Beam failed. Tap to retry";
+                return (state.beamMessage.isEmpty() ? "Beam failed" : state.beamMessage) + ". Tap to retry";
             }
             return "Beam IP and port";
         }

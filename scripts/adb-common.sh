@@ -28,6 +28,12 @@ resolve_adb() {
     return 0
   fi
 
+  local home_adb="$HOME/Android/Sdk/platform-tools/adb"
+  if [ -x "$home_adb" ]; then
+    echo "$home_adb"
+    return 0
+  fi
+
   local tmp_adb="/tmp/android-toolchain/android-sdk/platform-tools/adb"
   if [ -O "$tmp_adb" ] && [ -x "$tmp_adb" ]; then
     echo "$tmp_adb"

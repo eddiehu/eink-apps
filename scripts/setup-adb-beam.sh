@@ -5,10 +5,12 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 BIND_IP=""
 PORT="18765"
+LABEL=""
 ALLOWED_PEERS=()
 DEVICE_TARGET=""
 NO_PROVISION=0
 ROTATE_TOKEN=0
+REPLACE_TARGETS=0
 
 usage() {
   cat <<'EOF'
@@ -17,8 +19,10 @@ Usage: ./scripts/setup-adb-beam.sh [options]
 Options:
   --bind <ip>             Tailscale IPv4 address to bind (default: auto-detect 100.64.0.0/10)
   --port <port>           TCP port to listen on (1024..65535, default: 18765)
+  --label <name>          Optional target label shown on Kompakt (default: hostname -s)
   --allowed-peer <ip>     Restrict receiver to this Tailscale peer IP (repeatable)
   --device <adb-target>   Specific ADB target to provision
+  --replace               Replace existing Kompakt beam targets instead of adding/updating this host
   --no-provision          Skip provisioning Kompakt over ADB
   --rotate-token          Generate a new shared secret even if one already exists
   -h, --help              Show this help message
@@ -72,6 +76,11 @@ while [ "$#" -gt 0 ]; do
       PORT="$2"
       shift 2
       ;;
+    --label)
+      [ "$#" -ge 2 ] || { echo "Error: --label requires an argument" >&2; exit 2; }
+      LABEL="$2"
+      shift 2
+      ;;
     --allowed-peer)
       [ "$#" -ge 2 ] || { echo "Error: --allowed-peer requires an argument" >&2; exit 2; }
       ALLOWED_PEERS+=("$2")
@@ -81,6 +90,10 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || { echo "Error: --device requires an argument" >&2; exit 2; }
       DEVICE_TARGET="$2"
       shift 2
+      ;;
+    --replace)
+      REPLACE_TARGETS=1
+      shift
       ;;
     --no-provision)
       NO_PROVISION=1
@@ -158,7 +171,20 @@ else
   echo "Keeping existing beam token at $TOKEN_FILE (pass --rotate-token to replace)."
 fi
 
+if [ -z "$LABEL" ]; then
+  LABEL="$(hostname -s 2>/dev/null || hostname 2>/dev/null || true)"
+fi
+# Restrict label to safe non-whitespace token characters for adb shell provisioning.
+LABEL="$(printf '%s' "$LABEL" | tr -cd 'A-Za-z0-9._-' | cut -c1-24)"
+
+# shellcheck source=scripts/adb-common.sh
+source "$REPO_ROOT/scripts/adb-common.sh"
+ADB_BIN="$(resolve_adb "$REPO_ROOT" || true)"
+
 EXEC_CMD="/usr/bin/python3 \"$REPO_ROOT/scripts/adb-beam-receiver.py\" --bind $BIND_IP --port $PORT --token-file \"$TOKEN_FILE\" --output-file \"$OUTPUT_FILE\" --auto-connect"
+if [ -n "$ADB_BIN" ]; then
+  EXEC_CMD="$EXEC_CMD --adb-bin \"$ADB_BIN\""
+fi
 if [ "${#ALLOWED_PEERS[@]}" -gt 0 ]; then
   for peer in "${ALLOWED_PEERS[@]}"; do
     EXEC_CMD="$EXEC_CMD --allowed-peer $peer"
@@ -190,13 +216,10 @@ echo "Enabled and restarted epod-adb-beam.service on ${BIND_IP}:${PORT}."
 
 if [ "$NO_PROVISION" -eq 1 ]; then
   echo "Skipping Kompakt provisioning (--no-provision)."
+  echo "When Kompakt is connected over ADB, run: ./scripts/setup-adb-beam.sh --device <kompakt-target>"
   exit 0
 fi
 
-# shellcheck source=scripts/adb-common.sh
-source "$REPO_ROOT/scripts/adb-common.sh"
-
-ADB_BIN="$(resolve_adb "$REPO_ROOT" || true)"
 if [ -z "$ADB_BIN" ]; then
   echo "Note: adb binary not found; skipped Kompakt provisioning."
   exit 0
@@ -210,7 +233,11 @@ else
   connected_count="$("$ADB_BIN" devices | awk 'NR > 1 && $2 == "device" { count++ } END { print count + 0 }')"
   if [ "$connected_count" -eq 1 ]; then
     connect_and_select_adb_target "$ADB_BIN" ""
-    provision_ready=1
+    if "$ADB_BIN" "${ADB_ARGS[@]}" shell pm path com.epod.utilities >/dev/null 2>&1; then
+      provision_ready=1
+    else
+      echo "Note: Connected ADB device does not have com.epod.utilities installed; skipped Kompakt provisioning."
+    fi
   elif [ "$connected_count" -gt 1 ]; then
     echo "Note: Multiple adb devices connected; pass --device <target> to provision Kompakt."
   else
@@ -225,10 +252,18 @@ if [ "$provision_ready" -eq 1 ]; then
     echo "Error: Refusing to provision invalid token from '$TOKEN_FILE'." >&2
     exit 1
   fi
+  label_arg=""
+  if [ -n "$LABEL" ]; then
+    label_arg=" --es label $LABEL"
+  fi
+  replace_arg=""
+  if [ "$REPLACE_TARGETS" -eq 1 ]; then
+    replace_arg=" --ez replace true"
+  fi
   broadcast_rc=0
   broadcast_out="$(
-    printf 'am broadcast -n com.epod.utilities/.BeamConfigReceiver -a com.epod.utilities.ACTION_CONFIGURE_ADB_BEAM --es host %s --ei port %s --es token %s --ez auto_beam true\n' \
-      "$BIND_IP" "$PORT" "$TOKEN" \
+    printf 'am broadcast -n com.epod.utilities/.BeamConfigReceiver -a com.epod.utilities.ACTION_CONFIGURE_ADB_BEAM --es host %s --ei port %s --es token %s%s%s --ez auto_beam true\n' \
+      "$BIND_IP" "$PORT" "$TOKEN" "$label_arg" "$replace_arg" \
       | "$ADB_BIN" "${ADB_ARGS[@]}" shell 2>&1
   )" || broadcast_rc=$?
   safe_out="${broadcast_out//"$TOKEN"/[REDACTED]}"
@@ -243,5 +278,5 @@ if [ "$provision_ready" -eq 1 ]; then
     echo "$safe_out" >&2
     exit 1
   fi
-  echo "Provisioned Kompakt ADB Beam config (${BIND_IP}:${PORT}, auto_beam=true)."
+  echo "Provisioned Kompakt ADB Beam target (${LABEL:-$BIND_IP} @ ${BIND_IP}:${PORT}, replace=${REPLACE_TARGETS}, auto_beam=true)."
 fi

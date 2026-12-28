@@ -133,6 +133,21 @@ def resolve_adb_binary(explicit_path):
             candidate = os.path.join(root, "platform-tools", "adb")
             if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 return candidate
+    home_candidate = os.path.expanduser("~/Android/Sdk/platform-tools/adb")
+    if os.path.isfile(home_candidate) and os.access(home_candidate, os.X_OK):
+        return home_candidate
+    tmp_candidate = "/tmp/android-toolchain/android-sdk/platform-tools/adb"
+    try:
+        st = os.lstat(tmp_candidate)
+        if (
+            stat.S_ISREG(st.st_mode)
+            and st.st_uid == os.getuid()
+            and (stat.S_IMODE(st.st_mode) & 0o022) == 0
+            and os.access(tmp_candidate, os.X_OK)
+        ):
+            return tmp_candidate
+    except OSError:
+        pass
     return None
 
 

@@ -3,6 +3,9 @@ package com.epod.utilities;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.Collections;
+import java.util.List;
+
 final class Prefs {
     private static final String NAME = "utilities_prefs";
     private static final String KEY_ENABLED = "enabled";
@@ -35,6 +38,7 @@ final class Prefs {
     private static final String KEY_ADB_BEAM_HOST = "adb_beam_host";
     private static final String KEY_ADB_BEAM_PORT = "adb_beam_port";
     private static final String KEY_ADB_BEAM_TOKEN = "adb_beam_token";
+    private static final String KEY_ADB_BEAM_TARGETS = "adb_beam_targets";
     private static final String KEY_ADB_AUTO_BEAM = "adb_auto_beam_enabled";
     private static final String KEY_LAST_ADB_PORT = "last_adb_port";
 
@@ -241,30 +245,54 @@ final class Prefs {
         sp(c).edit().putBoolean(KEY_NOTIF_LOG_ENABLED, enabled).apply();
     }
 
-    static String getAdbBeamHost(Context c) {
-        String s = sp(c).getString(KEY_ADB_BEAM_HOST, "");
-        return s != null ? s : "";
+    static List<AdbBeamPolicy.Target> getAdbBeamTargets(Context c) {
+        SharedPreferences prefs = sp(c);
+        if (prefs.contains(KEY_ADB_BEAM_TARGETS)) {
+            return AdbBeamPolicy.parseTargets(prefs.getString(KEY_ADB_BEAM_TARGETS, ""));
+        }
+        // Seamless migration from single-target prefs on upgrade.
+        String legacyHost = prefs.getString(KEY_ADB_BEAM_HOST, "");
+        int legacyPort = prefs.getInt(KEY_ADB_BEAM_PORT, AdbBeamPolicy.DEFAULT_PORT);
+        String legacyToken = prefs.getString(KEY_ADB_BEAM_TOKEN, "");
+        AdbBeamPolicy.Target legacy = new AdbBeamPolicy.Target("", legacyHost, legacyPort, legacyToken);
+        if (legacy.isValid()) {
+            return Collections.singletonList(legacy);
+        }
+        return Collections.emptyList();
     }
 
-    static void setAdbBeamHost(Context c, String host) {
-        sp(c).edit().putString(KEY_ADB_BEAM_HOST, host != null ? host.trim() : "").apply();
+    static void setAdbBeamTargets(Context c, List<AdbBeamPolicy.Target> targets) {
+        String serialized = AdbBeamPolicy.serializeTargets(targets);
+        sp(c).edit()
+                .putString(KEY_ADB_BEAM_TARGETS, serialized)
+                .remove(KEY_ADB_BEAM_HOST)
+                .remove(KEY_ADB_BEAM_PORT)
+                .remove(KEY_ADB_BEAM_TOKEN)
+                .apply();
     }
 
-    static int getAdbBeamPort(Context c) {
-        return sp(c).getInt(KEY_ADB_BEAM_PORT, AdbBeamPolicy.DEFAULT_PORT);
+    static boolean upsertAdbBeamTarget(Context c, AdbBeamPolicy.Target target) {
+        List<AdbBeamPolicy.Target> updated = AdbBeamPolicy.upsertTarget(getAdbBeamTargets(c), target);
+        if (updated == null) {
+            return false;
+        }
+        setAdbBeamTargets(c, updated);
+        return true;
     }
 
-    static void setAdbBeamPort(Context c, int port) {
-        sp(c).edit().putInt(KEY_ADB_BEAM_PORT, port).apply();
+    static boolean replaceAdbBeamTarget(Context c, String previousHost, AdbBeamPolicy.Target target) {
+        List<AdbBeamPolicy.Target> updated =
+                AdbBeamPolicy.replaceTarget(getAdbBeamTargets(c), previousHost, target);
+        if (updated == null) {
+            return false;
+        }
+        setAdbBeamTargets(c, updated);
+        return true;
     }
 
-    static String getAdbBeamToken(Context c) {
-        String s = sp(c).getString(KEY_ADB_BEAM_TOKEN, "");
-        return s != null ? s : "";
-    }
-
-    static void setAdbBeamToken(Context c, String token) {
-        sp(c).edit().putString(KEY_ADB_BEAM_TOKEN, token != null ? token : "").apply();
+    static void removeAdbBeamTarget(Context c, String host) {
+        List<AdbBeamPolicy.Target> updated = AdbBeamPolicy.removeTargetByHost(getAdbBeamTargets(c), host);
+        setAdbBeamTargets(c, updated);
     }
 
     static boolean isAdbAutoBeamEnabled(Context c) {
@@ -276,11 +304,12 @@ final class Prefs {
     }
 
     static boolean isAdbBeamConfigured(Context c) {
-        return AdbBeamPolicy.isConfigured(getAdbBeamHost(c), getAdbBeamPort(c), getAdbBeamToken(c));
+        return AdbBeamPolicy.hasValidTargets(getAdbBeamTargets(c));
     }
 
     static void clearAdbBeamConfig(Context c) {
         sp(c).edit()
+                .putString(KEY_ADB_BEAM_TARGETS, "")
                 .remove(KEY_ADB_BEAM_HOST)
                 .remove(KEY_ADB_BEAM_PORT)
                 .remove(KEY_ADB_BEAM_TOKEN)

@@ -767,6 +767,148 @@ public final class JavaBeamE2EDriver {
         self.assertGreater(mod.NONCE_TTL_SEC, 2 * mod.TIMESTAMP_SKEW_SEC)
         self.assertEqual(mod.ADB_TIMEOUT_SEC, 5)
 
+    def test_end_to_end_java_multi_target_batch_to_two_python_receivers_and_offline_fault_tolerance(self):
+        javac, java = find_javac_and_java()
+        self.assertIsNotNone(javac, "javac required for multi-target Java->Python E2E test")
+        self.assertIsNotNone(java, "java required for multi-target Java->Python E2E test")
+
+        token_b = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            build_dir = os.path.join(tmpdir, "classes")
+            os.makedirs(build_dir)
+            dir_a = os.path.join(tmpdir, "host-a")
+            dir_b = os.path.join(tmpdir, "host-b")
+            os.makedirs(dir_a)
+            os.makedirs(dir_b)
+
+            driver_src = os.path.join(tmpdir, "JavaMultiBeamE2EDriver.java")
+            with open(driver_src, "w", encoding="utf-8") as fh:
+                fh.write(
+                    """package com.epod.utilities;
+
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.List;
+
+public final class JavaMultiBeamE2EDriver {
+    private static final SecureRandom RNG = new SecureRandom();
+
+    public static void main(String[] args) {
+        int portA = Integer.parseInt(args[0]);
+        String tokenA = args[1];
+        int portB = Integer.parseInt(args[2]);
+        String tokenB = args[3];
+        String endpoint = args[4];
+        List<AdbBeamPolicy.Target> targets = Arrays.asList(
+                new AdbBeamPolicy.Target("steammachine", "100.75.31.1", portA, tokenA),
+                new AdbBeamPolicy.Target("elitedesk-server", "100.109.161.82", portB, tokenB));
+        long epochSec = System.currentTimeMillis() / 1000L;
+        AdbBeamClient.BatchSummary summary = AdbBeamClient.sendBeamBatch(
+                targets,
+                endpoint,
+                (target, ep) -> {
+                    byte[] nonceBytes = new byte[16];
+                    RNG.nextBytes(nonceBytes);
+                    return AdbBeamClient.sendBeam(
+                            target.host,
+                            target.port,
+                            target.token,
+                            ep,
+                            new byte[]{127, 0, 0, 1},
+                            epochSec,
+                            AdbBeamPolicy.toLowerHex(nonceBytes),
+                            1500,
+                            3000);
+                },
+                null);
+        System.out.println(summary.adbConnectedCount + "/" + summary.totalCount + "|" + summary.summaryMessage);
+    }
+}
+"""
+                )
+
+            compile_proc = subprocess.run(
+                [
+                    javac,
+                    "-source", "11",
+                    "-target", "11",
+                    "-d", build_dir,
+                    os.path.join(JAVA_SRC_DIR, "WirelessAdbPolicy.java"),
+                    os.path.join(JAVA_SRC_DIR, "AdbBeamPolicy.java"),
+                    os.path.join(JAVA_SRC_DIR, "AdbBeamClient.java"),
+                    driver_src,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(compile_proc.returncode, 0, f"javac failed: {compile_proc.stderr}")
+
+            mock_adb_a = create_mock_adb(dir_a, os.path.join(dir_a, "adb.log"), os.path.join(dir_a, "adb.state"))
+            mock_adb_b = create_mock_adb(dir_b, os.path.join(dir_b, "adb.log"), os.path.join(dir_b, "adb.state"))
+
+            srv_a = ReceiverProcess(
+                dir_a,
+                extra_args=["--allow-endpoint-mismatch"],
+                auto_connect=True,
+                mock_adb=mock_adb_a,
+            )
+            srv_b = ReceiverProcess(
+                dir_b,
+                extra_args=["--allow-endpoint-mismatch"],
+                auto_connect=True,
+                mock_adb=mock_adb_b,
+            )
+            # Give host B its own distinct shared secret token before starting
+            with open(srv_b.token_file, "w", encoding="utf-8") as fh:
+                fh.write(token_b + "\n")
+            os.chmod(srv_b.token_file, 0o600)
+
+            with srv_a, srv_b:
+                # 1. Both hosts online -> 2/2 connected
+                run_both = subprocess.run(
+                    [
+                        java,
+                        "-cp", build_dir,
+                        "com.epod.utilities.JavaMultiBeamE2EDriver",
+                        str(srv_a.port), VALID_TOKEN,
+                        str(srv_b.port), token_b,
+                        "100.78.49.72:41234",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(run_both.returncode, 0, f"stderr={run_both.stderr}")
+                self.assertEqual(run_both.stdout.strip(), "2/2|Beamed 2/2")
+                with open(srv_a.output_file, "r", encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "100.78.49.72:41234\n")
+                with open(srv_b.output_file, "r", encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "100.78.49.72:41234\n")
+
+                # 2. One host offline (closed port) -> still beams to live host (1/2)
+                dead_port = pick_free_port()
+                run_one_down = subprocess.run(
+                    [
+                        java,
+                        "-cp", build_dir,
+                        "com.epod.utilities.JavaMultiBeamE2EDriver",
+                        str(dead_port), VALID_TOKEN,
+                        str(srv_b.port), token_b,
+                        "100.78.49.72:41235",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(run_one_down.returncode, 0, f"stderr={run_one_down.stderr}")
+                self.assertEqual(run_one_down.stdout.strip(), "1/2|Beamed 1/2")
+                with open(srv_b.output_file, "r", encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "100.78.49.72:41235\n")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

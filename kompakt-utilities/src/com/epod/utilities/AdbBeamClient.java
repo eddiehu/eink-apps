@@ -11,6 +11,10 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.regex.Pattern;
 
 /**
@@ -39,6 +43,216 @@ public final class AdbBeamClient {
             this.httpStatus = httpStatus;
             this.adbConnected = adbConnected;
             this.message = message != null ? message : "";
+        }
+    }
+
+    public static final class TargetResult {
+        public final AdbBeamPolicy.Target target;
+        public final Result result;
+
+        public TargetResult(AdbBeamPolicy.Target target, Result result) {
+            this.target = target;
+            this.result = result != null ? result : new Result(false, 0, false, "Beam failed");
+        }
+
+        public String shortStatus() {
+            if (result.ok) {
+                return result.adbConnected ? "Connected" : "ADB off";
+            }
+            String msg = result.message;
+            if ("Connection timed out".equals(msg)) {
+                return "Timed out";
+            }
+            if ("Receiver unreachable".equals(msg)) {
+                return "Offline";
+            }
+            if (msg == null || msg.isEmpty()) {
+                return "Failed";
+            }
+            return msg.length() <= 24 ? msg : msg.substring(0, 24);
+        }
+    }
+
+    public static final class BatchSummary {
+        public final List<TargetResult> results;
+        public final int totalCount;
+        public final int okCount;
+        public final int adbConnectedCount;
+        public final int failedCount;
+        public final boolean anyOk;
+        public final boolean anyConnected;
+        public final boolean allConnected;
+        public final boolean adbOffWarning;
+        public final String summaryMessage;
+
+        BatchSummary(List<TargetResult> results) {
+            List<TargetResult> copy = results != null
+                    ? Collections.unmodifiableList(new ArrayList<>(results))
+                    : Collections.emptyList();
+            this.results = copy;
+            this.totalCount = copy.size();
+            int ok = 0;
+            int connected = 0;
+            for (TargetResult tr : copy) {
+                if (tr != null && tr.result != null && tr.result.ok) {
+                    ok++;
+                    if (tr.result.adbConnected) {
+                        connected++;
+                    }
+                }
+            }
+            this.okCount = ok;
+            this.adbConnectedCount = connected;
+            this.failedCount = totalCount - ok;
+            this.anyOk = ok > 0;
+            this.anyConnected = connected > 0;
+            this.allConnected = totalCount > 0 && connected == totalCount;
+            this.adbOffWarning = ok > 0 && connected == 0;
+            this.summaryMessage = buildSummaryMessage(copy, totalCount, ok, connected);
+        }
+
+        private static String buildSummaryMessage(
+                List<TargetResult> results, int total, int ok, int connected) {
+            if (total <= 0) {
+                return "Not configured";
+            }
+            if (total == 1) {
+                TargetResult only = results.get(0);
+                if (only.result.ok) {
+                    return only.result.adbConnected ? "Beamed" : "Beamed (ADB off)";
+                }
+                String msg = only.result.message;
+                if (msg == null || msg.isEmpty()) {
+                    return "Beam failed";
+                }
+                return msg.length() <= 32 ? msg : msg.substring(0, 32);
+            }
+            if (connected > 0) {
+                return "Beamed " + connected + "/" + total;
+            }
+            if (ok > 0) {
+                return "Beamed (ADB off)";
+            }
+            return "Failed (0/" + total + ")";
+        }
+    }
+
+    public interface ProgressListener {
+        void onTargetCompleted(int completedCount, int totalCount, TargetResult outcome);
+    }
+
+    interface TargetSender {
+        Result send(AdbBeamPolicy.Target target, String endpoint);
+    }
+
+    public static BatchSummary sendBeamBatch(
+            List<AdbBeamPolicy.Target> targets,
+            String endpoint,
+            ProgressListener progressListener) {
+        return sendBeamBatch(
+                targets,
+                endpoint,
+                (target, ep) -> sendBeam(target.host, target.port, target.token, ep),
+                progressListener);
+    }
+
+    static BatchSummary sendBeamBatch(
+            List<AdbBeamPolicy.Target> targets,
+            String endpoint,
+            TargetSender sender,
+            ProgressListener progressListener) {
+        List<AdbBeamPolicy.Target> valid = new ArrayList<>();
+        if (targets != null) {
+            for (AdbBeamPolicy.Target t : targets) {
+                if (t != null && t.isValid() && valid.size() < AdbBeamPolicy.MAX_TARGETS) {
+                    valid.add(t);
+                }
+            }
+        }
+        int total = valid.size();
+        if (total == 0) {
+            return new BatchSummary(Collections.emptyList());
+        }
+        if (total == 1) {
+            AdbBeamPolicy.Target only = valid.get(0);
+            TargetResult tr = invokeTargetSafely(only, endpoint, sender);
+            notifyProgressSafely(progressListener, 1, 1, tr);
+            return new BatchSummary(Collections.singletonList(tr));
+        }
+
+        final AtomicReferenceArray<TargetResult> outcomes = new AtomicReferenceArray<>(total);
+        final Object progressLock = new Object();
+        final int[] completedCount = new int[]{0};
+        final boolean[] batchFinished = new boolean[]{false};
+        Thread[] workers = new Thread[total];
+
+        for (int i = 0; i < total; i++) {
+            final int idx = i;
+            final AdbBeamPolicy.Target target = valid.get(i);
+            Thread worker = new Thread(() -> {
+                TargetResult tr = invokeTargetSafely(target, endpoint, sender);
+                outcomes.set(idx, tr);
+                synchronized (progressLock) {
+                    if (batchFinished[0]) {
+                        return;
+                    }
+                    int done = ++completedCount[0];
+                    notifyProgressSafely(progressListener, done, total, tr);
+                }
+            }, "adb-beam-target-" + i);
+            worker.setDaemon(true);
+            workers[i] = worker;
+            worker.start();
+        }
+
+        boolean interrupted = false;
+        for (int i = 0; i < total; i++) {
+            try {
+                workers[i].join();
+            } catch (InterruptedException e) {
+                interrupted = true;
+                for (int j = i; j < total; j++) {
+                    workers[j].interrupt();
+                }
+                break;
+            }
+        }
+        synchronized (progressLock) {
+            batchFinished[0] = true;
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+
+        List<TargetResult> ordered = new ArrayList<>(total);
+        for (int i = 0; i < total; i++) {
+            TargetResult tr = outcomes.get(i);
+            if (tr == null) {
+                tr = new TargetResult(valid.get(i), new Result(false, 0, false, "Beam interrupted"));
+            }
+            ordered.add(tr);
+        }
+        return new BatchSummary(ordered);
+    }
+
+    private static TargetResult invokeTargetSafely(
+            AdbBeamPolicy.Target target, String endpoint, TargetSender sender) {
+        try {
+            Result res = sender.send(target, endpoint);
+            return new TargetResult(target, res);
+        } catch (RuntimeException e) {
+            return new TargetResult(target, new Result(false, 0, false, "Beam failed"));
+        }
+    }
+
+    private static void notifyProgressSafely(
+            ProgressListener listener, int done, int total, TargetResult outcome) {
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.onTargetCompleted(done, total, outcome);
+        } catch (RuntimeException ignored) {
         }
     }
 

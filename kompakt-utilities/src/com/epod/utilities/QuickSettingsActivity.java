@@ -13,6 +13,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -23,6 +24,10 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Stage 2 config screen for Quick Settings (Quick Toggles + Brightness Presets).
@@ -41,7 +46,8 @@ public class QuickSettingsActivity extends Activity {
     private UiKit.SplitEndpointBox endpointBox;
 
     private TextView autoBeamBtn;
-    private TextView configureBeamBtn;
+    private LinearLayout beamTargetsContainer;
+    private TextView addBeamTargetBtn;
     private AlertDialog beamConfigDialog;
 
     private PresetSliderRow offRow;
@@ -175,10 +181,14 @@ public class QuickSettingsActivity extends Activity {
         });
         root.addView(autoBeamBtn, UiKit.btnParams(this, 8));
 
-        configureBeamBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 8);
-        configureBeamBtn.setText("Configure Beam Target");
-        configureBeamBtn.setOnClickListener(v -> showBeamConfigDialog());
-        root.addView(configureBeamBtn, UiKit.btnParams(this, 10));
+        beamTargetsContainer = new LinearLayout(this);
+        beamTargetsContainer.setOrientation(LinearLayout.VERTICAL);
+        root.addView(beamTargetsContainer, UiKit.btnParams(this, 4));
+
+        addBeamTargetBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 8);
+        addBeamTargetBtn.setText("Add Beam Target");
+        addBeamTargetBtn.setOnClickListener(v -> showBeamTargetDialog(null));
+        root.addView(addBeamTargetBtn, UiKit.btnParams(this, 10));
 
         // Brightness Presets Section
         root.addView(UiKit.makeSectionHeader(this, "Brightness Presets"));
@@ -283,8 +293,10 @@ public class QuickSettingsActivity extends Activity {
                 latestState != null
                         ? latestState.beamStatus
                         : WirelessAdbEndpointMonitor.BeamStatus.IDLE,
+                latestState != null && latestState.beamWarning,
                 latestState != null ? latestState.beamMessage : "",
-                latestState != null ? latestState.lastBeamedEndpoint : null));
+                latestState != null ? latestState.lastBeamedEndpoint : null,
+                latestState != null ? latestState.beamTargetStatuses : Collections.emptyMap()));
     }
 
     private void updateStatusAndToggles(WirelessAdbEndpointMonitor.State state) {
@@ -305,18 +317,98 @@ public class QuickSettingsActivity extends Activity {
         UiKit.styleToggle(autoBeamBtn, state.autoBeamEnabled,
                 "Auto-Beam over Tailscale: ON",
                 "Auto-Beam over Tailscale: OFF");
+
+        renderBeamTargets(state != null ? state.beamTargetStatuses : Collections.emptyMap());
     }
 
-    private void showBeamConfigDialog() {
+    private void renderBeamTargets(Map<String, String> targetStatuses) {
+        if (beamTargetsContainer == null || addBeamTargetBtn == null) {
+            return;
+        }
+        beamTargetsContainer.removeAllViews();
+        List<AdbBeamPolicy.Target> targets = Prefs.getAdbBeamTargets(this);
+        if (targets.isEmpty()) {
+            TextView empty = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
+            empty.setText("No beam targets configured");
+            empty.setPadding(UiKit.dp(this, 2), UiKit.dp(this, 2), UiKit.dp(this, 2), UiKit.dp(this, 4));
+            beamTargetsContainer.addView(empty);
+        } else {
+            for (AdbBeamPolicy.Target target : targets) {
+                beamTargetsContainer.addView(
+                        buildBeamTargetRow(target, targetStatuses.get(target.host)),
+                        UiKit.btnParams(this, 6));
+            }
+        }
+        if (targets.size() >= AdbBeamPolicy.MAX_TARGETS) {
+            addBeamTargetBtn.setVisibility(View.GONE);
+        } else {
+            addBeamTargetBtn.setVisibility(View.VISIBLE);
+            addBeamTargetBtn.setText(targets.isEmpty() ? "Add Beam Target" : "Add Beam Target (" + targets.size() + "/" + AdbBeamPolicy.MAX_TARGETS + ")");
+        }
+    }
+
+    private View buildBeamTargetRow(AdbBeamPolicy.Target target, String statusText) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiKit.makeBorderBox(this, 6));
+        card.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8));
+
+        LinearLayout topLine = new LinearLayout(this);
+        topLine.setOrientation(LinearLayout.HORIZONTAL);
+        topLine.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView nameView = UiKit.makeText(this, UiKit.FONT_BODY, true);
+        nameView.setText(target.displayName());
+        nameView.setMaxLines(1);
+        nameView.setEllipsize(TextUtils.TruncateAt.END);
+        topLine.addView(nameView, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (statusText != null && !statusText.isEmpty()) {
+            TextView statusView = UiKit.makeText(this, UiKit.FONT_BADGE, true);
+            statusView.setText(statusText);
+            statusView.setMaxLines(1);
+            statusView.setPadding(UiKit.dp(this, 8), 0, 0, 0);
+            topLine.addView(statusView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        card.addView(topLine, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView detailView = UiKit.makeText(this, UiKit.FONT_BADGE, false);
+        detailView.setFontFeatureSettings("tnum");
+        detailView.setMaxLines(1);
+        detailView.setEllipsize(TextUtils.TruncateAt.END);
+        detailView.setText(target.hostPort() + " \u00b7 " + AdbBeamPolicy.maskToken(target.token));
+        card.addView(detailView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        card.setOnClickListener(v -> showBeamTargetDialog(target));
+        return card;
+    }
+
+    private void showBeamTargetDialog(AdbBeamPolicy.Target existing) {
         if (beamConfigDialog != null) {
             beamConfigDialog.dismiss();
             beamConfigDialog = null;
         }
+        final boolean isEdit = existing != null;
 
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         int pad = UiKit.dp(this, 16);
         form.setPadding(pad, UiKit.dp(this, 10), pad, UiKit.dp(this, 4));
+
+        TextView labelLabel = UiKit.makeText(this, UiKit.FONT_CAPTION, true);
+        labelLabel.setText("Label (optional)");
+        form.addView(labelLabel);
+
+        final EditText labelInput = new EditText(this);
+        labelInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        labelInput.setHint("e.g. steammachine, elitedesk");
+        labelInput.setText(isEdit ? existing.label : "");
+        labelInput.setSingleLine(true);
+        form.addView(labelInput, UiKit.btnParams(this, 8));
 
         TextView hostLabel = UiKit.makeText(this, UiKit.FONT_CAPTION, true);
         hostLabel.setText("Tailscale Host IP (100.64.0.0/10)");
@@ -325,7 +417,7 @@ public class QuickSettingsActivity extends Activity {
         final EditText hostInput = new EditText(this);
         hostInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         hostInput.setHint("100.x.x.x");
-        hostInput.setText(Prefs.getAdbBeamHost(this));
+        hostInput.setText(isEdit ? existing.host : "");
         hostInput.setSingleLine(true);
         form.addView(hostInput, UiKit.btnParams(this, 8));
 
@@ -336,11 +428,11 @@ public class QuickSettingsActivity extends Activity {
         final EditText portInput = new EditText(this);
         portInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         portInput.setHint(String.valueOf(AdbBeamPolicy.DEFAULT_PORT));
-        portInput.setText(String.valueOf(Prefs.getAdbBeamPort(this)));
+        portInput.setText(String.valueOf(isEdit ? existing.port : AdbBeamPolicy.DEFAULT_PORT));
         portInput.setSingleLine(true);
         form.addView(portInput, UiKit.btnParams(this, 8));
 
-        final String existingToken = Prefs.getAdbBeamToken(this);
+        final String existingToken = isEdit ? existing.token : "";
         TextView tokenLabel = UiKit.makeText(this, UiKit.FONT_CAPTION, true);
         tokenLabel.setText("Shared Secret Token");
         form.addView(tokenLabel);
@@ -358,19 +450,22 @@ public class QuickSettingsActivity extends Activity {
         ScrollView dialogScroll = new ScrollView(this);
         dialogScroll.addView(form);
 
-        final AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("ADB Beam Target")
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(isEdit ? "Edit Beam Target" : "Add Beam Target")
                 .setView(dialogScroll)
                 .setPositiveButton("Save", null)
-                .setNeutralButton("Clear", (d, which) -> {
-                    Prefs.clearAdbBeamConfig(this);
-                    QuickToggleController.onBeamConfigChanged();
-                    refreshStaticControls();
-                })
-                .setNegativeButton("Cancel", null)
-                .create();
+                .setNegativeButton("Cancel", null);
+        if (isEdit) {
+            builder.setNeutralButton("Remove", (d, which) -> {
+                Prefs.removeAdbBeamTarget(this, existing.host);
+                QuickToggleController.onBeamConfigChanged();
+                refreshStaticControls();
+            });
+        }
+        final AlertDialog dialog = builder.create();
 
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String label = labelInput.getText().toString();
             String host = hostInput.getText().toString().trim();
             if (!AdbBeamPolicy.isValidTargetHost(host)) {
                 Toast.makeText(this, "Enter a valid Tailscale IP (100.64.0.0/10)", Toast.LENGTH_SHORT).show();
@@ -396,9 +491,14 @@ public class QuickSettingsActivity extends Activity {
                 return;
             }
 
-            Prefs.setAdbBeamHost(this, host);
-            Prefs.setAdbBeamPort(this, port);
-            Prefs.setAdbBeamToken(this, effectiveToken);
+            AdbBeamPolicy.Target target = new AdbBeamPolicy.Target(label, host, port, effectiveToken);
+            boolean saved = isEdit
+                    ? Prefs.replaceAdbBeamTarget(this, existing.host, target)
+                    : Prefs.upsertAdbBeamTarget(this, target);
+            if (!saved) {
+                Toast.makeText(this, "Maximum " + AdbBeamPolicy.MAX_TARGETS + " targets allowed", Toast.LENGTH_SHORT).show();
+                return;
+            }
             QuickToggleController.onBeamConfigChanged();
             refreshStaticControls();
             dialog.dismiss();

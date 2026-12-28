@@ -8,9 +8,13 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -37,6 +41,9 @@ public final class AdbBeamTest {
         testClientOversizedResponseCapped();
         testClientRejectsNonTailscaleHostWithoutSocket();
         testClientTimeoutHandling();
+        testMultiTargetPolicySerializationAndMutations();
+        testBatchParallelFaultToleranceAndSummaries();
+        testBatchDualSocketEndToEnd();
         System.out.println("ALL " + passed + " ADB BEAM TESTS PASSED");
     }
 
@@ -372,6 +379,248 @@ public final class AdbBeamTest {
             assertEquals(0, res.httpStatus, "httpStatus=0 on timeout");
             assertTrue(res.message.toLowerCase().contains("timed out"), "timeout message clear");
             assertTrue(!res.message.contains(VALID_TOKEN), "timeout message never leaks token");
+        }
+    }
+
+    private static void testMultiTargetPolicySerializationAndMutations() {
+        String token2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        AdbBeamPolicy.Target steam = new AdbBeamPolicy.Target("Steam Machine", "100.75.31.1", 18765, VALID_TOKEN);
+        AdbBeamPolicy.Target elite = new AdbBeamPolicy.Target("elitedesk-server", "100.109.161.82", 18765, token2);
+
+        assertTrue(steam.isValid(), "steam target valid");
+        assertTrue(elite.isValid(), "elitedesk target valid");
+        assertEquals("Steam Machine", steam.displayName(), "label used for displayName");
+        assertEquals("100.75.31.1", new AdbBeamPolicy.Target("", "100.75.31.1", 18765, VALID_TOKEN).displayName(),
+                "host fallback for empty label");
+        assertEquals("cleanlabel", AdbBeamPolicy.sanitizeLabel("  clean\t\n|label  "),
+                "sanitizeLabel strips control/tab/pipe");
+        assertEquals(AdbBeamPolicy.MAX_LABEL_LEN,
+                AdbBeamPolicy.sanitizeLabel("123456789012345678901234567890").length(),
+                "sanitizeLabel caps length");
+
+        String serialized = AdbBeamPolicy.serializeTargets(Arrays.asList(steam, elite));
+        List<AdbBeamPolicy.Target> parsed = AdbBeamPolicy.parseTargets(serialized);
+        assertEquals(2, parsed.size(), "round-trip preserves both targets");
+        assertEquals(steam, parsed.get(0), "target 0 exact match");
+        assertEquals(elite, parsed.get(1), "target 1 exact match");
+
+        // Corrupt lines, non-Tailscale IPs, and duplicates ignored on parse
+        String noisy = "badline\n"
+                + "192.168.1.10\t18765\t" + VALID_TOKEN + "\tlan\n"
+                + "100.75.31.1\tnotaport\t" + VALID_TOKEN + "\tbadport\n"
+                + serialized
+                + "100.75.31.1\t19999\t" + token2 + "\tdup\n";
+        List<AdbBeamPolicy.Target> cleaned = AdbBeamPolicy.parseTargets(noisy);
+        assertEquals(2, cleaned.size(), "parseTargets skips corrupt/non-Tailscale/duplicate lines");
+        assertEquals(18765, cleaned.get(0).port, "first entry kept on duplicate host");
+
+        // Upsert updates existing host and preserves label when incoming label is blank
+        AdbBeamPolicy.Target steamUpdated = new AdbBeamPolicy.Target("", "100.75.31.1", 18766, token2);
+        List<AdbBeamPolicy.Target> afterUpsert = AdbBeamPolicy.upsertTarget(parsed, steamUpdated);
+        assertEquals(2, afterUpsert.size(), "upsert keeps count at 2");
+        assertEquals("Steam Machine", afterUpsert.get(0).label, "upsert preserves label when blank");
+        assertEquals(18766, afterUpsert.get(0).port, "upsert updates port");
+        assertEquals(token2, afterUpsert.get(0).token, "upsert updates token");
+        assertEquals(elite, afterUpsert.get(1), "upsert does not disturb other target");
+
+        // Replace target IP in place
+        AdbBeamPolicy.Target eliteMoved = new AdbBeamPolicy.Target("elitedesk-v2", "100.109.161.83", 18765, token2);
+        List<AdbBeamPolicy.Target> afterReplace = AdbBeamPolicy.replaceTarget(afterUpsert, "100.109.161.82", eliteMoved);
+        assertEquals(2, afterReplace.size(), "replaceTarget keeps count at 2");
+        assertEquals("100.109.161.83", afterReplace.get(1).host, "replaceTarget updates host");
+
+        // Replace target keeping same host explicitly clears label when blank
+        AdbBeamPolicy.Target steamClearedLabel = new AdbBeamPolicy.Target("", "100.75.31.1", 18766, token2);
+        List<AdbBeamPolicy.Target> afterClearLabel =
+                AdbBeamPolicy.replaceTarget(afterReplace, "100.75.31.1", steamClearedLabel);
+        assertEquals(2, afterClearLabel.size(), "same-host replaceTarget keeps count");
+        assertEquals("", afterClearLabel.get(0).label, "same-host replaceTarget clears label");
+        assertEquals("100.75.31.1", afterClearLabel.get(0).displayName(), "cleared label falls back to host");
+
+        // Max targets limit enforced
+        List<AdbBeamPolicy.Target> full = new ArrayList<>(afterReplace);
+        full = AdbBeamPolicy.upsertTarget(full, new AdbBeamPolicy.Target("t3", "100.64.0.3", 18765, VALID_TOKEN));
+        full = AdbBeamPolicy.upsertTarget(full, new AdbBeamPolicy.Target("t4", "100.64.0.4", 18765, VALID_TOKEN));
+        assertEquals(AdbBeamPolicy.MAX_TARGETS, full.size(), "allows up to MAX_TARGETS");
+        assertNull(AdbBeamPolicy.upsertTarget(full, new AdbBeamPolicy.Target("t5", "100.64.0.5", 18765, VALID_TOKEN)),
+                "rejects target beyond MAX_TARGETS");
+        assertTrue(AdbBeamPolicy.upsertTarget(full, new AdbBeamPolicy.Target("t4-new", "100.64.0.4", 18769, VALID_TOKEN)) != null,
+                "allows updating existing host even when at MAX_TARGETS");
+
+        // Remove by host
+        List<AdbBeamPolicy.Target> afterRemove = AdbBeamPolicy.removeTargetByHost(parsed, "100.75.31.1");
+        assertEquals(1, afterRemove.size(), "removeTargetByHost removes matching host");
+        assertEquals("100.109.161.82", afterRemove.get(0).host, "remaining host intact");
+    }
+
+    private static void testBatchParallelFaultToleranceAndSummaries() {
+        String token2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        AdbBeamPolicy.Target steam = new AdbBeamPolicy.Target("steammachine", "100.75.31.1", 18765, VALID_TOKEN);
+        AdbBeamPolicy.Target elite = new AdbBeamPolicy.Target("elitedesk-server", "100.109.161.82", 18765, token2);
+        List<AdbBeamPolicy.Target> both = Arrays.asList(steam, elite);
+
+        // 1. Parallel execution + partial success (1 offline/slow, 1 connected)
+        List<String> progressEvents = new CopyOnWriteArrayList<>();
+        long t0 = System.currentTimeMillis();
+        AdbBeamClient.BatchSummary partial = AdbBeamClient.sendBeamBatch(
+                both,
+                "100.78.49.72:41234",
+                (target, ep) -> {
+                    try {
+                        Thread.sleep(target.host.equals("100.75.31.1") ? 220 : 180);
+                    } catch (InterruptedException ignored) {
+                    }
+                    if (target.host.equals("100.75.31.1")) {
+                        return new AdbBeamClient.Result(false, 0, false, "Receiver unreachable");
+                    }
+                    return new AdbBeamClient.Result(true, 200, true, "Beamed & connected");
+                },
+                (done, total, out) -> progressEvents.add(done + "/" + total + ":" + out.target.host));
+        long elapsed = System.currentTimeMillis() - t0;
+
+        assertTrue(elapsed < 370, "targets execute in parallel (elapsed=" + elapsed + "ms)");
+        assertEquals(2, partial.totalCount, "partial totalCount=2");
+        assertEquals(1, partial.okCount, "partial okCount=1");
+        assertEquals(1, partial.adbConnectedCount, "partial adbConnectedCount=1");
+        assertEquals(1, partial.failedCount, "partial failedCount=1");
+        assertTrue(partial.anyOk && partial.anyConnected && !partial.allConnected && !partial.adbOffWarning,
+                "partial flags accurate");
+        assertEquals("Beamed 1/2", partial.summaryMessage, "partial summary message");
+        assertEquals("Offline", partial.results.get(0).shortStatus(), "target 0 status preserved in order");
+        assertEquals("Connected", partial.results.get(1).shortStatus(), "target 1 status preserved in order");
+        assertEquals(2, progressEvents.size(), "progress listener invoked for each target");
+
+        // 2. RuntimeException in one target never aborts the other
+        AdbBeamClient.BatchSummary isolated = AdbBeamClient.sendBeamBatch(
+                both,
+                "100.78.49.72:41234",
+                (target, ep) -> {
+                    if (target.host.equals("100.75.31.1")) {
+                        throw new RuntimeException("simulated failure");
+                    }
+                    return new AdbBeamClient.Result(true, 200, true, "Beamed & connected");
+                },
+                null);
+        assertEquals(1, isolated.adbConnectedCount, "exception in one target still delivers to other");
+        assertEquals("Beamed 1/2", isolated.summaryMessage, "exception isolation summary");
+
+        // 3. Both connected -> Beamed 2/2
+        AdbBeamClient.BatchSummary allOk = AdbBeamClient.sendBeamBatch(
+                both,
+                "100.78.49.72:41234",
+                (target, ep) -> new AdbBeamClient.Result(true, 200, true, "Beamed & connected"),
+                null);
+        assertTrue(allOk.allConnected && !allOk.adbOffWarning, "allConnected true");
+        assertEquals("Beamed 2/2", allOk.summaryMessage, "2/2 summary");
+
+        // 4. Both received but ADB off -> adbOffWarning
+        AdbBeamClient.BatchSummary adbOff = AdbBeamClient.sendBeamBatch(
+                both,
+                "100.78.49.72:41234",
+                (target, ep) -> new AdbBeamClient.Result(true, 200, false, "Beamed"),
+                null);
+        assertTrue(adbOff.anyOk && !adbOff.anyConnected && adbOff.adbOffWarning, "adbOffWarning true");
+        assertEquals("Beamed (ADB off)", adbOff.summaryMessage, "adb off summary");
+
+        // 5. Both failed -> Failed (0/2)
+        AdbBeamClient.BatchSummary allFail = AdbBeamClient.sendBeamBatch(
+                both,
+                "100.78.49.72:41234",
+                (target, ep) -> new AdbBeamClient.Result(false, 0, false, "Connection timed out"),
+                null);
+        assertTrue(!allFail.anyOk && !allFail.adbOffWarning, "allFail flags");
+        assertEquals("Failed (0/2)", allFail.summaryMessage, "0/2 failure summary");
+
+        // 6. Single target preserves legacy summary messages
+        AdbBeamClient.BatchSummary singleFail = AdbBeamClient.sendBeamBatch(
+                Collections.singletonList(steam),
+                "100.78.49.72:41234",
+                (target, ep) -> new AdbBeamClient.Result(false, 401, false, "Auth failed (401)"),
+                null);
+        assertEquals("Auth failed (401)", singleFail.summaryMessage, "single target keeps exact error");
+    }
+
+    private static void testBatchDualSocketEndToEnd() throws Exception {
+        String token2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        AtomicReference<String> sig1 = new AtomicReference<>();
+        AtomicReference<String> sig2 = new AtomicReference<>();
+        AtomicReference<String> nonce1 = new AtomicReference<>();
+        AtomicReference<String> nonce2 = new AtomicReference<>();
+
+        try (ServerSocket s1 = new ServerSocket(0, 4, InetAddress.getByAddress(LOOPBACK));
+             ServerSocket s2 = new ServerSocket(0, 4, InetAddress.getByAddress(LOOPBACK))) {
+            int p1 = s1.getLocalPort();
+            int p2 = s2.getLocalPort();
+
+            Thread t1 = new Thread(() -> {
+                try (Socket sock = s1.accept()) {
+                    ParsedRequest req = readHttpRequest(sock.getInputStream());
+                    sig1.set(req.headers.get("x-beam-signature"));
+                    nonce1.set(req.headers.get("x-beam-nonce"));
+                    String expected = AdbBeamPolicy.computeSignatureHex(
+                            VALID_TOKEN,
+                            Long.parseLong(req.headers.get("x-beam-timestamp")),
+                            req.headers.get("x-beam-nonce"),
+                            req.body);
+                    if (expected.equals(req.headers.get("x-beam-signature"))) {
+                        writeHttpResponse(sock.getOutputStream(), "200 OK",
+                                "{\"ok\":true,\"endpoint\":\"100.78.49.72:41234\",\"adb_connected\":true}");
+                    } else {
+                        writeHttpResponse(sock.getOutputStream(), "401 Unauthorized", "{\"ok\":false}");
+                    }
+                } catch (IOException ignored) {
+                }
+            });
+            Thread t2 = new Thread(() -> {
+                try (Socket sock = s2.accept()) {
+                    ParsedRequest req = readHttpRequest(sock.getInputStream());
+                    sig2.set(req.headers.get("x-beam-signature"));
+                    nonce2.set(req.headers.get("x-beam-nonce"));
+                    String expected = AdbBeamPolicy.computeSignatureHex(
+                            token2,
+                            Long.parseLong(req.headers.get("x-beam-timestamp")),
+                            req.headers.get("x-beam-nonce"),
+                            req.body);
+                    if (expected.equals(req.headers.get("x-beam-signature"))) {
+                        writeHttpResponse(sock.getOutputStream(), "200 OK",
+                                "{\"ok\":true,\"endpoint\":\"100.78.49.72:41234\",\"adb_connected\":true}");
+                    } else {
+                        writeHttpResponse(sock.getOutputStream(), "401 Unauthorized", "{\"ok\":false}");
+                    }
+                } catch (IOException ignored) {
+                }
+            });
+            t1.start();
+            t2.start();
+
+            List<AdbBeamPolicy.Target> targets = Arrays.asList(
+                    new AdbBeamPolicy.Target("steammachine", "100.75.31.1", p1, VALID_TOKEN),
+                    new AdbBeamPolicy.Target("elitedesk-server", "100.109.161.82", p2, token2));
+            AdbBeamClient.BatchSummary summary = AdbBeamClient.sendBeamBatch(
+                    targets,
+                    "100.78.49.72:41234",
+                    (target, ep) -> AdbBeamClient.sendBeam(
+                            target.host,
+                            target.port,
+                            target.token,
+                            ep,
+                            LOOPBACK,
+                            1700000000L,
+                            target.host.equals("100.75.31.1")
+                                    ? "11111111111111111111111111111111"
+                                    : "22222222222222222222222222222222",
+                            2000,
+                            2000),
+                    null);
+            t1.join(3000);
+            t2.join(3000);
+
+            assertTrue(summary.allConnected, "dual socket batch both connected");
+            assertEquals("Beamed 2/2", summary.summaryMessage, "dual socket summary 2/2");
+            assertTrue(sig1.get() != null && sig2.get() != null && !sig1.get().equals(sig2.get()),
+                    "each target signed independently with its own secret");
+            assertTrue(nonce1.get() != null && !nonce1.get().equals(nonce2.get()),
+                    "distinct nonces sent to each target");
         }
     }
 

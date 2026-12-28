@@ -18,8 +18,11 @@ import android.util.Log;
 import java.net.InetAddress;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -52,8 +55,10 @@ final class WirelessAdbEndpointMonitor {
         final boolean beamConfigured;
         final boolean autoBeamEnabled;
         final BeamStatus beamStatus;
+        final boolean beamWarning;
         final String beamMessage;
         final String lastBeamedEndpoint;
+        final Map<String, String> beamTargetStatuses;
 
         State(
                 boolean tailscaleInstalled,
@@ -66,8 +71,10 @@ final class WirelessAdbEndpointMonitor {
                 boolean beamConfigured,
                 boolean autoBeamEnabled,
                 BeamStatus beamStatus,
+                boolean beamWarning,
                 String beamMessage,
-                String lastBeamedEndpoint) {
+                String lastBeamedEndpoint,
+                Map<String, String> beamTargetStatuses) {
             this.tailscaleInstalled = tailscaleInstalled;
             this.tailscaleActive = tailscaleActive;
             this.adbEnabled = adbEnabled;
@@ -78,8 +85,12 @@ final class WirelessAdbEndpointMonitor {
             this.beamConfigured = beamConfigured;
             this.autoBeamEnabled = autoBeamEnabled;
             this.beamStatus = beamStatus != null ? beamStatus : BeamStatus.IDLE;
+            this.beamWarning = beamWarning;
             this.beamMessage = beamMessage != null ? beamMessage : "";
             this.lastBeamedEndpoint = lastBeamedEndpoint;
+            this.beamTargetStatuses = beamTargetStatuses != null && !beamTargetStatuses.isEmpty()
+                    ? Collections.unmodifiableMap(new LinkedHashMap<>(beamTargetStatuses))
+                    : Collections.emptyMap();
         }
     }
 
@@ -209,9 +220,11 @@ final class WirelessAdbEndpointMonitor {
         private int lastProbedCachedPort = 0;
         private String lastAutoBeamAttemptedEndpoint = null;
         private BeamStatus beamStatus = BeamStatus.IDLE;
+        private boolean beamWarning = false;
         private String beamMessage = "";
         private String lastBeamedEndpoint = null;
         private String beamOutcomeEndpoint = null;
+        private final Map<String, String> beamTargetStatuses = new LinkedHashMap<>();
 
         private final Runnable refreshRunnable = this::refreshNow;
         private final Runnable retryResolveRunnable = () -> {
@@ -288,8 +301,10 @@ final class WirelessAdbEndpointMonitor {
                     if (beamStatus == BeamStatus.BEAMING) {
                         beamRequestSeq++;
                         beamStatus = BeamStatus.IDLE;
+                        beamWarning = false;
                         beamMessage = "";
                         beamOutcomeEndpoint = null;
+                        beamTargetStatuses.clear();
                     }
                 }
             });
@@ -325,7 +340,9 @@ final class WirelessAdbEndpointMonitor {
                 beamOutcomeEndpoint = null;
                 beamRequestSeq++;
                 beamStatus = BeamStatus.IDLE;
+                beamWarning = false;
                 beamMessage = "";
+                beamTargetStatuses.clear();
                 if (!coreActive) {
                     return;
                 }
@@ -375,8 +392,10 @@ final class WirelessAdbEndpointMonitor {
                 if (!adbEnabled || beamStatus == BeamStatus.BEAMING) {
                     beamRequestSeq++;
                     beamStatus = BeamStatus.IDLE;
+                    beamWarning = false;
                     beamMessage = "";
                     beamOutcomeEndpoint = null;
+                    beamTargetStatuses.clear();
                 }
                 stopDiscovery();
                 activeServiceName = null;
@@ -440,8 +459,10 @@ final class WirelessAdbEndpointMonitor {
                     beamRequestSeq++;
                 }
                 beamStatus = BeamStatus.IDLE;
+                beamWarning = false;
                 beamMessage = "";
                 beamOutcomeEndpoint = null;
+                beamTargetStatuses.clear();
             }
             evaluateAutoBeamAndEmit();
         }
@@ -531,8 +552,10 @@ final class WirelessAdbEndpointMonitor {
                                 beamRequestSeq++;
                             }
                             beamStatus = BeamStatus.IDLE;
+                            beamWarning = false;
                             beamMessage = "";
                             beamOutcomeEndpoint = null;
+                            beamTargetStatuses.clear();
                             emitStateToAll();
                         }
                     });
@@ -763,8 +786,10 @@ final class WirelessAdbEndpointMonitor {
                     beamConfigured,
                     autoBeamEnabled,
                     beamStatus,
+                    beamWarning,
                     beamMessage,
-                    lastBeamedEndpoint);
+                    lastBeamedEndpoint,
+                    beamTargetStatuses);
         }
 
         private boolean maybeStartAutoBeam(State state) {
@@ -797,45 +822,76 @@ final class WirelessAdbEndpointMonitor {
         }
 
         private void startBeam(String endpoint) {
-            final String targetHost = Prefs.getAdbBeamHost(appContext);
-            final int targetPort = Prefs.getAdbBeamPort(appContext);
-            final String token = Prefs.getAdbBeamToken(appContext);
-            if (!AdbBeamPolicy.isConfigured(targetHost, targetPort, token)) {
+            final List<AdbBeamPolicy.Target> targets = Prefs.getAdbBeamTargets(appContext);
+            if (!AdbBeamPolicy.hasValidTargets(targets)) {
                 beamStatus = BeamStatus.FAILED;
+                beamWarning = false;
                 beamMessage = "Not configured";
                 beamOutcomeEndpoint = endpoint;
+                beamTargetStatuses.clear();
                 return;
             }
             final long reqId = ++beamRequestSeq;
             beamStatus = BeamStatus.BEAMING;
-            beamMessage = "Beaming\u2026";
+            beamWarning = false;
+            beamMessage = targets.size() > 1
+                    ? ("Beaming 0/" + targets.size() + "\u2026")
+                    : "Beaming\u2026";
             beamOutcomeEndpoint = endpoint;
+            beamTargetStatuses.clear();
+            for (AdbBeamPolicy.Target target : targets) {
+                beamTargetStatuses.put(target.host, "Beaming\u2026");
+            }
             getBeamExecutor().execute(() -> {
                 if (reqId != beamRequestSeq) {
                     return;
                 }
-                AdbBeamClient.Result res = AdbBeamClient.sendBeam(targetHost, targetPort, token, endpoint);
+                AdbBeamClient.BatchSummary summary = AdbBeamClient.sendBeamBatch(
+                        targets,
+                        endpoint,
+                        (completedCount, totalCount, outcome) -> mainHandler.post(() -> {
+                            if (reqId != beamRequestSeq || !coreActive) {
+                                return;
+                            }
+                            if (outcome != null && outcome.target != null) {
+                                beamTargetStatuses.put(outcome.target.host, outcome.shortStatus());
+                            }
+                            if (beamStatus == BeamStatus.BEAMING && totalCount > 1 && completedCount < totalCount) {
+                                beamMessage = "Beaming " + completedCount + "/" + totalCount + "\u2026";
+                            }
+                            emitStateToAll();
+                        }));
                 mainHandler.post(() -> {
                     if (reqId != beamRequestSeq) {
                         return;
                     }
                     if (!QuickToggleController.isWirelessAdbEnabled(appContext)) {
                         beamStatus = BeamStatus.IDLE;
+                        beamWarning = false;
                         beamMessage = "";
                         beamOutcomeEndpoint = null;
+                        beamTargetStatuses.clear();
                         if (coreActive) {
                             emitStateToAll();
                         }
                         return;
                     }
-                    if (res != null && res.ok) {
+                    beamTargetStatuses.clear();
+                    for (AdbBeamClient.TargetResult tr : summary.results) {
+                        if (tr != null && tr.target != null) {
+                            beamTargetStatuses.put(tr.target.host, tr.shortStatus());
+                        }
+                    }
+                    if (summary.anyOk) {
                         beamStatus = BeamStatus.BEAMED;
-                        beamMessage = res.adbConnected ? "Beamed" : "Beamed (ADB off)";
+                        beamWarning = summary.adbOffWarning;
+                        beamMessage = summary.summaryMessage;
                         lastBeamedEndpoint = endpoint;
                         beamOutcomeEndpoint = endpoint;
                     } else {
                         beamStatus = BeamStatus.FAILED;
-                        beamMessage = shortError(res);
+                        beamWarning = false;
+                        beamMessage = summary.summaryMessage;
                         beamOutcomeEndpoint = endpoint;
                     }
                     if (coreActive) {
@@ -843,13 +899,6 @@ final class WirelessAdbEndpointMonitor {
                     }
                 });
             });
-        }
-
-        private static String shortError(AdbBeamClient.Result res) {
-            if (res == null || res.message == null || res.message.isEmpty()) {
-                return "Beam failed";
-            }
-            return res.message.length() <= 32 ? res.message : res.message.substring(0, 32);
         }
 
         private void emitStateToAll() {
