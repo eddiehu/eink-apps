@@ -29,7 +29,7 @@ public final class BeamTileService extends TileService {
             return;
         }
         refreshTile();
-        BeamRunner.runAsync(this, true, 0, true, outcome -> refreshTile());
+        BeamRunner.runAsync(this, true, 0, true, 0L, null);
     }
 
     private void refreshTile() {

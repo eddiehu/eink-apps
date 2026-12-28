@@ -991,6 +991,27 @@ public final class JavaMultiBeamE2EDriver {
             self.assertEqual(proc.returncode, 2)
             self.assertIn("--primary-peer", proc.stderr)
 
+    def test_refuses_symlink_output_dir_even_with_primary_peer_non_primary_beam(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_target = os.path.join(tmpdir, "real-dir")
+            os.makedirs(real_target, mode=0o700)
+            link_out_dir = os.path.join(tmpdir, "cache-out")
+            os.symlink(real_target, link_out_dir)
+
+            with ReceiverProcess(
+                tmpdir,
+                extra_args=[
+                    "--allow-endpoint-mismatch",
+                    "--primary-peer", "100.78.49.72",
+                ],
+            ) as srv:
+                status, data, _, _ = send_beam_request(
+                    srv.port, '{"endpoint":"100.101.103.65:41234"}'
+                )
+                self.assertEqual(status, 500, data)
+                self.assertEqual(json.loads(data).get("error"), "write_failed")
+                self.assertEqual(os.listdir(real_target), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

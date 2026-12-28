@@ -152,7 +152,23 @@ public final class AdbBeamClient {
         return sendBeamBatch(
                 targets,
                 endpoint,
-                (target, ep) -> sendBeam(target.host, target.port, target.token, ep),
+                DEFAULT_CONNECT_TIMEOUT_MS,
+                DEFAULT_READ_TIMEOUT_MS,
+                progressListener);
+    }
+
+    public static BatchSummary sendBeamBatch(
+            List<AdbBeamPolicy.Target> targets,
+            String endpoint,
+            int connectTimeoutMs,
+            int readTimeoutMs,
+            ProgressListener progressListener) {
+        final int connMs = connectTimeoutMs > 0 ? connectTimeoutMs : DEFAULT_CONNECT_TIMEOUT_MS;
+        final int readMs = readTimeoutMs > 0 ? readTimeoutMs : DEFAULT_READ_TIMEOUT_MS;
+        return sendBeamBatch(
+                targets,
+                endpoint,
+                (target, ep) -> sendBeam(target.host, target.port, target.token, ep, connMs, readMs),
                 progressListener);
     }
 
@@ -258,6 +274,22 @@ public final class AdbBeamClient {
 
     public static Result sendBeam(
             String targetHost, int targetPort, String token, String endpoint) {
+        return sendBeam(
+                targetHost,
+                targetPort,
+                token,
+                endpoint,
+                DEFAULT_CONNECT_TIMEOUT_MS,
+                DEFAULT_READ_TIMEOUT_MS);
+    }
+
+    public static Result sendBeam(
+            String targetHost,
+            int targetPort,
+            String token,
+            String endpoint,
+            int connectTimeoutMs,
+            int readTimeoutMs) {
         byte[] addrBytes = AdbBeamPolicy.parseTailscaleIpv4Bytes(targetHost);
         if (addrBytes == null) {
             return new Result(false, 0, false, "Invalid Tailscale target host");
@@ -274,8 +306,8 @@ public final class AdbBeamClient {
                 addrBytes,
                 epochSec,
                 nonceHex,
-                DEFAULT_CONNECT_TIMEOUT_MS,
-                DEFAULT_READ_TIMEOUT_MS);
+                connectTimeoutMs,
+                readTimeoutMs);
     }
 
     static Result sendBeam(

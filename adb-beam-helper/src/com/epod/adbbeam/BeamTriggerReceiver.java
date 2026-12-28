@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class BeamTriggerReceiver extends BroadcastReceiver {
     private static final String TAG = "BeamTriggerReceiver";
+    private static final long BROADCAST_WORK_BUDGET_MS = 7_500L;
     private static final long GO_ASYNC_DEADLINE_MS = 8_500L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -45,7 +46,7 @@ public final class BeamTriggerReceiver extends BroadcastReceiver {
         };
         MAIN.postDelayed(safetyDeadline, GO_ASYNC_DEADLINE_MS);
 
-        BeamRunner.runAsync(context, force, delayMs, showToast, outcome -> {
+        BeamRunner.runAsync(context, force, delayMs, showToast, BROADCAST_WORK_BUDGET_MS, outcome -> {
             MAIN.removeCallbacks(safetyDeadline);
             if (finished.compareAndSet(false, true)) {
                 int code = outcome.ok ? Activity.RESULT_OK : Activity.RESULT_CANCELED;
@@ -66,45 +67,49 @@ public final class BeamTriggerReceiver extends BroadcastReceiver {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private static boolean readBooleanExtra(Intent intent, String key, boolean defaultValue) {
-        Bundle extras = intent.getExtras();
-        if (extras == null || !extras.containsKey(key)) {
-            return defaultValue;
-        }
-        Object raw = extras.get(key);
-        if (raw instanceof Boolean) {
-            return (Boolean) raw;
-        }
-        if (raw instanceof Number) {
-            return ((Number) raw).intValue() != 0;
-        }
-        if (raw instanceof String) {
-            String s = ((String) raw).trim();
-            if ("true".equalsIgnoreCase(s) || "1".equals(s) || "yes".equalsIgnoreCase(s)) {
-                return true;
+        try {
+            Bundle extras = intent.getExtras();
+            if (extras == null || !extras.containsKey(key)) {
+                return defaultValue;
             }
-            if ("false".equalsIgnoreCase(s) || "0".equals(s) || "no".equalsIgnoreCase(s)) {
-                return false;
+            Object raw = extras.get(key);
+            if (raw instanceof Boolean) {
+                return (Boolean) raw;
             }
+            if (raw instanceof Number) {
+                return ((Number) raw).intValue() != 0;
+            }
+            if (raw instanceof String) {
+                String s = ((String) raw).trim();
+                if ("true".equalsIgnoreCase(s) || "1".equals(s) || "yes".equalsIgnoreCase(s)) {
+                    return true;
+                }
+                if ("false".equalsIgnoreCase(s) || "0".equals(s) || "no".equalsIgnoreCase(s)) {
+                    return false;
+                }
+            }
+        } catch (RuntimeException ignored) {
         }
         return defaultValue;
     }
 
+    @SuppressWarnings("deprecation")
     private static int readIntExtra(Intent intent, String key, int defaultValue) {
-        Bundle extras = intent.getExtras();
-        if (extras == null || !extras.containsKey(key)) {
-            return defaultValue;
-        }
-        Object raw = extras.get(key);
-        if (raw instanceof Number) {
-            return ((Number) raw).intValue();
-        }
-        if (raw instanceof String) {
-            try {
-                return Integer.parseInt(((String) raw).trim());
-            } catch (NumberFormatException ignored) {
+        try {
+            Bundle extras = intent.getExtras();
+            if (extras == null || !extras.containsKey(key)) {
                 return defaultValue;
             }
+            Object raw = extras.get(key);
+            if (raw instanceof Number) {
+                return ((Number) raw).intValue();
+            }
+            if (raw instanceof String) {
+                return Integer.parseInt(((String) raw).trim());
+            }
+        } catch (RuntimeException ignored) {
         }
         return defaultValue;
     }

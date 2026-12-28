@@ -182,23 +182,28 @@ def load_token(token_file):
     return token
 
 
-def atomic_write_private(target_path, data_bytes):
-    target_path = os.path.abspath(os.path.expanduser(target_path))
-    parent_dir = os.path.dirname(target_path)
+def ensure_private_dir(dir_path):
+    dir_path = os.path.abspath(os.path.expanduser(dir_path))
     try:
-        parent_st = os.lstat(parent_dir)
+        st = os.lstat(dir_path)
     except FileNotFoundError:
-        os.makedirs(parent_dir, mode=0o700, exist_ok=True)
-        parent_st = os.lstat(parent_dir)
-    if stat.S_ISLNK(parent_st.st_mode):
-        raise OSError(f"Refusing to write into symlink directory '{parent_dir}'")
-    if not stat.S_ISDIR(parent_st.st_mode):
-        raise OSError(f"Parent path '{parent_dir}' is not a directory")
+        os.makedirs(dir_path, mode=0o700, exist_ok=True)
+        st = os.lstat(dir_path)
+    if stat.S_ISLNK(st.st_mode):
+        raise OSError(f"Refusing to write into symlink directory '{dir_path}'")
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError(f"Parent path '{dir_path}' is not a directory")
     try:
-        if parent_st.st_uid == os.getuid() and not (parent_st.st_mode & stat.S_ISVTX):
-            os.chmod(parent_dir, 0o700)
+        if st.st_uid == os.getuid() and not (st.st_mode & stat.S_ISVTX):
+            os.chmod(dir_path, 0o700)
     except OSError:
         pass
+    return dir_path
+
+
+def atomic_write_private(target_path, data_bytes):
+    target_path = os.path.abspath(os.path.expanduser(target_path))
+    parent_dir = ensure_private_dir(os.path.dirname(target_path))
 
     fd, tmp_path = tempfile.mkstemp(prefix=".beam-tmp-", dir=parent_dir)
     try:
@@ -360,6 +365,8 @@ class ReceiverContext:
         peer_endpoint_file = os.path.join(self.peers_dir, f"{endpoint_ip}.endpoint")
         peer_json_file = os.path.join(self.peers_dir, f"{endpoint_ip}.json")
         with self._adb_lock:
+            ensure_private_dir(os.path.dirname(self.output_file))
+            ensure_private_dir(self.peers_dir)
             atomic_write_private(peer_endpoint_file, f"{endpoint}\n".encode("utf-8"))
             if write_legacy:
                 atomic_write_private(self.output_file, f"{endpoint}\n".encode("utf-8"))

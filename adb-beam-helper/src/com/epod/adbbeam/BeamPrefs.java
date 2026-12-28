@@ -64,7 +64,7 @@ final class BeamPrefs {
                 .putString(KEY_TARGETS, serialized)
                 .remove(KEY_LAST_SUCCESS_ENDPOINT)
                 .remove(KEY_LAST_SUCCESS_AT_MS)
-                .apply();
+                .commit();
     }
 
     static boolean upsertTarget(Context context, AdbBeamPolicy.Target target) {
@@ -87,7 +87,7 @@ final class BeamPrefs {
                 .remove(KEY_LAST_SUCCESS_ENDPOINT)
                 .remove(KEY_LAST_SUCCESS_AT_MS)
                 .remove(KEY_LAST_TARGET_STATUSES)
-                .apply();
+                .commit();
     }
 
     static int getLastAdbPort(Context context) {
@@ -96,7 +96,7 @@ final class BeamPrefs {
     }
 
     static void setLastAdbPort(Context context, int port) {
-        get(context).edit().putInt(KEY_LAST_ADB_PORT, AdbBeamPolicy.isValidAdbPort(port) ? port : 0).apply();
+        get(context).edit().putInt(KEY_LAST_ADB_PORT, AdbBeamPolicy.isValidAdbPort(port) ? port : 0).commit();
     }
 
     static boolean isShowTaskerToast(Context context) {
@@ -133,7 +133,7 @@ final class BeamPrefs {
             editor.putString(KEY_LAST_SUCCESS_ENDPOINT, endpoint)
                     .putLong(KEY_LAST_SUCCESS_AT_MS, nowMs);
         }
-        editor.apply();
+        editor.commit();
     }
 
     static LastRun getLastRun(Context context) {

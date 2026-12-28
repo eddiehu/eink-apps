@@ -94,6 +94,7 @@ final class BeamRunner {
             boolean force,
             int delayMs,
             boolean showToast,
+            long totalBudgetMs,
             Callback callback) {
         final Context appContext = context.getApplicationContext();
         final int clampedDelay = BeamRunPolicy.clampDelayMs(delayMs);
@@ -108,7 +109,7 @@ final class BeamRunner {
         EXECUTOR.execute(() -> {
             Outcome outcome;
             try {
-                outcome = executeBeam(appContext, force, clampedDelay);
+                outcome = executeBeam(appContext, force, clampedDelay, totalBudgetMs);
             } catch (RuntimeException e) {
                 Log.w(TAG, "Unexpected beam error", e);
                 outcome = new Outcome(false, false, "", "Beam error", Collections.emptyMap());
@@ -128,7 +129,8 @@ final class BeamRunner {
         });
     }
 
-    private static Outcome executeBeam(Context appContext, boolean force, int delayMs) {
+    private static Outcome executeBeam(Context appContext, boolean force, int delayMs, long totalBudgetMs) {
+        final long deadlineMs = totalBudgetMs > 0L ? (System.currentTimeMillis() + totalBudgetMs) : 0L;
         if (delayMs > 0) {
             try {
                 Thread.sleep(delayMs);
@@ -155,7 +157,13 @@ final class BeamRunner {
             return new Outcome(false, true, "", pre.message, Collections.emptyMap());
         }
 
-        int port = LocalAdbPortResolver.resolveLocalPort(appContext, NSD_TIMEOUT_MS);
+        long nsdTimeoutMs = NSD_TIMEOUT_MS;
+        if (deadlineMs > 0L) {
+            long remaining = deadlineMs - System.currentTimeMillis();
+            // Reserve at least 3s for the parallel HTTP beam after discovery.
+            nsdTimeoutMs = Math.max(500L, Math.min(NSD_TIMEOUT_MS, remaining - 3_000L));
+        }
+        int port = LocalAdbPortResolver.resolveLocalPort(appContext, nsdTimeoutMs);
         if (!AdbBeamPolicy.isValidAdbPort(port)) {
             long nowMs = System.currentTimeMillis();
             String msg = "Could not resolve Wireless ADB port";
@@ -177,7 +185,16 @@ final class BeamRunner {
             return new Outcome(true, true, endpoint, "Already beamed (" + endpoint + ")", Collections.emptyMap());
         }
 
-        AdbBeamClient.BatchSummary batch = AdbBeamClient.sendBeamBatch(targets, endpoint, null);
+        int connectTimeoutMs = AdbBeamClient.DEFAULT_CONNECT_TIMEOUT_MS;
+        int readTimeoutMs = AdbBeamClient.DEFAULT_READ_TIMEOUT_MS;
+        if (deadlineMs > 0L) {
+            long remaining = Math.max(1_000L, deadlineMs - System.currentTimeMillis());
+            connectTimeoutMs = (int) Math.max(500L, Math.min(1_500L, remaining / 2L));
+            readTimeoutMs = (int) Math.max(500L, Math.min(3_500L, remaining - connectTimeoutMs));
+        }
+
+        AdbBeamClient.BatchSummary batch = AdbBeamClient.sendBeamBatch(
+                targets, endpoint, connectTimeoutMs, readTimeoutMs, null);
         Map<String, String> statuses = new LinkedHashMap<>();
         for (AdbBeamClient.TargetResult tr : batch.results) {
             if (tr != null && tr.target != null) {

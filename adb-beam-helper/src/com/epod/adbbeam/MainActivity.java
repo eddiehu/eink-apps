@@ -217,7 +217,7 @@ public final class MainActivity extends Activity {
     private void triggerManualBeam() {
         beamNowBtn.setEnabled(false);
         beamNowBtn.setText("Beaming\u2026");
-        BeamRunner.runAsync(this, true, 0, true, outcome -> runOnUiThread(this::refreshUi));
+        BeamRunner.runAsync(this, true, 0, true, 0L, outcome -> runOnUiThread(this::refreshUi));
     }
 
     private void refreshUi() {

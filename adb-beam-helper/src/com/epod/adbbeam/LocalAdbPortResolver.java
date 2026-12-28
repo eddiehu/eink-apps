@@ -13,8 +13,9 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -28,7 +29,28 @@ final class LocalAdbPortResolver {
     private static final String TAG = "AdbBeamResolver";
     private static final String ADB_TLS_SERVICE_TYPE = "_adb-tls-connect._tcp.";
 
+    // Shared daemon executor with DiscardPolicy so late asynchronous NsdManager callbacks
+    // after unregisterServiceInfoCallback() never throw RejectedExecutionException on NsdService's thread.
+    private static final ThreadPoolExecutor NSD_CALLBACK_EXECUTOR = createNsdExecutor();
+
     private LocalAdbPortResolver() {}
+
+    private static ThreadPoolExecutor createNsdExecutor() {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                0,
+                1,
+                10L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                r -> {
+                    Thread t = new Thread(r, "adb-beam-nsd");
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.DiscardPolicy());
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
 
     static int resolveLocalPort(Context context, long timeoutMs) {
         Context appContext = context.getApplicationContext();
@@ -56,12 +78,6 @@ final class LocalAdbPortResolver {
         final AtomicInteger foundPort = new AtomicInteger(0);
         final AtomicBoolean closed = new AtomicBoolean(false);
         final List<byte[]> localAddrs = NetworkInspect.collectLocalHostAddresses();
-
-        final ExecutorService resolveExec = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "adb-beam-nsd");
-            t.setDaemon(true);
-            return t;
-        });
 
         final List<Object> registeredInfoCallbacks = new ArrayList<>();
         final Object legacyLock = new Object();
@@ -97,7 +113,7 @@ final class LocalAdbPortResolver {
                     registerInfoCallbackApi34(
                             nsdManager,
                             serviceInfo,
-                            resolveExec,
+                            NSD_CALLBACK_EXECUTOR,
                             registeredInfoCallbacks,
                             localAddrs,
                             closed,
@@ -131,9 +147,10 @@ final class LocalAdbPortResolver {
         } catch (RuntimeException e) {
             Log.w(TAG, "NSD discoverServices failed", e);
         } finally {
-            closed.set(true);
             if (Build.VERSION.SDK_INT >= 34) {
-                unregisterAllCallbacksApi34(nsdManager, registeredInfoCallbacks);
+                unregisterAllCallbacksApi34(nsdManager, registeredInfoCallbacks, closed);
+            } else {
+                closed.set(true);
             }
             if (discoveryStarted) {
                 try {
@@ -141,7 +158,6 @@ final class LocalAdbPortResolver {
                 } catch (RuntimeException ignored) {
                 }
             }
-            resolveExec.shutdownNow();
         }
         return foundPort.get();
     }
@@ -149,7 +165,7 @@ final class LocalAdbPortResolver {
     private static void registerInfoCallbackApi34(
             NsdManager nsdManager,
             NsdServiceInfo serviceInfo,
-            ExecutorService executor,
+            Executor executor,
             List<Object> registeredCallbacks,
             List<byte[]> localAddrs,
             AtomicBoolean closed,
@@ -199,18 +215,20 @@ final class LocalAdbPortResolver {
             if (closed.get()) {
                 return;
             }
-            registeredCallbacks.add(cb);
-        }
-        try {
-            nsdManager.registerServiceInfoCallback(serviceInfo, executor, cb);
-        } catch (RuntimeException e) {
-            Log.w(TAG, "registerServiceInfoCallback failed", e);
+            try {
+                nsdManager.registerServiceInfoCallback(serviceInfo, executor, cb);
+                registeredCallbacks.add(cb);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "registerServiceInfoCallback failed", e);
+            }
         }
     }
 
-    private static void unregisterAllCallbacksApi34(NsdManager nsdManager, List<Object> registeredCallbacks) {
+    private static void unregisterAllCallbacksApi34(
+            NsdManager nsdManager, List<Object> registeredCallbacks, AtomicBoolean closed) {
         List<Object> copy;
         synchronized (registeredCallbacks) {
+            closed.set(true);
             copy = new ArrayList<>(registeredCallbacks);
             registeredCallbacks.clear();
         }
