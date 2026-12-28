@@ -39,5 +39,5 @@
   - Avoid hardcoded-constant/prompt-prose mirror tests; keep test files modular (`< 1,500 LOC` soft cap) with `core-eink/test-shared` helpers + `@Rule TemporaryFolder`.
 
 ## Progressive Context & Docs
-- Modules: [`core-eink/AGENTS.md`](./core-eink/AGENTS.md), [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`camera/AGENTS.md`](./camera/AGENTS.md), [`kompakt-utilities/AGENTS.md`](./kompakt-utilities/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md). Ops: [`.agents/skills/epod-device-ops/SKILL.md`](./.agents/skills/epod-device-ops/SKILL.md).
+- Modules: [`core-eink/AGENTS.md`](./core-eink/AGENTS.md), [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`camera/AGENTS.md`](./camera/AGENTS.md), [`kompakt-utilities/AGENTS.md`](./kompakt-utilities/AGENTS.md), [`adb-beam-helper/AGENTS.md`](./adb-beam-helper/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md). Ops: [`.agents/skills/epod-device-ops/SKILL.md`](./.agents/skills/epod-device-ops/SKILL.md).
 - Sync `<app>/AGENTS.md` on `.kt`/`.sh`/invariant changes (`<app>/README.md` only for user/build changes). Edit in place, keep `< 6,000` bytes; run `./scripts/check-docs.sh` pre-commit.

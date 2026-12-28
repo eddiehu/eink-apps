@@ -909,6 +909,88 @@ public final class JavaMultiBeamE2EDriver {
                 with open(srv_b.output_file, "r", encoding="utf-8") as fh:
                     self.assertEqual(fh.read(), "100.78.49.72:41235\n")
 
+    def test_multi_device_per_peer_cache_and_primary_peer_isolation(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = os.path.join(tmpdir, "adb.log")
+            state_path = os.path.join(tmpdir, "adb.state")
+            mock_adb = create_mock_adb(tmpdir, log_path, state_path)
+
+            with ReceiverProcess(
+                tmpdir,
+                extra_args=[
+                    "--allow-endpoint-mismatch",
+                    "--primary-peer", "100.78.49.72",
+                ],
+                auto_connect=True,
+                mock_adb=mock_adb,
+            ) as srv:
+                status_k, data_k, _, _ = send_beam_request(
+                    srv.port, '{"endpoint":"100.78.49.72:38123"}'
+                )
+                self.assertEqual(status_k, 200, data_k)
+                self.assertTrue(json.loads(data_k)["adb_connected"])
+
+                status_z, data_z, _, _ = send_beam_request(
+                    srv.port, '{"endpoint":"100.101.103.65:41234"}'
+                )
+                self.assertEqual(status_z, 200, data_z)
+                self.assertTrue(json.loads(data_z)["adb_connected"])
+
+                # Legacy adb-endpoint remains pinned to primary peer (Kompakt)
+                with open(srv.output_file, "r", encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "100.78.49.72:38123\n")
+
+                # Per-peer cache files hold each device independently with 0600 mode
+                peers_dir = os.path.join(srv.out_dir, "peers")
+                kompakt_ep = os.path.join(peers_dir, "100.78.49.72.endpoint")
+                zfold_ep = os.path.join(peers_dir, "100.101.103.65.endpoint")
+                zfold_json = os.path.join(peers_dir, "100.101.103.65.json")
+                index_file = os.path.join(srv.out_dir, "adb-endpoints.json")
+
+                with open(kompakt_ep, "r", encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "100.78.49.72:38123\n")
+                with open(zfold_ep, "r", encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "100.101.103.65:41234\n")
+                self.assertEqual(stat.S_IMODE(os.lstat(zfold_ep).st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(os.lstat(zfold_json).st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(os.lstat(index_file).st_mode), 0o600)
+
+                with open(index_file, "r", encoding="utf-8") as fh:
+                    index = json.load(fh)
+                self.assertEqual(set(index.keys()), {"100.78.49.72", "100.101.103.65"})
+                self.assertEqual(index["100.78.49.72"]["endpoint"], "100.78.49.72:38123")
+                self.assertEqual(index["100.101.103.65"]["endpoint"], "100.101.103.65:41234")
+                self.assertTrue(index["100.101.103.65"]["adb_connected"])
+
+                # Both devices stay connected in mock ADB state
+                with open(state_path, "r", encoding="utf-8") as fh:
+                    state_lines = set(fh.read().splitlines())
+                self.assertIn("100.78.49.72:38123\tdevice", state_lines)
+                self.assertIn("100.101.103.65:41234\tdevice", state_lines)
+
+    def test_rejects_invalid_primary_peer(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            token_file = os.path.join(tmpdir, "beam-token")
+            with open(token_file, "w", encoding="utf-8") as fh:
+                fh.write(VALID_TOKEN + "\n")
+            os.chmod(token_file, 0o600)
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    RECEIVER_SCRIPT,
+                    "--bind", "127.0.0.1",
+                    "--allow-loopback",
+                    "--token-file", token_file,
+                    "--primary-peer", "192.168.1.50",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("--primary-peer", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -254,14 +254,17 @@ class ReceiverContext:
         adb_bin,
         allow_loopback,
         allow_endpoint_mismatch,
+        primary_peer=None,
         clock=time.time,
     ):
         self.token = token
         self.output_file = os.path.abspath(os.path.expanduser(output_file))
-        self.json_output_file = os.path.join(
-            os.path.dirname(self.output_file), "adb-endpoint.json"
-        )
+        output_dir = os.path.dirname(self.output_file)
+        self.json_output_file = os.path.join(output_dir, "adb-endpoint.json")
+        self.peers_dir = os.path.join(output_dir, "peers")
+        self.endpoints_index_file = os.path.join(output_dir, "adb-endpoints.json")
         self.allowed_peers = set(allowed_peers)
+        self.primary_peer = primary_peer
         self.auto_connect = bool(auto_connect)
         self.adb_bin = adb_bin
         self.allow_loopback = bool(allow_loopback)
@@ -336,12 +339,30 @@ class ReceiverContext:
             self._auth_fails.pop(ip, None)
             self._locked_until.pop(ip, None)
 
+    def _read_endpoints_index_locked(self):
+        try:
+            st = os.lstat(self.endpoints_index_file)
+            if not stat.S_ISREG(st.st_mode):
+                return {}
+            with open(self.endpoints_index_file, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            pass
+        return {}
+
     def handle_valid_endpoint(self, endpoint, endpoint_ip):
         now = int(self.clock())
         adb_connected = False
         adb_output = ""
+        write_legacy = self.primary_peer is None or endpoint_ip == self.primary_peer
+        peer_endpoint_file = os.path.join(self.peers_dir, f"{endpoint_ip}.endpoint")
+        peer_json_file = os.path.join(self.peers_dir, f"{endpoint_ip}.json")
         with self._adb_lock:
-            atomic_write_private(self.output_file, f"{endpoint}\n".encode("utf-8"))
+            atomic_write_private(peer_endpoint_file, f"{endpoint}\n".encode("utf-8"))
+            if write_legacy:
+                atomic_write_private(self.output_file, f"{endpoint}\n".encode("utf-8"))
             if self.auto_connect and self.adb_bin:
                 adb_connected, adb_output = self._run_adb_connect(endpoint, endpoint_ip)
             elif self.auto_connect and not self.adb_bin:
@@ -349,12 +370,22 @@ class ReceiverContext:
 
             meta = {
                 "endpoint": endpoint,
+                "peer_ip": endpoint_ip,
                 "received_at": now,
                 "adb_connected": adb_connected,
                 "adb_output": adb_output,
             }
             meta_bytes = (json.dumps(meta, separators=(",", ":")) + "\n").encode("utf-8")
-            atomic_write_private(self.json_output_file, meta_bytes)
+            atomic_write_private(peer_json_file, meta_bytes)
+            if write_legacy:
+                atomic_write_private(self.json_output_file, meta_bytes)
+
+            index = self._read_endpoints_index_locked()
+            index[endpoint_ip] = meta
+            index_bytes = (json.dumps(index, separators=(",", ":"), sort_keys=True) + "\n").encode(
+                "utf-8"
+            )
+            atomic_write_private(self.endpoints_index_file, index_bytes)
         return adb_connected
 
     def _run_adb_connect(self, endpoint, endpoint_ip):
@@ -658,6 +689,11 @@ def build_arg_parser():
         help="Optional repeatable Tailscale peer IPv4 allowlist",
     )
     parser.add_argument(
+        "--primary-peer",
+        default=None,
+        help="Optional Tailscale peer IPv4 that owns legacy --output-file (all peers still write peers/<ip>)",
+    )
+    parser.add_argument(
         "--auto-connect",
         action="store_true",
         help="Automatically run adb connect on received endpoints",
@@ -715,6 +751,16 @@ def main(argv=None):
             return 2
         validated_peers.append(peer)
 
+    primary_peer = args.primary_peer
+    if primary_peer is not None and not is_allowed_ip(
+        primary_peer, allow_loopback=args.allow_loopback
+    ):
+        print(
+            f"Error: Invalid --primary-peer address '{primary_peer}' (must be Tailscale IPv4).",
+            file=sys.stderr,
+        )
+        return 2
+
     try:
         token = load_token(args.token_file)
     except ValueError as exc:
@@ -733,6 +779,7 @@ def main(argv=None):
         adb_bin=adb_bin,
         allow_loopback=args.allow_loopback,
         allow_endpoint_mismatch=args.allow_endpoint_mismatch,
+        primary_peer=primary_peer,
     )
 
     server = BeamHTTPServer((bind_ip, args.port), context)

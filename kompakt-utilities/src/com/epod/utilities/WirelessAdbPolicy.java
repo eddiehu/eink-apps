@@ -7,18 +7,18 @@ import java.util.Locale;
 /**
  * Pure Java 11 policy for Wireless ADB host verification, Tailscale/LAN IP selection, and endpoint formatting.
  */
-final class WirelessAdbPolicy {
+public final class WirelessAdbPolicy {
     private WirelessAdbPolicy() {}
 
-    static final class InterfaceAddressInfo {
-        final String ifaceName;
-        final byte[] addrBytes;
-        final String hostAddress;
-        final boolean loopback;
-        final boolean linkLocal;
-        final boolean up;
+    public static final class InterfaceAddressInfo {
+        public final String ifaceName;
+        public final byte[] addrBytes;
+        public final String hostAddress;
+        public final boolean loopback;
+        public final boolean linkLocal;
+        public final boolean up;
 
-        InterfaceAddressInfo(
+        public InterfaceAddressInfo(
                 String ifaceName,
                 byte[] addrBytes,
                 String hostAddress,
@@ -37,7 +37,7 @@ final class WirelessAdbPolicy {
     /**
      * Returns true if {@code addr} is an IPv4 address in Tailscale's CGNAT range {@code 100.64.0.0/10}.
      */
-    static boolean isTailscaleIpv4(byte[] addr) {
+    public static boolean isTailscaleIpv4(byte[] addr) {
         if (addr == null || addr.length != 4) {
             return false;
         }
@@ -49,7 +49,7 @@ final class WirelessAdbPolicy {
     /**
      * Returns true if {@code addr} is an IPv4 address in RFC 7335 CLAT range {@code 192.0.0.0/29}.
      */
-    static boolean isClatIpv4(byte[] addr) {
+    public static boolean isClatIpv4(byte[] addr) {
         if (addr == null || addr.length != 4) {
             return false;
         }
@@ -64,7 +64,7 @@ final class WirelessAdbPolicy {
      * Returns true if {@code addr} is a usable non-loopback, non-link-local, non-multicast,
      * non-CLAT, non-Tailscale IPv4 address.
      */
-    static boolean isUsableLanIpv4(byte[] addr) {
+    public static boolean isUsableLanIpv4(byte[] addr) {
         if (addr == null || addr.length != 4) {
             return false;
         }
@@ -91,7 +91,7 @@ final class WirelessAdbPolicy {
     /**
      * Returns true if {@code addr} is IPv4 loopback ({@code 127.0.0.0/8}) or IPv6 loopback ({@code ::1}).
      */
-    static boolean isLoopbackBytes(byte[] addr) {
+    public static boolean isLoopbackBytes(byte[] addr) {
         if (addr == null) {
             return false;
         }
@@ -113,7 +113,7 @@ final class WirelessAdbPolicy {
      * Exact byte comparison for IPv4 (4 bytes) or IPv6 (16 bytes) against this device's local addresses.
      * Loopback addresses ({@code 127.0.0.0/8}, {@code ::1}) always refer to this device and match directly.
      */
-    static boolean matchesLocalHost(byte[] candidateAddr, List<byte[]> localAddrs) {
+    public static boolean matchesLocalHost(byte[] candidateAddr, List<byte[]> localAddrs) {
         if (candidateAddr == null) {
             return false;
         }
@@ -131,7 +131,7 @@ final class WirelessAdbPolicy {
         return false;
     }
 
-    static String selectDisplayIp(
+    public static String selectDisplayIp(
             List<InterfaceAddressInfo> interfaces,
             String resolvedHostIp,
             boolean tailscaleActive) {
@@ -170,7 +170,7 @@ final class WirelessAdbPolicy {
         return ip != null && !ip.isEmpty() && port > 0;
     }
 
-    private static String findTailscaleIp(List<InterfaceAddressInfo> interfaces) {
+    public static String findTailscaleIp(List<InterfaceAddressInfo> interfaces) {
         if (interfaces == null) {
             return null;
         }

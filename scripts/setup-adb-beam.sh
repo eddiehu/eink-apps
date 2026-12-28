@@ -7,7 +7,9 @@ BIND_IP=""
 PORT="18765"
 LABEL=""
 ALLOWED_PEERS=()
+PRIMARY_PEER=""
 DEVICE_TARGET=""
+APP_TARGET="auto"
 NO_PROVISION=0
 ROTATE_TOKEN=0
 REPLACE_TARGETS=0
@@ -19,11 +21,13 @@ Usage: ./scripts/setup-adb-beam.sh [options]
 Options:
   --bind <ip>             Tailscale IPv4 address to bind (default: auto-detect 100.64.0.0/10)
   --port <port>           TCP port to listen on (1024..65535, default: 18765)
-  --label <name>          Optional target label shown on Kompakt (default: hostname -s)
+  --label <name>          Optional target label shown on device (default: hostname -s)
   --allowed-peer <ip>     Restrict receiver to this Tailscale peer IP (repeatable)
+  --primary-peer <ip>     Pin legacy adb-endpoint file to this Tailscale peer IP (all peers write peers/<ip>)
   --device <adb-target>   Specific ADB target to provision
-  --replace               Replace existing Kompakt beam targets instead of adding/updating this host
-  --no-provision          Skip provisioning Kompakt over ADB
+  --app <auto|kompakt|helper>  Target Android app to provision (default: auto-detect installed)
+  --replace               Replace existing device beam targets instead of adding/updating this host
+  --no-provision          Skip provisioning Android device over ADB
   --rotate-token          Generate a new shared secret even if one already exists
   -h, --help              Show this help message
 EOF
@@ -86,9 +90,19 @@ while [ "$#" -gt 0 ]; do
       ALLOWED_PEERS+=("$2")
       shift 2
       ;;
+    --primary-peer)
+      [ "$#" -ge 2 ] || { echo "Error: --primary-peer requires an argument" >&2; exit 2; }
+      PRIMARY_PEER="$2"
+      shift 2
+      ;;
     --device)
       [ "$#" -ge 2 ] || { echo "Error: --device requires an argument" >&2; exit 2; }
       DEVICE_TARGET="$2"
+      shift 2
+      ;;
+    --app)
+      [ "$#" -ge 2 ] || { echo "Error: --app requires an argument" >&2; exit 2; }
+      APP_TARGET="$2"
       shift 2
       ;;
     --replace)
@@ -138,6 +152,19 @@ if [ "${#ALLOWED_PEERS[@]}" -gt 0 ]; then
     fi
   done
 fi
+
+if [ -n "$PRIMARY_PEER" ] && ! is_tailscale_ipv4 "$PRIMARY_PEER"; then
+  echo "Error: --primary-peer must be a canonical Tailscale IPv4 address in 100.64.0.0/10 (got '$PRIMARY_PEER')." >&2
+  exit 2
+fi
+
+case "$APP_TARGET" in
+  auto|kompakt|helper) ;;
+  *)
+    echo "Error: --app must be 'auto', 'kompakt', or 'helper' (got '$APP_TARGET')." >&2
+    exit 2
+    ;;
+esac
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/epod-kompakt"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/epod-kompakt"
@@ -190,6 +217,9 @@ if [ "${#ALLOWED_PEERS[@]}" -gt 0 ]; then
     EXEC_CMD="$EXEC_CMD --allowed-peer $peer"
   done
 fi
+if [ -n "$PRIMARY_PEER" ]; then
+  EXEC_CMD="$EXEC_CMD --primary-peer $PRIMARY_PEER"
+fi
 
 cat > "$UNIT_FILE" <<EOF
 [Unit]
@@ -215,37 +245,60 @@ systemctl --user restart epod-adb-beam.service
 echo "Enabled and restarted epod-adb-beam.service on ${BIND_IP}:${PORT}."
 
 if [ "$NO_PROVISION" -eq 1 ]; then
-  echo "Skipping Kompakt provisioning (--no-provision)."
-  echo "When Kompakt is connected over ADB, run: ./scripts/setup-adb-beam.sh --device <kompakt-target>"
+  echo "Skipping Android device provisioning (--no-provision)."
+  echo "When a device is connected over ADB, run: ./scripts/setup-adb-beam.sh --device <adb-target>"
   exit 0
 fi
 
 if [ -z "$ADB_BIN" ]; then
-  echo "Note: adb binary not found; skipped Kompakt provisioning."
+  echo "Note: adb binary not found; skipped Android device provisioning."
   exit 0
 fi
 
-provision_ready=0
+provision_pkgs=()
+detect_provision_pkgs() {
+  local want="$1"
+  if [ "$want" = "kompakt" ] || [ "$want" = "auto" ]; then
+    if "$ADB_BIN" "${ADB_ARGS[@]}" shell pm path com.epod.utilities >/dev/null 2>&1; then
+      provision_pkgs+=("com.epod.utilities")
+    elif [ "$want" = "kompakt" ]; then
+      echo "Error: com.epod.utilities is not installed on target device." >&2
+      exit 1
+    fi
+  fi
+  if [ "$want" = "helper" ] || [ "$want" = "auto" ]; then
+    if "$ADB_BIN" "${ADB_ARGS[@]}" shell pm path com.epod.adbbeam >/dev/null 2>&1; then
+      provision_pkgs+=("com.epod.adbbeam")
+    elif [ "$want" = "helper" ]; then
+      echo "Error: com.epod.adbbeam is not installed on target device." >&2
+      exit 1
+    fi
+  fi
+}
+
 if [ -n "$DEVICE_TARGET" ]; then
   connect_and_select_adb_target "$ADB_BIN" "$DEVICE_TARGET"
-  provision_ready=1
+  detect_provision_pkgs "$APP_TARGET"
+  if [ "${#provision_pkgs[@]}" -eq 0 ]; then
+    echo "Error: Neither com.epod.utilities nor com.epod.adbbeam is installed on target device." >&2
+    exit 1
+  fi
 else
   connected_count="$("$ADB_BIN" devices | awk 'NR > 1 && $2 == "device" { count++ } END { print count + 0 }')"
   if [ "$connected_count" -eq 1 ]; then
     connect_and_select_adb_target "$ADB_BIN" ""
-    if "$ADB_BIN" "${ADB_ARGS[@]}" shell pm path com.epod.utilities >/dev/null 2>&1; then
-      provision_ready=1
-    else
-      echo "Note: Connected ADB device does not have com.epod.utilities installed; skipped Kompakt provisioning."
+    detect_provision_pkgs "$APP_TARGET"
+    if [ "${#provision_pkgs[@]}" -eq 0 ]; then
+      echo "Note: Connected ADB device has neither com.epod.utilities nor com.epod.adbbeam installed; skipped provisioning."
     fi
   elif [ "$connected_count" -gt 1 ]; then
-    echo "Note: Multiple adb devices connected; pass --device <target> to provision Kompakt."
+    echo "Note: Multiple adb devices connected; pass --device <target> to provision."
   else
-    echo "Note: No authorized adb device connected; skipped Kompakt provisioning."
+    echo "Note: No authorized adb device connected; skipped Android device provisioning."
   fi
 fi
 
-if [ "$provision_ready" -eq 1 ]; then
+if [ "${#provision_pkgs[@]}" -gt 0 ]; then
   TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
   if [[ ! "$TOKEN" =~ ^[A-Za-z0-9_-]{32,128}$ ]]; then
     unset TOKEN
@@ -260,23 +313,31 @@ if [ "$provision_ready" -eq 1 ]; then
   if [ "$REPLACE_TARGETS" -eq 1 ]; then
     replace_arg=" --ez replace true"
   fi
-  broadcast_rc=0
-  broadcast_out="$(
-    printf 'am broadcast -n com.epod.utilities/.BeamConfigReceiver -a com.epod.utilities.ACTION_CONFIGURE_ADB_BEAM --es host %s --ei port %s --es token %s%s%s --ez auto_beam true\n' \
-      "$BIND_IP" "$PORT" "$TOKEN" "$label_arg" "$replace_arg" \
-      | "$ADB_BIN" "${ADB_ARGS[@]}" shell 2>&1
-  )" || broadcast_rc=$?
-  safe_out="${broadcast_out//"$TOKEN"/[REDACTED]}"
+  for pkg in "${provision_pkgs[@]}"; do
+    auto_beam_arg=""
+    if [ "$pkg" = "com.epod.utilities" ]; then
+      auto_beam_arg=" --ez auto_beam true"
+    fi
+    broadcast_rc=0
+    broadcast_out="$(
+      printf 'am broadcast -n %s/.BeamConfigReceiver -a %s.ACTION_CONFIGURE_ADB_BEAM --es host %s --ei port %s --es token %s%s%s%s\n' \
+        "$pkg" "$pkg" "$BIND_IP" "$PORT" "$TOKEN" "$label_arg" "$replace_arg" "$auto_beam_arg" \
+        | "$ADB_BIN" "${ADB_ARGS[@]}" shell 2>&1
+    )" || broadcast_rc=$?
+    safe_out="${broadcast_out//"$TOKEN"/[REDACTED]}"
+    if [ "$broadcast_rc" -ne 0 ]; then
+      unset TOKEN
+      echo "Error: Failed to send ADB Beam provisioning broadcast to $pkg (exit $broadcast_rc)." >&2
+      echo "$safe_out" >&2
+      exit 1
+    fi
+    if ! grep -Eq 'result=-1([^0-9]|$)' <<< "$safe_out"; then
+      unset TOKEN
+      echo "Error: $pkg rejected or did not acknowledge ADB Beam provisioning (expected result=-1)." >&2
+      echo "$safe_out" >&2
+      exit 1
+    fi
+    echo "Provisioned $pkg ADB Beam target (${LABEL:-$BIND_IP} @ ${BIND_IP}:${PORT}, replace=${REPLACE_TARGETS})."
+  done
   unset TOKEN
-  if [ "$broadcast_rc" -ne 0 ]; then
-    echo "Error: Failed to send ADB Beam provisioning broadcast (exit $broadcast_rc)." >&2
-    echo "$safe_out" >&2
-    exit 1
-  fi
-  if ! grep -Eq 'result=-1([^0-9]|$)' <<< "$safe_out"; then
-    echo "Error: Kompakt rejected or did not acknowledge ADB Beam provisioning (expected result=-1)." >&2
-    echo "$safe_out" >&2
-    exit 1
-  fi
-  echo "Provisioned Kompakt ADB Beam target (${LABEL:-$BIND_IP} @ ${BIND_IP}:${PORT}, replace=${REPLACE_TARGETS}, auto_beam=true)."
 fi
