@@ -533,6 +533,7 @@ fun computeContentStamp(doc: ParsedDocument): Int {
                 h = 31 * h + 6
                 h = 31 * h + block.text.plainText.hashCode()
                 h = 31 * h + block.quoteGroupId
+                h = 31 * h + block.listDepth
                 h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
                 h = hashSpans(h, block.text.spans)
                 h = hashLinks(h, block.text.links)

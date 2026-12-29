@@ -795,6 +795,7 @@ class PageLayoutEngine(
         var currentPage = PageBuilder(contentTopPx)
         var pendingExplicitBreak = false
         var listRunMetricsCache: HashMap<Int, ListItemRunMetrics>? = null
+        var blockquoteListMetricsCache: HashMap<Int, ListItemRunMetrics?>? = null
 
         fun commitCurrentPageAndReset(): PageBuilder {
             if (currentPage.items.isNotEmpty()) {
@@ -1312,21 +1313,40 @@ class PageLayoutEngine(
                 is DocBlock.ListItem,
                 is DocBlock.CodeBlock,
                 -> {
-                    val listRunMetrics = if (block is DocBlock.ListItem) {
-                        val cache = listRunMetricsCache ?: HashMap<Int, ListItemRunMetrics>().also {
-                            listRunMetricsCache = it
+                    val listRunMetrics = when {
+                        block is DocBlock.ListItem -> {
+                            val cache = listRunMetricsCache ?: HashMap<Int, ListItemRunMetrics>().also {
+                                listRunMetricsCache = it
+                            }
+                            PageLayoutTextSpecBuilder.resolveListItemRunMetrics(
+                                blocks = doc.blocks,
+                                blockIndex = blockIndex,
+                                measurer = passMeasurer,
+                                formatting = formatting,
+                                bodyTextSizePx = bodyTextSizePx,
+                                density = density,
+                                cache = cache,
+                            )
                         }
-                        PageLayoutTextSpecBuilder.resolveListItemRunMetrics(
-                            blocks = doc.blocks,
-                            blockIndex = blockIndex,
-                            measurer = passMeasurer,
-                            formatting = formatting,
-                            bodyTextSizePx = bodyTextSizePx,
-                            density = density,
-                            cache = cache,
-                        )
-                    } else {
-                        null
+                        block is DocBlock.Blockquote && block.listDepth >= 0 -> {
+                            val cache = listRunMetricsCache ?: HashMap<Int, ListItemRunMetrics>().also {
+                                listRunMetricsCache = it
+                            }
+                            val bqCache = blockquoteListMetricsCache ?: HashMap<Int, ListItemRunMetrics?>().also {
+                                blockquoteListMetricsCache = it
+                            }
+                            PageLayoutTextSpecBuilder.resolveEnclosingListRunMetricsForBlockquote(
+                                blocks = doc.blocks,
+                                blockIndex = blockIndex,
+                                measurer = passMeasurer,
+                                formatting = formatting,
+                                bodyTextSizePx = bodyTextSizePx,
+                                density = density,
+                                cache = cache,
+                                blockquoteCache = bqCache,
+                            )
+                        }
+                        else -> null
                     }
                     val spec = PageLayoutTextSpecBuilder.buildTextBlockSpec(
                         block = block,

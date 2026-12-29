@@ -61,6 +61,109 @@ internal object PageLayoutTextSpecBuilder {
 
     private fun isOrderedPrefix(prefix: String): Boolean = prefix.isNotEmpty() && prefix != "•"
 
+    private fun isBlockquoteNestedInList(
+        block: DocBlock,
+        targetDepth: Int,
+        targetQuoteGroupId: Int,
+    ): Boolean = block is DocBlock.Blockquote &&
+        block.listDepth >= targetDepth &&
+        (targetQuoteGroupId <= 0 || block.quoteGroupId == targetQuoteGroupId)
+
+    /**
+     * Resolves the enclosing list run metrics for a [DocBlock.Blockquote] nested inside a list
+     * item so the blockquote aligns cleanly with the item's text column. Returns null when the
+     * quote is top-level or shares its quote group with non-blockquote blocks (keeping the quote
+     * bar unbroken). Memoizes results across the contiguous quote group in [blockquoteCache] to
+     * avoid O(M²) scanning on long multi-paragraph blockquotes.
+     */
+    fun resolveEnclosingListRunMetricsForBlockquote(
+        blocks: List<DocBlock>,
+        blockIndex: Int,
+        measurer: ParagraphMeasurer,
+        formatting: ReaderFormatting,
+        bodyTextSizePx: Float,
+        density: Float,
+        cache: MutableMap<Int, ListItemRunMetrics>? = null,
+        blockquoteCache: MutableMap<Int, ListItemRunMetrics?>? = null,
+    ): ListItemRunMetrics? {
+        if (blockquoteCache != null && blockquoteCache.containsKey(blockIndex)) {
+            return blockquoteCache[blockIndex]
+        }
+        val quote = blocks[blockIndex] as? DocBlock.Blockquote ?: return null
+        if (quote.listDepth < 0) {
+            blockquoteCache?.put(blockIndex, null)
+            return null
+        }
+
+        val groupQuoteIndices = ArrayList<Int>()
+        groupQuoteIndices.add(blockIndex)
+        var mixedGroup = false
+        var groupStart = blockIndex
+        if (quote.quoteGroupId > 0) {
+            var s = blockIndex - 1
+            while (s >= 0 && blocks[s].quoteGroupIdOrZero() == quote.quoteGroupId) {
+                if (blocks[s] is DocBlock.Blockquote) {
+                    groupQuoteIndices.add(s)
+                    groupStart = s
+                } else {
+                    mixedGroup = true
+                }
+                s--
+            }
+            var e = blockIndex + 1
+            while (e < blocks.size && blocks[e].quoteGroupIdOrZero() == quote.quoteGroupId) {
+                if (blocks[e] is DocBlock.Blockquote) {
+                    groupQuoteIndices.add(e)
+                } else {
+                    mixedGroup = true
+                }
+                e++
+            }
+        }
+
+        val resolved: ListItemRunMetrics? = if (mixedGroup) {
+            null
+        } else {
+            var i = groupStart - 1
+            var found: ListItemRunMetrics? = null
+            while (i >= 0) {
+                val b = blocks[i]
+                when {
+                    b is DocBlock.Blockquote && b.listDepth >= quote.listDepth -> i--
+                    b is DocBlock.HorizontalRule ||
+                        b is DocBlock.ImageBlock ||
+                        b is DocBlock.CodeBlock ||
+                        b is DocBlock.TableBlock ||
+                        b is DocBlock.EmbedBlock -> i--
+                    b is DocBlock.ListItem -> {
+                        if (b.depth == quote.listDepth && b.quoteGroupId <= 0) {
+                            found = resolveListItemRunMetrics(
+                                blocks = blocks,
+                                blockIndex = i,
+                                measurer = measurer,
+                                formatting = formatting,
+                                bodyTextSizePx = bodyTextSizePx,
+                                density = density,
+                                cache = cache,
+                            )
+                            break
+                        }
+                        if (b.depth < quote.listDepth) break
+                        i--
+                    }
+                    else -> break
+                }
+            }
+            found
+        }
+        if (blockquoteCache != null) {
+            for (idx in groupQuoteIndices) {
+                blockquoteCache[idx] = resolved
+            }
+        }
+        return resolved
+    }
+
     private fun buildListItemTextStyle(
         block: DocBlock.ListItem,
         formatting: ReaderFormatting,
@@ -143,7 +246,12 @@ internal object PageLayoutTextSpecBuilder {
 
         var i = blockIndex - 1
         while (i >= 0) {
-            val b = blocks[i] as? DocBlock.ListItem ?: break
+            val block = blocks[i]
+            if (isBlockquoteNestedInList(block, targetDepth, targetQuoteGroupId)) {
+                i--
+                continue
+            }
+            val b = block as? DocBlock.ListItem ?: break
             if (b.quoteGroupId != targetQuoteGroupId || b.depth < targetDepth) break
             if (b.depth == targetDepth) {
                 if (b.prefix.isEmpty()) {
@@ -174,7 +282,12 @@ internal object PageLayoutTextSpecBuilder {
         if (target.prefix.isNotEmpty() || targetIsOrdered != null) {
             var j = blockIndex + 1
             while (j < blocks.size) {
-                val b = blocks[j] as? DocBlock.ListItem ?: break
+                val block = blocks[j]
+                if (isBlockquoteNestedInList(block, targetDepth, targetQuoteGroupId)) {
+                    j++
+                    continue
+                }
+                val b = block as? DocBlock.ListItem ?: break
                 if (b.quoteGroupId != targetQuoteGroupId || b.depth < targetDepth) break
                 if (b.depth == targetDepth) {
                     if (b.prefix.isNotEmpty() && isOrderedPrefix(b.prefix) != resolvedIsOrdered) break
@@ -451,11 +564,22 @@ internal object PageLayoutTextSpecBuilder {
                 val ps = block.publisherStyle
                 val indentPx = (16f * density).roundToInt().coerceAtLeast(8)
                 val barWidthPx = (2f * density).roundToInt().coerceAtLeast(2)
+                val rawListIndentPx = if (block.listDepth >= 0 && listRunMetrics != null) {
+                    val depthIndent = (block.listDepth.coerceIn(0, 4) * LIST_DEPTH_INDENT_DP * density).roundToInt()
+                    val maxListIndent = (contentWidthPx - LIST_MIN_TEXT_WIDTH_PX).coerceAtLeast(0)
+                    val effectiveGutterPx = listRunMetrics.gutterPx.coerceAtMost(maxListIndent)
+                    val effectiveDepthIndent = depthIndent.coerceAtMost((maxListIndent - effectiveGutterPx).coerceAtLeast(0))
+                    effectiveDepthIndent + effectiveGutterPx
+                } else {
+                    0
+                }
+                val maxListBlockquoteIndent = (contentWidthPx - indentPx - LIST_MIN_TEXT_WIDTH_PX).coerceAtLeast(0)
+                val initialListIndentPx = rawListIndentPx.coerceAtMost(maxListBlockquoteIndent)
                 val sameAsPrev = block.quoteGroupId > 0 &&
                     prevBlock.quoteGroupIdOrZero() == block.quoteGroupId
                 val sameAsNext = block.quoteGroupId > 0 &&
                     nextBlock.quoteGroupIdOrZero() == block.quoteGroupId
-                val baseWidth = (contentWidthPx - indentPx).coerceAtLeast(48)
+                val baseWidth = (contentWidthPx - initialListIndentPx - indentPx).coerceAtLeast(LIST_MIN_TEXT_WIDTH_PX)
                 val resolved = resolveBlockCssTextProps(
                     ps = ps,
                     opts = opts,
@@ -466,6 +590,14 @@ internal object PageLayoutTextSpecBuilder {
                     userJustified = formatting.justified,
                     allowUserJustify = true,
                 )
+                val rightOverflowPx = if (block.listDepth >= 0 && initialListIndentPx > 0) {
+                    (initialListIndentPx + indentPx + resolved.leftIndentPx + resolved.textWidthPx - contentWidthPx)
+                        .coerceAtLeast(0)
+                } else {
+                    0
+                }
+                val listIndentPx = (initialListIndentPx - rightOverflowPx).coerceAtLeast(0)
+                val quoteOriginX = contentLeftPx + listIndentPx
                 val scale = if (opts.textSizing && ps?.fontSizeScale != null) {
                     (ps.fontSizeScale * 0.96f).coerceIn(
                         EpubCssParser.MIN_TEXT_SIZE_SCALE,
@@ -494,11 +626,11 @@ internal object PageLayoutTextSpecBuilder {
                         applyPublisherTextTransform = opts.textTransform,
                         applyPublisherTextDecorations = opts.textDecorations,
                     ),
-                    textLeftPx = contentLeftPx + indentPx + resolved.leftIndentPx,
+                    textLeftPx = quoteOriginX + indentPx + resolved.leftIndentPx,
                     textWidthPx = resolved.textWidthPx,
                     topGapPx = if (sameAsPrev) 0 else (paragraphGapPx / 2),
                     bottomGapPx = if (sameAsNext) (paragraphGapPx * 0.7f).roundToInt().coerceAtLeast(4) else paragraphGapPx,
-                    quoteBarX = contentLeftPx + (4f * density).roundToInt(),
+                    quoteBarX = quoteOriginX + (4f * density).roundToInt(),
                     quoteBarWidthPx = barWidthPx,
                     quoteGroupId = block.quoteGroupId,
                     role = TextSliceRole.BLOCKQUOTE,

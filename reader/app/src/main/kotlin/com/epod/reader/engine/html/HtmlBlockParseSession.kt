@@ -397,14 +397,35 @@ internal class HtmlBlockParseSession(
         )
     }
 
+    private fun currentEnclosingListDepth(): Int {
+        val enclosingListIdx = listStack.indexOfLast { it.openedAtBlockquoteDepth < blockquoteDepth }
+        if (enclosingListIdx < 0) return -1
+        val enclosingList = listStack[enclosingListIdx]
+        val outerQuoteListIdx = listStack.indexOfLast {
+            it.openedAtBlockquoteDepth < enclosingList.openedAtBlockquoteDepth
+        }
+        return (enclosingListIdx - (outerQuoteListIdx + 1)).coerceAtLeast(0)
+    }
+
     private fun emitFallbackSocialBlockquote(capture: SocialEmbedCapture) {
         if (capture.paragraphs.isEmpty() && capture.thumbnailSrc == null) return
         nextQuoteGroupId++
         val groupId = nextQuoteGroupId
+        val listDepth = currentEnclosingListDepthForSocial()
         for (p in capture.paragraphs) {
-            blocks.add(DocBlock.Blockquote(p, quoteGroupId = groupId))
+            blocks.add(DocBlock.Blockquote(p, quoteGroupId = groupId, listDepth = listDepth))
         }
         emitSocialThumbnailFallback(capture.thumbnailSrc)
+    }
+
+    private fun currentEnclosingListDepthForSocial(): Int {
+        val enclosingListIdx = listStack.lastIndex
+        if (enclosingListIdx < 0) return -1
+        val enclosingList = listStack[enclosingListIdx]
+        val outerQuoteListIdx = listStack.indexOfLast {
+            it.openedAtBlockquoteDepth < enclosingList.openedAtBlockquoteDepth
+        }
+        return (enclosingListIdx - (outerQuoteListIdx + 1)).coerceAtLeast(0)
     }
 
     private fun abortSocialCaptureToBlockquote() {
@@ -415,8 +436,9 @@ internal class HtmlBlockParseSession(
             currentQuoteGroupId = nextQuoteGroupId
         }
         blockquoteDepth += capture.depth
+        val listDepth = currentEnclosingListDepth()
         for (p in capture.paragraphs) {
-            blocks.add(DocBlock.Blockquote(p, quoteGroupId = currentQuoteGroupId))
+            blocks.add(DocBlock.Blockquote(p, quoteGroupId = currentQuoteGroupId, listDepth = listDepth))
         }
         emitSocialThumbnailFallback(capture.thumbnailSrc)
     }
@@ -606,6 +628,7 @@ internal class HtmlBlockParseSession(
                         text = rich,
                         quoteGroupId = currentQuoteGroupId,
                         publisherStyle = blockPubStyle,
+                        listDepth = currentEnclosingListDepth(),
                     ),
                 )
             }

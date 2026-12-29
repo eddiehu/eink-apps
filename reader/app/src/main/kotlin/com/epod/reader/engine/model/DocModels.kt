@@ -171,6 +171,7 @@ sealed interface DocBlock {
         val text: RichText,
         val quoteGroupId: Int = 0,
         val publisherStyle: PublisherBlockStyle? = null,
+        val listDepth: Int = -1,
     ) : DocBlock
 
     data class ListItem(

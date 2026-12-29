@@ -2346,6 +2346,262 @@ class PageLayoutTextAndWrapTest {
         assertTrue("Shorter sibling 9. must stay left of text column", narrowSlices[0].listPrefixX <= narrowSlices[0].xPx)
     }
 
+    @Test
+    fun blockquoteInsideList_matchesEnclosingListColumnKeepsRunIntactAndClampsNarrowWidth() {
+        val measurer = DeterministicTestMeasurer()
+        val listEngine = PageLayoutEngine(measurer)
+        val density = 1.5f
+        val fmt = ReaderFormatting(fontSizeSp = 24)
+
+        val html = """
+            <ol start="9">
+              <li>Nine before quote.</li>
+              <li>
+                <p>Eleven with quote:</p>
+                <blockquote>
+                  <p>First quoted paragraph.</p>
+                  <p>Second quoted paragraph.</p>
+                </blockquote>
+              </li>
+              <li>Twelve after quote.</li>
+            </ol>
+            <blockquote><p>Top-level quote separating lists.</p></blockquote>
+            <ol>
+              <li>Second list one.</li>
+            </ol>
+        """.trimIndent()
+        val parsed = HtmlBlockParser.parseBlocks(html)
+        val quotes = parsed.blocks.filterIsInstance<DocBlock.Blockquote>()
+        assertEquals(3, quotes.size)
+        assertEquals(0, quotes[0].listDepth)
+        assertEquals(0, quotes[1].listDepth)
+        assertEquals(-1, quotes[2].listDepth)
+
+        val doc = ParsedDocument.create("list_bq", "List BQ", null, parsed.blocks)
+        val res = listEngine.paginate(
+            doc = doc,
+            viewportWidthPx = 720,
+            viewportHeightPx = 2400,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = 0,
+        )
+        val slices = res.pages.single().items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(7, slices.size)
+
+        val nine = slices[0]
+        val eleven = slices[1]
+        val q1 = slices[2]
+        val q2 = slices[3]
+        val twelve = slices[4]
+        val topQuote = slices[5]
+        val secondListOne = slices[6]
+
+        val contentLeft = res.layoutMetrics.outerHorizontalMarginPx
+        val barOffset = (4f * density).roundToInt()
+        val quoteIndent = (16f * density).roundToInt()
+
+        // 9., 11., and 12. stay in one ordered run even with the nested blockquote between 11. and 12.
+        assertEquals(nine.xPx, eleven.xPx)
+        assertEquals(nine.xPx, twelve.xPx)
+
+        // Nested blockquote aligns its bar and text relative to item 11.'s text column
+        assertEquals(eleven.xPx + barOffset, q1.quoteBarX)
+        assertEquals(eleven.xPx + quoteIndent, q1.xPx)
+        assertEquals(q1.quoteBarX, q2.quoteBarX)
+        assertEquals(q1.xPx, q2.xPx)
+
+        // Top-level blockquote stays at the outer content margin and splits the two lists
+        assertEquals(contentLeft + barOffset, topQuote.quoteBarX)
+        assertEquals(contentLeft + quoteIndent, topQuote.xPx)
+        assertTrue("Second single-digit list should stay narrower than 9.-12. run", secondListOne.xPx < eleven.xPx)
+
+        // Multi-paragraph nested blockquote merges into a single continuous quote bar run
+        val runs = computePageQuoteBarRuns(res.pages.single().items)
+        assertEquals(2, runs.size)
+        assertEquals(q1.quoteBarX, runs[0].xPx)
+        assertEquals(q1.yPx, runs[0].topPx)
+        assertEquals(q2.yPx + q2.heightPx, runs[0].bottomPx)
+        assertEquals(topQuote.quoteBarX, runs[1].xPx)
+
+        // Mixed quote group (li > blockquote > ul > li) keeps a single unbroken quote bar
+        val mixedHtml = """
+            <ul>
+              <li>Lead
+                <blockquote>
+                  <p>Inner start</p>
+                  <ul><li>Quoted bullet</li></ul>
+                  <p>Inner end</p>
+                </blockquote>
+              </li>
+            </ul>
+        """.trimIndent()
+        val mixedRes = listEngine.paginate(
+            doc = ParsedDocument.create("mixed_bq_list", "Mixed BQ List", null, HtmlBlockParser.parseBlocks(mixedHtml).blocks),
+            viewportWidthPx = 720,
+            viewportHeightPx = 1600,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = 0,
+        )
+        val mixedRuns = computePageQuoteBarRuns(mixedRes.pages.single().items)
+        assertEquals("Expected one unbroken quote bar for mixed nested quote group", 1, mixedRuns.size)
+        assertEquals(
+            mixedRes.layoutMetrics.outerHorizontalMarginPx + barOffset,
+            mixedRuns[0].xPx,
+        )
+
+        // HTML-parsed nested list (ol > li > ol > li > blockquote), quoted outer list, and <hr>-interrupted quote
+        val nestedHtml = """
+            <ol>
+              <li>Outer
+                <ol>
+                  <li>Inner
+                    <blockquote>
+                      <p>Inner P1</p>
+                      <hr />
+                      <p>Inner P2</p>
+                    </blockquote>
+                  </li>
+                </ol>
+              </li>
+            </ol>
+            <blockquote>
+              <ul>
+                <li>Quoted list item
+                  <blockquote><p>Nested inside quoted list</p></blockquote>
+                </li>
+              </ul>
+            </blockquote>
+        """.trimIndent()
+        val nestedParsed = HtmlBlockParser.parseBlocks(nestedHtml).blocks
+        val nestedQuotes = nestedParsed.filterIsInstance<DocBlock.Blockquote>()
+        assertEquals(1, nestedQuotes[0].listDepth)
+        assertEquals(1, nestedQuotes[1].listDepth)
+        val nestedRes = listEngine.paginate(
+            doc = ParsedDocument.create("html_nested_bq", "HTML Nested BQ", null, nestedParsed),
+            viewportWidthPx = 720,
+            viewportHeightPx = 2400,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = 0,
+        )
+        val nestedSlices = nestedRes.pages.single().items.filterIsInstance<PageSlice.TextSlice>()
+        val innerItemSlice = nestedSlices.first { it.plainTextSlice.contains("Inner") }
+        val innerP1 = nestedSlices.first { it.plainTextSlice.contains("Inner P1") }
+        val innerP2 = nestedSlices.first { it.plainTextSlice.contains("Inner P2") }
+        assertEquals(innerItemSlice.xPx + barOffset, innerP1.quoteBarX)
+        assertEquals(innerP1.quoteBarX, innerP2.quoteBarX)
+        assertEquals(innerP1.xPx, innerP2.xPx)
+        val quotedOuterSlice = nestedSlices.first { it.plainTextSlice.contains("Quoted list item") }
+        val nestedInQuotedSlice = nestedSlices.first { it.plainTextSlice.contains("Nested inside quoted list") }
+        assertEquals(
+            nestedRes.layoutMetrics.outerHorizontalMarginPx + barOffset,
+            quotedOuterSlice.quoteBarX,
+        )
+        assertEquals(quotedOuterSlice.quoteBarX, nestedInQuotedSlice.quoteBarX)
+
+        // Deeper ListItem before blockquote still resolves outer enclosing item; orphan listDepth=0 stays at margin
+        val deeperAndOrphanBlocks = listOf(
+            DocBlock.ListItem(prefix = "1.", text = RichText.plain("Outer"), depth = 0),
+            DocBlock.ListItem(prefix = "•", text = RichText.plain("Deeper bullet"), depth = 1),
+            DocBlock.Blockquote(text = RichText.plain("After deeper bullet"), quoteGroupId = 1, listDepth = 0),
+        )
+        val deeperRes = listEngine.paginate(
+            doc = ParsedDocument.create("deeper_bq", "Deeper BQ", null, deeperAndOrphanBlocks),
+            viewportWidthPx = 720,
+            viewportHeightPx = 1200,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = 0,
+        )
+        val deeperSlices = deeperRes.pages.single().items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(deeperSlices[0].xPx + barOffset, deeperSlices[2].quoteBarX)
+
+        val orphanRes = listEngine.paginate(
+            doc = ParsedDocument.create(
+                "orphan_bq",
+                "Orphan BQ",
+                null,
+                listOf(DocBlock.Blockquote(text = RichText.plain("Orphan"), quoteGroupId = 1, listDepth = 0)),
+            ),
+            viewportWidthPx = 720,
+            viewportHeightPx = 800,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = 0,
+        )
+        val orphanSlice = orphanRes.pages.single().items.filterIsInstance<PageSlice.TextSlice>().single()
+        assertEquals(orphanRes.layoutMetrics.outerHorizontalMarginPx + barOffset, orphanSlice.quoteBarX)
+
+        // Nested depth-1 blockquote indents further than depth-0 blockquote
+        val nestedDepthBlocks = listOf(
+            DocBlock.ListItem(prefix = "1.", text = RichText.plain("Outer"), depth = 0),
+            DocBlock.Blockquote(text = RichText.plain("Depth 0 quote"), quoteGroupId = 1, listDepth = 0),
+            DocBlock.ListItem(prefix = "1.", text = RichText.plain("Inner"), depth = 1),
+            DocBlock.Blockquote(text = RichText.plain("Depth 1 quote"), quoteGroupId = 2, listDepth = 1),
+        )
+        val nestedDepthRes = listEngine.paginate(
+            doc = ParsedDocument.create("nested_depth_bq", "Nested Depth BQ", null, nestedDepthBlocks),
+            viewportWidthPx = 720,
+            viewportHeightPx = 1600,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = 0,
+        )
+        val ndSlices = nestedDepthRes.pages.single().items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(ndSlices[0].xPx + barOffset, ndSlices[1].quoteBarX)
+        assertEquals(ndSlices[2].xPx + barOffset, ndSlices[3].quoteBarX)
+        assertTrue(ndSlices[3].quoteBarX > ndSlices[1].quoteBarX)
+
+        // Content stamp distinguishes top-level vs list-nested blockquote
+        val stampTop = PageLayoutEngine.computeContentStamp(
+            ParsedDocument.create("s", "S", null, listOf(DocBlock.Blockquote(RichText.plain("X"), listDepth = -1))),
+        )
+        val stampNested = PageLayoutEngine.computeContentStamp(
+            ParsedDocument.create("s", "S", null, listOf(DocBlock.Blockquote(RichText.plain("X"), listDepth = 0))),
+        )
+        assertFalse(stampTop == stampNested)
+
+        // Narrow viewport clamping (including CSS margin-left) keeps quoted text inside content bounds
+        val narrowRes = listEngine.paginate(
+            doc = ParsedDocument.create(
+                "narrow_list_bq",
+                "Narrow List BQ",
+                null,
+                listOf(
+                    DocBlock.ListItem(prefix = "100.", text = RichText.plain("Narrow item"), depth = 4),
+                    DocBlock.Blockquote(
+                        text = RichText.plain("Narrow quoted text"),
+                        quoteGroupId = 3,
+                        publisherStyle = PublisherBlockStyle(marginLeftEm = 2.0f),
+                        listDepth = 4,
+                    ),
+                ),
+            ),
+            viewportWidthPx = 200,
+            viewportHeightPx = 800,
+            formatting = ReaderFormatting(fontSizeSp = 36, publisherStyles = PublisherStyleOptions.ALL_ON),
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = 0,
+        )
+        val narrowQuote = narrowRes.pages.single().items.filterIsInstance<PageSlice.TextSlice>()[1]
+        val narrowContentLeft = narrowRes.layoutMetrics.outerHorizontalMarginPx
+        val narrowContentWidth = narrowRes.layoutMetrics.paneWidthPx - 2 * narrowContentLeft
+        assertTrue("Expected narrow quote width >= 48, got ${narrowQuote.widthPx}", narrowQuote.widthPx >= 48)
+        assertTrue(
+            "Expected narrow quote inside content bounds (${narrowQuote.xPx} + ${narrowQuote.widthPx} <= ${narrowContentLeft + narrowContentWidth})",
+            narrowQuote.xPx + narrowQuote.widthPx <= narrowContentLeft + narrowContentWidth,
+        )
+    }
+
     private fun allocateTestTypeface(): Typeface {
         val unsafeClass = Class.forName("sun.misc.Unsafe")
         val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
