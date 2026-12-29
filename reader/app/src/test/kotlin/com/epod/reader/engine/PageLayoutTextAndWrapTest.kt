@@ -2083,6 +2083,269 @@ class PageLayoutTextAndWrapTest {
         assertEquals("Expected 5 lines balanced onto final page", 5, movedLineCount)
     }
 
+    @Test
+    fun orderedList_sizesGutterDynamicallyForMultiDigitMarkersAcrossFontSizes() {
+        val measurer = DeterministicTestMeasurer()
+        val listEngine = PageLayoutEngine(measurer)
+        val html = """
+            <ol start="8">
+              <li>Wait.</li>
+              <li>Write a eulogy for Om with enough text to wrap across multiple lines cleanly.</li>
+              <li>So it goes.</li>
+              <li>Receive a short note directing attention to an announcement that wraps across lines.</li>
+            </ol>
+            <ol start="99">
+              <li>Penultimate item.</li>
+              <li>Hundredth item with wrapped text to verify triple-digit hanging indent spacing.</li>
+            </ol>
+        """.trimIndent()
+        val parsed = HtmlBlockParser.parseBlocks(html)
+        val doc = ParsedDocument.create("multi_digit_ol", "Multi-Digit OL", null, parsed.blocks)
+
+        for (fontSizeSp in listOf(18, 28, 34)) {
+            val fmt = ReaderFormatting(fontSizeSp = fontSizeSp)
+            val density = 2f
+            val scaledDensity = 2f
+            val paginated = listEngine.paginate(
+                doc = doc,
+                viewportWidthPx = 800,
+                viewportHeightPx = 3000,
+                formatting = fmt,
+                density = density,
+                scaledDensity = scaledDensity,
+                finalPageFooterReservePx = 0,
+            )
+            val slices = paginated.pages.flatMap { it.items }.filterIsInstance<PageSlice.TextSlice>()
+            assertEquals("Expected 6 list slices at ${fontSizeSp}sp", 6, slices.size)
+
+            val style = BlockTextStyle(
+                fontFamily = fmt.fontFamily,
+                textSizePx = fontSizeSp * scaledDensity,
+                lineHeightMultiplier = fmt.lineHeightMultiplier,
+                fontId = fmt.fontId,
+                fontWeight = fmt.fontWeight,
+            )
+            val minGapPx = (fontSizeSp * scaledDensity * 0.35f).roundToInt().coerceAtLeast((6f * density).roundToInt())
+
+            // Verify every item keeps full marker + gap before textLeftPx
+            val expectedPrefixes = listOf("8.", "9.", "10.", "11.", "99.", "100.")
+            slices.forEachIndexed { idx, slice ->
+                assertEquals(expectedPrefixes[idx], slice.listPrefix)
+                val markerW = measurer.measureIntrinsicWidthPx(RichText.plain(expectedPrefixes[idx]), style)
+                val gap = slice.xPx - (slice.listPrefixX + markerW)
+                assertTrue(
+                    "fontSize=${fontSizeSp}sp prefix=${expectedPrefixes[idx]} expected gap >= $minGapPx, got $gap (prefixX=${slice.listPrefixX}, markerW=$markerW, xPx=${slice.xPx})",
+                    gap >= minGapPx,
+                )
+            }
+
+            // Items 8.-11. share a single run and hanging indent; periods right-align cleanly
+            val run1 = slices.subList(0, 4)
+            assertEquals(1, run1.map { it.xPx }.toSet().size)
+            val run1RightEdges = run1.map { slice ->
+                slice.listPrefixX + measurer.measureIntrinsicWidthPx(RichText.plain(slice.listPrefix!!), style)
+            }
+            assertEquals("Expected right-aligned marker dots in run 8.-11.", 1, run1RightEdges.toSet().size)
+
+            // Items 99.-100. share a single run wide enough for triple digits
+            val run2 = slices.subList(4, 6)
+            assertEquals(1, run2.map { it.xPx }.toSet().size)
+            val run2RightEdges = run2.map { slice ->
+                slice.listPrefixX + measurer.measureIntrinsicWidthPx(RichText.plain(slice.listPrefix!!), style)
+            }
+            assertEquals("Expected right-aligned marker dots in run 99.-100.", 1, run2RightEdges.toSet().size)
+
+            // Single-digit list stays separate if not part of same run? Here both are adjacent ordered items,
+            // so verify all 6 stay on a single consistent hanging indent when contiguous.
+            assertEquals(run1[0].xPx, run2[0].xPx)
+        }
+    }
+
+    @Test
+    fun orderedList_isolatesNestedAndAdjacentListsAlignsContinuationsQuotesAndClampsNarrowWidth() {
+        val measurer = DeterministicTestMeasurer()
+        val listEngine = PageLayoutEngine(measurer)
+        val fmt = ReaderFormatting(fontSizeSp = 24)
+        val density = 1.5f
+        val bodyTextSizePx = 24f * density
+        val bodyStyle = BlockTextStyle(
+            fontFamily = fmt.fontFamily,
+            textSizePx = bodyTextSizePx,
+            lineHeightMultiplier = fmt.lineHeightMultiplier,
+            fontId = fmt.fontId,
+            fontWeight = fmt.fontWeight,
+        )
+
+        val blocks = listOf(
+            // Adjacent bullet list followed immediately by wide ordered list (must not leak width into bullets)
+            DocBlock.ListItem(prefix = "•", text = RichText.plain("Standalone bullet"), depth = 0),
+            // Ordered list containing continuation paragraph + nested bullet + nested double-digit ordered list
+            DocBlock.ListItem(prefix = "9.", text = RichText.plain("Outer nine"), depth = 0),
+            DocBlock.ListItem(prefix = "", text = RichText.plain("Outer nine continuation"), depth = 0),
+            DocBlock.ListItem(prefix = "•", text = RichText.plain("Nested bullet"), depth = 1),
+            DocBlock.ListItem(prefix = "1.", text = RichText.plain("Nested ordered one"), depth = 1),
+            DocBlock.ListItem(prefix = "10.", text = RichText.plain("Nested ordered ten"), depth = 1),
+            DocBlock.ListItem(prefix = "100.", text = RichText.plain("Outer hundred"), depth = 0),
+            // Separate blockquoted ordered list
+            DocBlock.ListItem(prefix = "9.", text = RichText.plain("Quoted nine"), depth = 0, quoteGroupId = 7),
+            DocBlock.ListItem(prefix = "10.", text = RichText.plain("Quoted ten"), depth = 0, quoteGroupId = 7),
+        )
+        val doc = ParsedDocument.create("nested_ol_isolation", "Nested OL", null, blocks)
+        val res = listEngine.paginate(
+            doc = doc,
+            viewportWidthPx = 640,
+            viewportHeightPx = 2400,
+            formatting = fmt,
+            density = density,
+            scaledDensity = density,
+            finalPageFooterReservePx = 0,
+        )
+        val slices = res.pages.single().items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(9, slices.size)
+
+        val bulletSlice = slices[0]
+        val outerNine = slices[1]
+        val outerNineCont = slices[2]
+        val nestedBullet = slices[3]
+        val nestedOne = slices[4]
+        val nestedTen = slices[5]
+        val outerHundred = slices[6]
+        val quotedNine = slices[7]
+        val quotedTen = slices[8]
+
+        // Bullet keeps base 22dp gutter, unaffected by adjacent 100. ordered list
+        val baseGutterPx = (22f * density).roundToInt()
+        assertEquals(bulletSlice.listPrefixX + baseGutterPx, bulletSlice.xPx)
+        // Outer 9., its continuation paragraph, and outer 100. share the same hanging indent across nested sublists
+        assertEquals(outerNine.xPx, outerNineCont.xPx)
+        assertEquals(outerNine.xPx, outerHundred.xPx)
+        assertTrue(outerHundred.xPx > bulletSlice.xPx)
+        // Nested bullet keeps base gutter, independent from sibling nested ordered 1.-10.
+        assertEquals(nestedBullet.listPrefixX + baseGutterPx, nestedBullet.xPx)
+        assertEquals(nestedOne.xPx, nestedTen.xPx)
+        assertTrue(nestedTen.xPx - nestedTen.listPrefixX < outerHundred.xPx - outerHundred.listPrefixX)
+        // Blockquoted ordered list clears marker width cleanly, aligns siblings, and right-aligns dots
+        val quotedStyle = bodyStyle.copy(textSizePx = bodyTextSizePx * 0.96f, italic = true)
+        val quotedNineW = measurer.measureIntrinsicWidthPx(RichText.plain("9."), quotedStyle)
+        val quotedTenW = measurer.measureIntrinsicWidthPx(RichText.plain("10."), quotedStyle)
+        assertEquals(quotedNine.xPx, quotedTen.xPx)
+        assertEquals(quotedNine.listPrefixX + quotedNineW, quotedTen.listPrefixX + quotedTenW)
+        assertTrue(quotedTen.xPx - (quotedTen.listPrefixX + quotedTenW) > 0)
+
+        // List-type transitions do not poison cached continuation metrics even when queried out of order
+        val transitionBlocks = listOf(
+            DocBlock.ListItem(prefix = "10.", text = RichText.plain("Ordered ten")),
+            DocBlock.ListItem(prefix = "", text = RichText.plain("Ordered continuation")),
+            DocBlock.ListItem(prefix = "•", text = RichText.plain("Following bullet")),
+            DocBlock.ListItem(prefix = "", text = RichText.plain("Bullet continuation")),
+            DocBlock.ListItem(prefix = "100.", text = RichText.plain("Following hundred")),
+        )
+        val cache = HashMap<Int, ListItemRunMetrics>()
+        val bulletMetrics = PageLayoutTextSpecBuilder.resolveListItemRunMetrics(
+            transitionBlocks, 2, measurer, fmt, bodyTextSizePx, density, cache,
+        )
+        val orderedContMetrics = PageLayoutTextSpecBuilder.resolveListItemRunMetrics(
+            transitionBlocks, 1, measurer, fmt, bodyTextSizePx, density, cache,
+        )
+        val hundredMetrics = PageLayoutTextSpecBuilder.resolveListItemRunMetrics(
+            transitionBlocks, 4, measurer, fmt, bodyTextSizePx, density, cache,
+        )
+        val bulletContMetrics = PageLayoutTextSpecBuilder.resolveListItemRunMetrics(
+            transitionBlocks, 3, measurer, fmt, bodyTextSizePx, density, cache,
+        )
+        assertFalse(bulletMetrics.isOrdered)
+        assertTrue(orderedContMetrics.isOrdered)
+        assertTrue(hundredMetrics.isOrdered)
+        assertFalse(bulletContMetrics.isOrdered)
+
+        // Marker measurement forwards blockquoted & formatting style attributes verbatim
+        val capturedMarkerStyles = ArrayList<Pair<String, BlockTextStyle>>()
+        val styleCapturingMeasurer = ScriptedParagraphMeasurer(
+            measureBlock = { measurer.measure(it) },
+            intrinsicWidthBlock = { text, style ->
+                capturedMarkerStyles.add(text.plainText to style)
+                measurer.measureIntrinsicWidthPx(text, style)
+            },
+        )
+        val styledFmt = ReaderFormatting(
+            fontSizeSp = 20,
+            fontId = "bitter",
+            fontWeight = EInkFontWeight.MEDIUM,
+            fontWidthPercent = 110,
+            customFontGeneration = 42L,
+            publisherStyles = PublisherStyleOptions.ALL_ON,
+        )
+        PageLayoutTextSpecBuilder.resolveListItemRunMetrics(
+            blocks = listOf(
+                DocBlock.ListItem(
+                    prefix = "10.",
+                    text = RichText.plain("Styled quoted"),
+                    quoteGroupId = 3,
+                    publisherStyle = PublisherBlockStyle(
+                        fontWeight = CssFontWeight.BOLD,
+                        fontStyle = CssFontStyle.NORMAL,
+                        fontSizeScale = 1.2f,
+                    ),
+                ),
+            ),
+            blockIndex = 0,
+            measurer = styleCapturingMeasurer,
+            formatting = styledFmt,
+            bodyTextSizePx = 30f,
+            density = 1.5f,
+        )
+        val capturedStyle = capturedMarkerStyles.single().second
+        assertEquals("bitter", capturedStyle.fontId)
+        assertEquals(EInkFontWeight.MEDIUM, capturedStyle.fontWeight)
+        assertEquals(110, capturedStyle.fontWidthPercent)
+        assertEquals(42L, capturedStyle.customFontGeneration)
+        assertTrue(capturedStyle.bold)
+        assertFalse(capturedStyle.italic)
+        assertEquals(30f * 1.2f * 0.96f, capturedStyle.textSizePx, 0.01f)
+
+        // Narrow viewport clamping with 9. + 100. forces effectiveGutterPx < maxMarkerWidthPx + markerGapPx
+        val narrowDoc = ParsedDocument.create(
+            docId = "narrow_triple_ol",
+            title = "Narrow Triple OL",
+            author = null,
+            blocks = listOf(
+                DocBlock.ListItem(prefix = "9.", text = RichText.plain("Narrow nine"), depth = 4),
+                DocBlock.ListItem(prefix = "100.", text = RichText.plain("Narrow hundred"), depth = 4),
+            ),
+        )
+        val narrowFmt = ReaderFormatting(fontSizeSp = 36)
+        val narrowDensity = 1.5f
+        val narrowRes = listEngine.paginate(
+            doc = narrowDoc,
+            viewportWidthPx = 200,
+            viewportHeightPx = 800,
+            formatting = narrowFmt,
+            density = narrowDensity,
+            scaledDensity = narrowDensity,
+            finalPageFooterReservePx = 0,
+        )
+        val narrowSlices = narrowRes.pages.single().items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(2, narrowSlices.size)
+        val narrowStyle = bodyStyle.copy(textSizePx = 36f * narrowDensity)
+        val narrowHundredW = measurer.measureIntrinsicWidthPx(RichText.plain("100."), narrowStyle)
+        val narrowMinGap = (36f * narrowDensity * 0.35f).roundToInt()
+        val contentLeft = narrowRes.layoutMetrics.outerHorizontalMarginPx
+        val contentWidth = narrowRes.layoutMetrics.paneWidthPx - 2 * contentLeft
+        assertTrue(
+            "Expected gutter to be clamped below unclamped marker+gap",
+            narrowSlices[1].xPx - narrowSlices[1].listPrefixX < narrowHundredW + narrowMinGap,
+        )
+        for (s in narrowSlices) {
+            assertTrue("Expected textWidthPx >= 48, got ${s.widthPx}", s.widthPx >= 48)
+            assertTrue("Expected listPrefixX >= contentLeft", s.listPrefixX >= contentLeft)
+            assertTrue(
+                "Expected narrow slice to stay inside content bounds",
+                s.xPx + s.widthPx <= contentLeft + contentWidth,
+            )
+        }
+        assertTrue("Shorter sibling 9. must stay left of text column", narrowSlices[0].listPrefixX <= narrowSlices[0].xPx)
+    }
+
     private fun allocateTestTypeface(): Typeface {
         val unsafeClass = Class.forName("sun.misc.Unsafe")
         val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }

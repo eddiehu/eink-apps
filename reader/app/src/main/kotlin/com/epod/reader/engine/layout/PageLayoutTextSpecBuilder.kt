@@ -21,7 +21,24 @@ internal data class TextBlockSpec(
     val usesCssVerticalMargins: Boolean = false,
 )
 
+internal data class ListItemRunMetrics(
+    val isOrdered: Boolean,
+    val maxMarkerWidthPx: Int,
+    val markerGapPx: Int,
+    val gutterPx: Int,
+    private val markerWidthsPx: Map<Int, Int> = emptyMap(),
+) {
+    fun markerWidthPxOrNull(blockIndex: Int): Int? = markerWidthsPx[blockIndex]
+}
+
 internal object PageLayoutTextSpecBuilder {
+
+    private const val LIST_BASE_GUTTER_DP = 22f
+    private const val LIST_DEPTH_INDENT_DP = 14f
+    private const val LIST_MIN_GUTTER_PX = 14
+    private const val LIST_MARKER_GAP_EM = 0.35f
+    private const val LIST_MIN_MARKER_GAP_DP = 6f
+    private const val LIST_MIN_TEXT_WIDTH_PX = 48
 
     private data class ResolvedBlockCssTextProps(
         val bold: Boolean,
@@ -42,8 +59,171 @@ internal object PageLayoutTextSpecBuilder {
         else -> 0
     }
 
+    private fun isOrderedPrefix(prefix: String): Boolean = prefix.isNotEmpty() && prefix != "•"
+
+    private fun buildListItemTextStyle(
+        block: DocBlock.ListItem,
+        formatting: ReaderFormatting,
+        bodyTextSizePx: Float,
+        opts: PublisherStyleOptions,
+    ): BlockTextStyle {
+        if (block.quoteGroupId <= 0) {
+            return BlockTextStyle(
+                fontFamily = formatting.fontFamily,
+                textSizePx = bodyTextSizePx,
+                lineHeightMultiplier = formatting.lineHeightMultiplier,
+                justify = formatting.justified,
+                fontId = formatting.fontId,
+                fontWeight = formatting.fontWeight,
+                fontWidthPercent = formatting.fontWidthPercent,
+                customFontGeneration = formatting.customFontGeneration,
+                applyPublisherTextSizing = opts.textSizing,
+                applyPublisherTextTransform = opts.textTransform,
+                applyPublisherTextDecorations = opts.textDecorations,
+            )
+        }
+        val ps = block.publisherStyle
+        val bold = if (opts.textDecorations && ps?.fontWeight != null) {
+            ps.fontWeight == CssFontWeight.BOLD
+        } else {
+            false
+        }
+        val italic = if (opts.textDecorations && ps?.fontStyle != null) {
+            ps.fontStyle == CssFontStyle.ITALIC
+        } else {
+            true
+        }
+        val scale = if (opts.textSizing && ps?.fontSizeScale != null) {
+            (ps.fontSizeScale * 0.96f).coerceIn(
+                EpubCssParser.MIN_TEXT_SIZE_SCALE,
+                EpubCssParser.MAX_TEXT_SIZE_SCALE,
+            )
+        } else {
+            0.96f
+        }
+        return BlockTextStyle(
+            fontFamily = formatting.fontFamily,
+            textSizePx = (bodyTextSizePx * scale).coerceAtLeast(10f),
+            lineHeightMultiplier = formatting.lineHeightMultiplier,
+            bold = bold,
+            italic = italic,
+            justify = formatting.justified,
+            fontId = formatting.fontId,
+            fontWeight = formatting.fontWeight,
+            fontWidthPercent = formatting.fontWidthPercent,
+            customFontGeneration = formatting.customFontGeneration,
+            applyPublisherTextSizing = opts.textSizing,
+            applyPublisherTextTransform = opts.textTransform,
+            applyPublisherTextDecorations = opts.textDecorations,
+        )
+    }
+
+    /**
+     * Measures the marker column for the contiguous list run containing [blockIndex] at the same
+     * nesting depth and quote group, skipping deeper nested sublists so sibling items (e.g. 8.–11.
+     * or 1.–100.) share a consistent hanging indent and never clip or overlap item text.
+     */
+    fun resolveListItemRunMetrics(
+        blocks: List<DocBlock>,
+        blockIndex: Int,
+        measurer: ParagraphMeasurer,
+        formatting: ReaderFormatting,
+        bodyTextSizePx: Float,
+        density: Float,
+        cache: MutableMap<Int, ListItemRunMetrics>? = null,
+    ): ListItemRunMetrics {
+        cache?.get(blockIndex)?.let { return it }
+        val target = blocks[blockIndex] as DocBlock.ListItem
+        val targetDepth = target.depth
+        val targetQuoteGroupId = target.quoteGroupId
+        var targetIsOrdered: Boolean? = if (target.prefix.isEmpty()) null else isOrderedPrefix(target.prefix)
+        val runIndices = ArrayList<Int>()
+        runIndices.add(blockIndex)
+        val pendingContinuations = ArrayList<Int>()
+
+        var i = blockIndex - 1
+        while (i >= 0) {
+            val b = blocks[i] as? DocBlock.ListItem ?: break
+            if (b.quoteGroupId != targetQuoteGroupId || b.depth < targetDepth) break
+            if (b.depth == targetDepth) {
+                if (b.prefix.isEmpty()) {
+                    pendingContinuations.add(i)
+                } else {
+                    val bOrdered = isOrderedPrefix(b.prefix)
+                    if (targetIsOrdered == null) {
+                        targetIsOrdered = bOrdered
+                    } else if (bOrdered != targetIsOrdered) {
+                        break
+                    }
+                    if (pendingContinuations.isNotEmpty()) {
+                        runIndices.addAll(pendingContinuations)
+                        pendingContinuations.clear()
+                    }
+                    runIndices.add(i)
+                }
+            }
+            i--
+        }
+        // Only keep trailing continuations when target itself is a continuation; otherwise any
+        // unconsumed pendingContinuations belonged to a preceding list of a different type or orphan.
+        if (target.prefix.isEmpty() && targetIsOrdered == null && pendingContinuations.isNotEmpty()) {
+            runIndices.addAll(pendingContinuations)
+        }
+
+        val resolvedIsOrdered = targetIsOrdered ?: false
+        if (target.prefix.isNotEmpty() || targetIsOrdered != null) {
+            var j = blockIndex + 1
+            while (j < blocks.size) {
+                val b = blocks[j] as? DocBlock.ListItem ?: break
+                if (b.quoteGroupId != targetQuoteGroupId || b.depth < targetDepth) break
+                if (b.depth == targetDepth) {
+                    if (b.prefix.isNotEmpty() && isOrderedPrefix(b.prefix) != resolvedIsOrdered) break
+                    runIndices.add(j)
+                }
+                j++
+            }
+        }
+
+        val baseGutterPx = (LIST_BASE_GUTTER_DP * density).roundToInt().coerceAtLeast(LIST_MIN_GUTTER_PX)
+        val opts = formatting.publisherStyles
+        var maxMarkerWidthPx = 0
+        var maxMarkerTextSizePx = 0f
+        val markerWidths = if (resolvedIsOrdered) HashMap<Int, Int>(runIndices.size) else null
+        for (idx in runIndices) {
+            val item = blocks[idx] as DocBlock.ListItem
+            if (item.prefix.isEmpty()) continue
+            val style = buildListItemTextStyle(item, formatting, bodyTextSizePx, opts)
+            if (style.textSizePx > maxMarkerTextSizePx) maxMarkerTextSizePx = style.textSizePx
+            val widthPx = measurer.measureIntrinsicWidthPx(RichText.plain(item.prefix), style).coerceAtLeast(0)
+            if (widthPx > maxMarkerWidthPx) maxMarkerWidthPx = widthPx
+            markerWidths?.put(idx, widthPx)
+        }
+        val markerGapPx = if (maxMarkerWidthPx > 0) {
+            (maxMarkerTextSizePx * LIST_MARKER_GAP_EM)
+                .roundToInt()
+                .coerceAtLeast((LIST_MIN_MARKER_GAP_DP * density).roundToInt().coerceAtLeast(4))
+        } else {
+            0
+        }
+        val gutterPx = maxOf(baseGutterPx, maxMarkerWidthPx + markerGapPx)
+        val metrics = ListItemRunMetrics(
+            isOrdered = resolvedIsOrdered,
+            maxMarkerWidthPx = maxMarkerWidthPx,
+            markerGapPx = markerGapPx,
+            gutterPx = gutterPx,
+            markerWidthsPx = markerWidths ?: emptyMap(),
+        )
+        if (cache != null) {
+            for (idx in runIndices) {
+                cache[idx] = metrics
+            }
+        }
+        return metrics
+    }
+
     fun buildTextBlockSpec(
         block: DocBlock,
+        blockIndex: Int = -1,
         prevBlock: DocBlock?,
         nextBlock: DocBlock?,
         formatting: ReaderFormatting,
@@ -54,6 +234,7 @@ internal object PageLayoutTextSpecBuilder {
         paragraphGapPx: Int,
         headingTopGapPx: Int,
         headingBottomGapPx: Int,
+        listRunMetrics: ListItemRunMetrics? = null,
     ): TextBlockSpec {
         val opts = formatting.publisherStyles
         return when (block) {
@@ -325,11 +506,31 @@ internal object PageLayoutTextSpecBuilder {
             }
 
             is DocBlock.ListItem -> {
-                val depthIndent = (block.depth.coerceIn(0, 4) * 14f * density).roundToInt()
-                val gutterPx = (22f * density).roundToInt().coerceAtLeast(14)
+                val depthIndent = (block.depth.coerceIn(0, 4) * LIST_DEPTH_INDENT_DP * density).roundToInt()
+                val baseGutterPx = (LIST_BASE_GUTTER_DP * density).roundToInt().coerceAtLeast(LIST_MIN_GUTTER_PX)
+                val gutterPx = listRunMetrics?.gutterPx ?: baseGutterPx
+                val itemStyle = buildListItemTextStyle(block, formatting, bodyTextSizePx, opts)
                 val isFollowedByContinuation = nextBlock is DocBlock.ListItem && nextBlock.prefix.isEmpty()
+                fun resolvePrefixX(slotLeftPx: Int, effectiveGutterPx: Int): Int {
+                    if (
+                        block.prefix.isEmpty() ||
+                        listRunMetrics == null ||
+                        !listRunMetrics.isOrdered ||
+                        listRunMetrics.maxMarkerWidthPx <= 0
+                    ) {
+                        return slotLeftPx
+                    }
+                    val markerWidthPx = listRunMetrics.markerWidthPxOrNull(blockIndex) ?: return slotLeftPx
+                    val rightEdgeShift = (listRunMetrics.maxMarkerWidthPx - markerWidthPx).coerceAtLeast(0)
+                    val maxShift = (effectiveGutterPx - listRunMetrics.markerGapPx - markerWidthPx).coerceAtLeast(0)
+                    return slotLeftPx + rightEdgeShift.coerceAtMost(maxShift)
+                }
                 if (block.quoteGroupId <= 0) {
-                    val totalIndent = depthIndent + gutterPx
+                    val maxListIndent = (contentWidthPx - LIST_MIN_TEXT_WIDTH_PX).coerceAtLeast(0)
+                    val effectiveGutterPx = gutterPx.coerceAtMost(maxListIndent)
+                    val effectiveDepthIndent = depthIndent.coerceAtMost((maxListIndent - effectiveGutterPx).coerceAtLeast(0))
+                    val slotLeftPx = contentLeftPx + effectiveDepthIndent
+                    val totalIndent = effectiveDepthIndent + effectiveGutterPx
                     val bottomGapPx = when {
                         isFollowedByContinuation -> (paragraphGapPx * 0.75f).roundToInt().coerceAtLeast(4)
                         block.prefix.isEmpty() -> paragraphGapPx
@@ -337,25 +538,13 @@ internal object PageLayoutTextSpecBuilder {
                     }
                     TextBlockSpec(
                         richText = block.text,
-                        style = BlockTextStyle(
-                            fontFamily = formatting.fontFamily,
-                            textSizePx = bodyTextSizePx,
-                            lineHeightMultiplier = formatting.lineHeightMultiplier,
-                            justify = formatting.justified,
-                            fontId = formatting.fontId,
-                            fontWeight = formatting.fontWeight,
-                            fontWidthPercent = formatting.fontWidthPercent,
-                            customFontGeneration = formatting.customFontGeneration,
-                            applyPublisherTextSizing = opts.textSizing,
-                            applyPublisherTextTransform = opts.textTransform,
-                            applyPublisherTextDecorations = opts.textDecorations,
-                        ),
+                        style = itemStyle,
                         textLeftPx = contentLeftPx + totalIndent,
-                        textWidthPx = (contentWidthPx - totalIndent).coerceAtLeast(48),
+                        textWidthPx = (contentWidthPx - totalIndent).coerceAtLeast(LIST_MIN_TEXT_WIDTH_PX),
                         topGapPx = 0,
                         bottomGapPx = bottomGapPx,
                         listPrefix = block.prefix,
-                        listPrefixX = contentLeftPx + depthIndent,
+                        listPrefixX = resolvePrefixX(slotLeftPx, effectiveGutterPx),
                         role = TextSliceRole.BODY,
                     )
                 } else {
@@ -363,39 +552,20 @@ internal object PageLayoutTextSpecBuilder {
                     val barWidthPx = (2f * density).roundToInt().coerceAtLeast(2)
                     val sameAsPrev = prevBlock.quoteGroupIdOrZero() == block.quoteGroupId
                     val sameAsNext = nextBlock.quoteGroupIdOrZero() == block.quoteGroupId
-                    val baseWidth = (contentWidthPx - quoteIndentPx).coerceAtLeast(48)
-                    val ps = block.publisherStyle
-                    val bold = if (opts.textDecorations && ps?.fontWeight != null) {
-                        ps.fontWeight == CssFontWeight.BOLD
-                    } else {
-                        false
-                    }
-                    val italic = if (opts.textDecorations && ps?.fontStyle != null) {
-                        ps.fontStyle == CssFontStyle.ITALIC
-                    } else {
-                        true
-                    }
-                    val scale = if (opts.textSizing && ps?.fontSizeScale != null) {
-                        (ps.fontSizeScale * 0.96f).coerceIn(
-                            EpubCssParser.MIN_TEXT_SIZE_SCALE,
-                            EpubCssParser.MAX_TEXT_SIZE_SCALE,
-                        )
-                    } else {
-                        0.96f
-                    }
+                    val baseWidth = (contentWidthPx - quoteIndentPx).coerceAtLeast(LIST_MIN_TEXT_WIDTH_PX)
                     val (cssLeftIndentPx, cssRightIndentPx, _) = computeHorizontalBlockIndents(
-                        ps = ps,
+                        ps = block.publisherStyle,
                         opts = opts,
                         bodyTextSizePx = bodyTextSizePx,
                         availableWidthPx = baseWidth,
                     )
-                    val availableAfterCss = (baseWidth - cssLeftIndentPx - cssRightIndentPx).coerceAtLeast(48)
-                    val maxListIndent = (availableAfterCss - 48).coerceAtLeast(0)
+                    val availableAfterCss = (baseWidth - cssLeftIndentPx - cssRightIndentPx).coerceAtLeast(LIST_MIN_TEXT_WIDTH_PX)
+                    val maxListIndent = (availableAfterCss - LIST_MIN_TEXT_WIDTH_PX).coerceAtLeast(0)
                     val effectiveGutterPx = gutterPx.coerceAtMost(maxListIndent)
                     val effectiveDepthIndent = depthIndent.coerceAtMost((maxListIndent - effectiveGutterPx).coerceAtLeast(0))
-                    val listPrefixX = contentLeftPx + quoteIndentPx + cssLeftIndentPx + effectiveDepthIndent
-                    val textLeftPx = listPrefixX + effectiveGutterPx
-                    val textWidthPx = (availableAfterCss - effectiveDepthIndent - effectiveGutterPx).coerceAtLeast(48)
+                    val slotLeftPx = contentLeftPx + quoteIndentPx + cssLeftIndentPx + effectiveDepthIndent
+                    val textLeftPx = slotLeftPx + effectiveGutterPx
+                    val textWidthPx = (availableAfterCss - effectiveDepthIndent - effectiveGutterPx).coerceAtLeast(LIST_MIN_TEXT_WIDTH_PX)
                     val topGapPx = if (sameAsPrev) 0 else (paragraphGapPx / 2)
                     val bottomGapPx = when {
                         !sameAsNext -> paragraphGapPx
@@ -406,21 +576,7 @@ internal object PageLayoutTextSpecBuilder {
                     }
                     TextBlockSpec(
                         richText = block.text,
-                        style = BlockTextStyle(
-                            fontFamily = formatting.fontFamily,
-                            textSizePx = (bodyTextSizePx * scale).coerceAtLeast(10f),
-                            lineHeightMultiplier = formatting.lineHeightMultiplier,
-                            bold = bold,
-                            italic = italic,
-                            justify = formatting.justified,
-                            fontId = formatting.fontId,
-                            fontWeight = formatting.fontWeight,
-                            fontWidthPercent = formatting.fontWidthPercent,
-                            customFontGeneration = formatting.customFontGeneration,
-                            applyPublisherTextSizing = opts.textSizing,
-                            applyPublisherTextTransform = opts.textTransform,
-                            applyPublisherTextDecorations = opts.textDecorations,
-                        ),
+                        style = itemStyle,
                         textLeftPx = textLeftPx,
                         textWidthPx = textWidthPx,
                         topGapPx = topGapPx,
@@ -429,7 +585,7 @@ internal object PageLayoutTextSpecBuilder {
                         quoteBarWidthPx = barWidthPx,
                         quoteGroupId = block.quoteGroupId,
                         listPrefix = block.prefix,
-                        listPrefixX = listPrefixX,
+                        listPrefixX = resolvePrefixX(slotLeftPx, effectiveGutterPx),
                         role = TextSliceRole.BLOCKQUOTE,
                     )
                 }

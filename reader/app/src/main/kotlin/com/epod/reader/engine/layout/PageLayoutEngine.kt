@@ -794,6 +794,7 @@ class PageLayoutEngine(
         val rawPages = ArrayList<PageBuilder>()
         var currentPage = PageBuilder(contentTopPx)
         var pendingExplicitBreak = false
+        var listRunMetricsCache: HashMap<Int, ListItemRunMetrics>? = null
 
         fun commitCurrentPageAndReset(): PageBuilder {
             if (currentPage.items.isNotEmpty()) {
@@ -1311,8 +1312,25 @@ class PageLayoutEngine(
                 is DocBlock.ListItem,
                 is DocBlock.CodeBlock,
                 -> {
+                    val listRunMetrics = if (block is DocBlock.ListItem) {
+                        val cache = listRunMetricsCache ?: HashMap<Int, ListItemRunMetrics>().also {
+                            listRunMetricsCache = it
+                        }
+                        PageLayoutTextSpecBuilder.resolveListItemRunMetrics(
+                            blocks = doc.blocks,
+                            blockIndex = blockIndex,
+                            measurer = passMeasurer,
+                            formatting = formatting,
+                            bodyTextSizePx = bodyTextSizePx,
+                            density = density,
+                            cache = cache,
+                        )
+                    } else {
+                        null
+                    }
                     val spec = PageLayoutTextSpecBuilder.buildTextBlockSpec(
                         block = block,
+                        blockIndex = blockIndex,
                         prevBlock = doc.blocks.getOrNull(blockIndex - 1),
                         nextBlock = doc.blocks.getOrNull(blockIndex + 1),
                         formatting = formatting,
@@ -1323,6 +1341,7 @@ class PageLayoutEngine(
                         paragraphGapPx = paragraphGapPx,
                         headingTopGapPx = headingTopGapPx,
                         headingBottomGapPx = headingBottomGapPx,
+                        listRunMetrics = listRunMetrics,
                     )
                     val measured = passMeasurer.measure(
                         MeasureRequest(
