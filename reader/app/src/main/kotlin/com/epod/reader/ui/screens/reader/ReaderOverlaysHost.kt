@@ -37,6 +37,7 @@ import com.epod.reader.ui.PendingExternalShareEvent
 import com.epod.reader.ui.ReaderImageLoadContext
 import com.epod.reader.ui.ReaderReturnAnchor
 import com.epod.reader.ui.ReaderShareSheetState
+import com.epod.reader.ui.RemoteProgressSyncSheetState
 import com.epod.reader.ui.WordLookupSheetState
 import com.epod.reader.ui.components.tryOpenExternalUrl
 import com.epod.reader.ui.components.tryShareArticleUrl
@@ -71,6 +72,7 @@ internal fun BoxScope.ReaderOverlaysHost(
     shareSheetState: ReaderShareSheetState? = null,
     pendingExternalShare: PendingExternalShareEvent? = null,
     wordLookupSheet: WordLookupSheetState? = null,
+    remoteProgressSyncSheet: RemoteProgressSyncSheetState? = null,
     toastMessage: String?,
     showFormattingSheet: Boolean,
     isFormattingSheetMounted: Boolean,
@@ -79,11 +81,13 @@ internal fun BoxScope.ReaderOverlaysHost(
     isImageModalMounted: Boolean = false,
     isWordLookupSheetMounted: Boolean = false,
     isShareSheetMounted: Boolean = false,
+    isRemoteProgressSyncSheetMounted: Boolean = false,
     onFootnoteSheetMountedChanged: (Boolean) -> Unit,
     onTableModalMountedChanged: (Boolean) -> Unit,
     onImageModalMountedChanged: (Boolean) -> Unit = {},
     onWordLookupSheetMountedChanged: (Boolean) -> Unit = {},
     onShareSheetMountedChanged: (Boolean) -> Unit = {},
+    onRemoteProgressSyncSheetMountedChanged: (Boolean) -> Unit = {},
     onReturnFromFootnoteJump: () -> Unit,
     onDismissFootnoteReturnAnchor: () -> Unit,
     onSetFootnotePage: (Int) -> Unit,
@@ -120,6 +124,8 @@ internal fun BoxScope.ReaderOverlaysHost(
     onDismissImageAlt: () -> Unit,
     onExplainWordOnline: () -> Unit = {},
     onDismissWordLookup: () -> Unit = {},
+    onJumpToRemoteProgress: () -> Unit = {},
+    onDismissRemoteProgressSyncSheet: () -> Unit = {},
     onDismissToast: () -> Unit,
     imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
 ) {
@@ -147,6 +153,8 @@ internal fun BoxScope.ReaderOverlaysHost(
         effectiveActiveImageAlt == null &&
         wordLookupSheet == null &&
         !isWordLookupSheetMounted &&
+        remoteProgressSyncSheet == null &&
+        !isRemoteProgressSyncSheetMounted &&
         !showFormattingSheet &&
         !isFormattingSheetMounted
     ) {
@@ -353,6 +361,20 @@ internal fun BoxScope.ReaderOverlaysHost(
             },
             onRevokePublicLink = onRevokeActivePublicLink,
             onDismiss = onDismissShareSheet,
+            hostedInSheet = true,
+        )
+    }
+
+    EInkAnimatedBottomSheet(
+        value = remoteProgressSyncSheet,
+        onDismiss = onDismissRemoteProgressSyncSheet,
+        onMountedChanged = onRemoteProgressSyncSheetMountedChanged,
+    ) { sheet ->
+        RemoteProgressSyncSheet(
+            state = sheet,
+            horizontalCutoutInset = symHorizontalCutoutDp,
+            onJumpToRemoteProgress = onJumpToRemoteProgress,
+            onDismiss = onDismissRemoteProgressSyncSheet,
             hostedInSheet = true,
         )
     }

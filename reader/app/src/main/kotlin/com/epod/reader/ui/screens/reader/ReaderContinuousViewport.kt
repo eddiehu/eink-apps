@@ -85,6 +85,7 @@ internal fun ReaderContinuousViewport(
     activeImageBlockIndex: Int? = null,
     effectiveActiveImageAlt: ImageAltText?,
     wordLookupSheet: WordLookupSheetState?,
+    hasRemoteProgressSyncSheet: Boolean = false,
     isTopHeaderDocked: Boolean,
     lockOverlayExpanded: Boolean,
     showIncompletePrevChapterButton: Boolean,
@@ -188,6 +189,7 @@ internal fun ReaderContinuousViewport(
     val latestOnDismissImageAlt by rememberUpdatedState(onDismissImageAlt)
     val latestIsBook by rememberUpdatedState(doc?.isBook == true)
     val latestWordLookupSheet by rememberUpdatedState(wordLookupSheet)
+    val latestHasRemoteProgressSyncSheet by rememberUpdatedState(hasRemoteProgressSyncSheet)
     val latestOnBookWordLongPressed by rememberUpdatedState(onBookWordLongPressed)
     val latestOnDismissWordLookup by rememberUpdatedState(onDismissWordLookup)
     val canDoubleTapFetchFullArticle = showFinalFetchFullArticle && !isFetchingFullArticle
@@ -201,7 +203,8 @@ internal fun ReaderContinuousViewport(
             latestActiveTableBlockIndex != null ||
             latestActiveImageBlockIndex != null ||
             latestActiveImageAlt != null ||
-            latestWordLookupSheet != null
+            latestWordLookupSheet != null ||
+            latestHasRemoteProgressSyncSheet
     val wideTableScrollOffsets = remember(
         activePaginated.docId,
         activePaginated.contentStamp,

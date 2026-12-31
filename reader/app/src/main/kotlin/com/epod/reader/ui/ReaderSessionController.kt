@@ -59,6 +59,7 @@ internal class ReaderSessionController(
             state.activeImageBlockIndex == null &&
             state.activeImageAlt == null &&
             state.wordLookupSheet == null &&
+            state.remoteProgressSyncSheet == null &&
             !state.isLoadingDocument &&
             !state.isDownloadingDocument &&
             state.documentLoadError == null
@@ -381,9 +382,53 @@ internal class ReaderSessionController(
         sessionTracker.onArticleOpened()
     }
 
+    fun hasDirtyProgressFor(docId: String): Boolean = dirtyProgressDocId == docId
+
     fun clearDirtyProgress(docId: String? = null) {
         if (docId == null || dirtyProgressDocId == docId) {
             dirtyProgressDocId = null
+        }
+    }
+
+    fun onRemoteProgressSynced(
+        doc: ReaderDocumentEntity,
+        newProgress: Float,
+        targetPage: Int?,
+        spreadChars: Int,
+        newCharOffset: Int?,
+        state: ReaderUiState,
+    ) {
+        cancelProgressPersistJob()
+        if (dirtyProgressDocId == doc.id) {
+            dirtyProgressDocId = null
+        }
+        val activelyVisible = isReaderPageActivelyVisible(state)
+        if (!doc.updatesReadingPace()) {
+            readingPaceTracker.clearSession()
+        } else if (targetPage != null) {
+            readingPaceTracker.onPageDisplayed(
+                docId = doc.id,
+                pageIndex = targetPage,
+                pageChars = spreadChars,
+                isActive = activelyVisible,
+            )
+        } else {
+            readingPaceTracker.clearSession()
+        }
+        if (doc.isBook && !doc.isDoneBook) {
+            val splitSession = sessionTracker.onPageTurn(
+                newProgress = newProgress,
+                pageDelta = null,
+                isJump = true,
+                newCharOffset = newCharOffset,
+            )
+            if (splitSession != null) {
+                scope.launch { syncCoordinator.recordCompletedSession(splitSession) }
+            }
+            val visibilitySplit = sessionTracker.onPageVisibilityChanged(activelyVisible)
+            if (visibilitySplit != null) {
+                scope.launch { syncCoordinator.recordCompletedSession(visibilitySplit) }
+            }
         }
     }
 

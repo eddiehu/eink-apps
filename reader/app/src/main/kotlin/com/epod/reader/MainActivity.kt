@@ -86,6 +86,7 @@ import com.epod.reader.ui.ConnectSourceUiState
 import com.epod.reader.ui.ReaderShareSheetState
 import com.epod.reader.ui.ReaderUiState
 import com.epod.reader.ui.ReaderViewModel
+import com.epod.reader.ui.RemoteProgressSyncSheetState
 import com.epod.reader.ui.WordLookupSheetState
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.isReaderRootRoute
@@ -242,6 +243,7 @@ private fun ReaderAppShell(
         activeImageBlockIndex = state.activeImageBlockIndex,
         activeImageAlt = state.activeImageAlt,
         wordLookupSheet = state.wordLookupSheet,
+        remoteProgressSyncSheet = state.remoteProgressSyncSheet,
         hasAnyOverlay = desiredHasOverlay,
     )
     val latestDesiredOverlaySnapshot by rememberUpdatedState(desiredOverlaySnapshot)
@@ -1006,6 +1008,7 @@ private fun ReaderRouteHost(
         activeImageRowPage = state.activeImageRowPage,
         activeImageAlt = effectiveOverlaySnapshot.activeImageAlt,
         wordLookupSheet = effectiveOverlaySnapshot.wordLookupSheet,
+        remoteProgressSyncSheet = effectiveOverlaySnapshot.remoteProgressSyncSheet,
         footnoteReturnAnchor = state.footnoteReturnAnchor,
         readerJumpSeq = state.readerJumpSeq,
         cutoutInsets = rawCutoutInsets,
@@ -1059,6 +1062,8 @@ private fun ReaderRouteHost(
         onBookWordLongPressed = viewModel::onBookWordLongPressed,
         onExplainWordOnline = viewModel::explainWordOnline,
         onDismissWordLookup = viewModel::dismissWordLookupSheet,
+        onJumpToRemoteProgress = viewModel::jumpToRemoteSyncedProgress,
+        onDismissRemoteProgressSyncSheet = viewModel::dismissRemoteProgressSyncSheet,
         onReturnFromFootnoteJump = viewModel::returnFromFootnoteJump,
         onDismissFootnoteReturnAnchor = viewModel::dismissFootnoteReturnAnchor,
         onJumpToBacklink = viewModel::jumpToBacklink,
@@ -1140,6 +1145,7 @@ private data class ReaderOverlayRenderSnapshot(
     val activeImageBlockIndex: Int? = null,
     val activeImageAlt: ImageAltText? = null,
     val wordLookupSheet: WordLookupSheetState? = null,
+    val remoteProgressSyncSheet: RemoteProgressSyncSheetState? = null,
     val hasAnyOverlay: Boolean = false,
 )
 
@@ -1161,7 +1167,8 @@ internal fun hasActiveReaderOverlay(state: ReaderUiState): Boolean =
             state.activeTableBlockIndex != null ||
             state.activeImageBlockIndex != null ||
             state.activeImageAlt != null ||
-            state.wordLookupSheet != null
+            state.wordLookupSheet != null ||
+            state.remoteProgressSyncSheet != null
         )
 
 internal fun isReaderSwipeBackEnabled(
@@ -1178,6 +1185,7 @@ internal fun isReaderSwipeBackEnabled(
         state.activeImageBlockIndex == null &&
         state.activeImageAlt == null &&
         state.wordLookupSheet == null &&
+        state.remoteProgressSyncSheet == null &&
         state.confirmAction == ConfirmAction.NONE &&
         !state.showFormattingSheet &&
         !state.showOverlay &&

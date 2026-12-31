@@ -12,6 +12,7 @@ import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedDocument
+import com.epod.reader.backends.model.RemoteProgressState
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.buildLocalDocId
 import com.epod.reader.backends.model.buildSaveUrlOutboxDocId
@@ -203,6 +204,140 @@ internal class SyncMutationDelegate(
             }
             if (enqueuedSync && !networkMonitor.isOnline) {
                 onOutboxPending?.invoke(0L)
+            }
+        }
+    }
+
+    suspend fun fetchRemoteBookProgress(docId: String): RemoteProgressState? {
+        val cleanId = docId.trim()
+        if (cleanId.isEmpty() || !networkMonitor.isOnline) return null
+        return withContext(ioDispatcher) {
+            val context = outboxDbMutex.withLock {
+                val local = documentDao.getById(cleanId) ?: return@withLock null
+                if (!local.isBook || local.isDoneBook || local.resolvedTabSlot != TabSlot.BOOKS) {
+                    return@withLock null
+                }
+                val accountId = AccountId(local.accountId)
+                val callerEpoch = tabEpochs.getValue(TabSlot.BOOKS).get()
+                if (!isTabValid(TabSlot.BOOKS, callerEpoch, accountId)) {
+                    return@withLock null
+                }
+                val account = accountStore.accountFor(accountId) ?: return@withLock null
+                if (!backendRegistry.capabilitiesFor(account, TabSlot.BOOKS).supportsRemoteProgressSync) {
+                    return@withLock null
+                }
+                val booksBackend = runCatching {
+                    backendRegistry.providerFor(account.provider).booksBackend()
+                }.getOrNull() ?: return@withLock null
+                Triple(local.remoteId, account, Pair(callerEpoch, booksBackend))
+            } ?: return@withContext null
+
+            val (remoteDocId, account, epochAndBackend) = context
+            val (callerEpoch, booksBackend) = epochAndBackend
+
+            // Flush any queued local book mutations first so a newer local offline edit is not
+            // shadowed by stale remote state (and an older offline edit yields to remote).
+            val flushedOk = flushOutboxForTab(TabSlot.BOOKS, manageBackgroundJob = true)
+            if (!flushedOk || !isTabValid(TabSlot.BOOKS, callerEpoch, account.id) || !networkMonitor.isOnline) {
+                return@withContext null
+            }
+            val hasRemainingProgressOrStatusMutation = outboxDbMutex.withLock {
+                outboxDao.getByDocIds(listOf(cleanId)).any { mutation ->
+                    mutation.tabSlot == TabSlot.BOOKS.name && (
+                        mutation.mutationType == MutationTypes.UPDATE_PROGRESS ||
+                            mutation.mutationType == MutationTypes.SET_BOOK_STATUS ||
+                            mutation.mutationType == MutationTypes.RESTART_BOOK ||
+                            mutation.mutationType == MutationTypes.FINISH_BOOK
+                        )
+                }
+            }
+            if (hasRemainingProgressOrStatusMutation) {
+                return@withContext null
+            }
+
+            val remoteBook = try {
+                booksBackend.fetchBookMetadata(account = account, remoteDocId = remoteDocId)
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: BackendException.Unauthorized) {
+                if (markNeedsReauthIfCurrent(TabSlot.BOOKS, callerEpoch, account)) {
+                    updateTabStatus(TabSlot.BOOKS) {
+                        it.copy(
+                            needsReauth = true,
+                            errorMessage = err.message ?: "${account.provider.displayName} sign-in required",
+                        )
+                    }
+                }
+                null
+            } catch (_: BackendException) {
+                null
+            } catch (_: IOException) {
+                null
+            } ?: return@withContext null
+
+            if (!isTabValid(TabSlot.BOOKS, callerEpoch, account.id)) {
+                return@withContext null
+            }
+            val remoteProgress = remoteBook.readingProgress
+                .takeIf { it.isFinite() }
+                ?.coerceIn(0f, 1f)
+                ?: return@withContext null
+            RemoteProgressState(
+                readingProgress = remoteProgress,
+                remoteUpdatedAtMs = remoteBook.remoteUpdatedAtMs.coerceAtLeast(0L),
+            )
+        }
+    }
+
+    suspend fun adoptRemoteReadingProgress(
+        docId: String,
+        progress: Float,
+        remoteUpdatedAtMs: Long,
+    ) {
+        val cleanId = docId.trim()
+        val clamped = progress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: return
+        if (cleanId.isEmpty()) return
+        withContext(ioDispatcher) {
+            val shouldNotifyEmptyOutbox = outboxDbMutex.withLock {
+                val existing = documentDao.getById(cleanId) ?: return@withLock false
+                if (!existing.isBook || existing.isDoneBook || existing.resolvedTabSlot != TabSlot.BOOKS) {
+                    return@withLock false
+                }
+                val accountId = AccountId(existing.accountId)
+                val callerEpoch = tabEpochs.getValue(TabSlot.BOOKS).get()
+                if (!isTabBoundToAccount(TabSlot.BOOKS, callerEpoch, accountId)) {
+                    return@withLock false
+                }
+                val now = nowMs()
+                val safeRemoteTs = remoteUpdatedAtMs.coerceAtLeast(0L)
+                val effectiveReadMs = maxOf(existing.lastReadAtMs, safeRemoteTs, now)
+                val promoteFromWtr = existing.resolvedBookStatus == BookStatus.WANT_TO_READ && clamped > 0f
+                val hadPendingForDoc = outboxDao.getByDocIds(listOf(cleanId)).any {
+                    it.tabSlot == TabSlot.BOOKS.name && it.mutationType == MutationTypes.UPDATE_PROGRESS
+                }
+                runInTransaction {
+                    if (hadPendingForDoc) {
+                        outboxDao.deleteByDocsAndTypesForTab(
+                            tabSlot = TabSlot.BOOKS.name,
+                            docIds = listOf(cleanId),
+                            types = listOf(MutationTypes.UPDATE_PROGRESS),
+                        )
+                    }
+                    documentDao.upsert(
+                        existing.copy(
+                            location = if (promoteFromWtr) DocumentLocations.LATER else existing.location,
+                            shelf = if (promoteFromWtr) BookStatus.READING.mcpShelf else existing.shelf,
+                            readingProgress = clamped,
+                            remoteUpdatedAtMs = maxOf(existing.remoteUpdatedAtMs, safeRemoteTs),
+                            lastReadAtMs = effectiveReadMs,
+                            sortTimestampMs = maxOf(existing.sortTimestampMs, effectiveReadMs, existing.addedAtMs),
+                        ),
+                    )
+                }
+                hadPendingForDoc && outboxDao.getAllOrdered().isEmpty()
+            }
+            if (shouldNotifyEmptyOutbox) {
+                onOutboxEmpty?.invoke()
             }
         }
     }

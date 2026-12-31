@@ -76,6 +76,7 @@ import com.epod.reader.ui.PendingExternalShareEvent
 import com.epod.reader.ui.ReaderImageLoadContext
 import com.epod.reader.ui.ReaderReturnAnchor
 import com.epod.reader.ui.ReaderShareSheetState
+import com.epod.reader.ui.RemoteProgressSyncSheetState
 import com.epod.reader.ui.WordLookupSheetState
 import com.epod.reader.ui.components.canResolveHttpViewIntent
 import com.epod.reader.ui.components.tryShareArticleUrl
@@ -154,6 +155,7 @@ private data class ReaderOverlayInputs(
     val activeImageRowPage: Int,
     val activeImageAlt: ImageAltText?,
     val wordLookupSheet: WordLookupSheetState?,
+    val remoteProgressSyncSheet: RemoteProgressSyncSheetState?,
     val footnoteReturnAnchor: ReaderReturnAnchor?,
 )
 
@@ -225,6 +227,8 @@ private data class ReaderActionCallbacks(
     val onBookWordLongPressed: (PageWordHit) -> Unit,
     val onExplainWordOnline: () -> Unit,
     val onDismissWordLookup: () -> Unit,
+    val onJumpToRemoteProgress: () -> Unit,
+    val onDismissRemoteProgressSyncSheet: () -> Unit,
     val onReturnFromFootnoteJump: () -> Unit,
     val onDismissFootnoteReturnAnchor: () -> Unit,
     val onJumpToBacklink: (Int, Int) -> Unit,
@@ -282,6 +286,7 @@ fun ReaderScreen(
     activeImageRowPage: Int = 0,
     activeImageAlt: ImageAltText? = null,
     wordLookupSheet: WordLookupSheetState? = null,
+    remoteProgressSyncSheet: RemoteProgressSyncSheetState? = null,
     footnoteReturnAnchor: ReaderReturnAnchor? = null,
     readerJumpSeq: Long = 0L,
     cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
@@ -338,6 +343,8 @@ fun ReaderScreen(
     onBookWordLongPressed: (PageWordHit) -> Unit = {},
     onExplainWordOnline: () -> Unit = {},
     onDismissWordLookup: () -> Unit = {},
+    onJumpToRemoteProgress: () -> Unit = {},
+    onDismissRemoteProgressSyncSheet: () -> Unit = {},
     onReturnFromFootnoteJump: () -> Unit = {},
     onDismissFootnoteReturnAnchor: () -> Unit = {},
     onJumpToBacklink: (Int, Int) -> Unit = { _, _ -> },
@@ -465,6 +472,7 @@ fun ReaderScreen(
             activeImageRowPage = activeImageRowPage,
             activeImageAlt = activeImageAlt,
             wordLookupSheet = wordLookupSheet,
+            remoteProgressSyncSheet = remoteProgressSyncSheet,
             footnoteReturnAnchor = footnoteReturnAnchor,
         ),
         mediaInputs = ReaderMediaAndChromeInputs(
@@ -525,6 +533,8 @@ fun ReaderScreen(
             onBookWordLongPressed = onBookWordLongPressed,
             onExplainWordOnline = onExplainWordOnline,
             onDismissWordLookup = onDismissWordLookup,
+            onJumpToRemoteProgress = onJumpToRemoteProgress,
+            onDismissRemoteProgressSyncSheet = onDismissRemoteProgressSyncSheet,
             onReturnFromFootnoteJump = onReturnFromFootnoteJump,
             onDismissFootnoteReturnAnchor = onDismissFootnoteReturnAnchor,
             onJumpToBacklink = onJumpToBacklink,
@@ -643,6 +653,11 @@ private fun ReaderScreenContent(
     }
     LaunchedEffect(overlayInputs.wordLookupSheet) {
         if (overlayInputs.wordLookupSheet != null) {
+            pickerState.dismiss()
+        }
+    }
+    LaunchedEffect(overlayInputs.remoteProgressSyncSheet) {
+        if (overlayInputs.remoteProgressSyncSheet != null) {
             pickerState.dismiss()
         }
     }
@@ -913,6 +928,7 @@ private fun ReaderScreenContent(
         var isImageModalMounted by remember { mutableStateOf(overlayInputs.activeImageBlockIndex != null) }
         var isWordLookupSheetMounted by remember { mutableStateOf(overlayInputs.wordLookupSheet != null) }
         var isShareSheetMounted by remember { mutableStateOf(overlayInputs.shareSheetState != null) }
+        var isRemoteProgressSyncSheetMounted by remember { mutableStateOf(overlayInputs.remoteProgressSyncSheet != null) }
         var canSwipeDismissFormatting by remember { mutableStateOf(true) }
         if (overlayInputs.showFormattingSheet) isFormattingSheetMounted = true
         if (overlayInputs.activeFootnote != null) isFootnoteSheetMounted = true
@@ -920,6 +936,7 @@ private fun ReaderScreenContent(
         if (overlayInputs.activeImageBlockIndex != null) isImageModalMounted = true
         if (overlayInputs.wordLookupSheet != null) isWordLookupSheetMounted = true
         if (overlayInputs.shareSheetState != null) isShareSheetMounted = true
+        if (overlayInputs.remoteProgressSyncSheet != null) isRemoteProgressSyncSheetMounted = true
 
         Box(
             modifier = Modifier
@@ -1119,6 +1136,7 @@ private fun ReaderScreenContent(
                             activeImageBlockIndex = overlayInputs.activeImageBlockIndex,
                             effectiveActiveImageAlt = effectiveActiveImageAlt,
                             wordLookupSheet = overlayInputs.wordLookupSheet,
+                            hasRemoteProgressSyncSheet = overlayInputs.remoteProgressSyncSheet != null,
                             linkHorizontalSlopPx = linkHorizontalSlopPx,
                             linkVerticalSlopPx = linkVerticalSlopPx,
                             footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
@@ -1181,6 +1199,7 @@ private fun ReaderScreenContent(
                             activeImageBlockIndex = overlayInputs.activeImageBlockIndex,
                             effectiveActiveImageAlt = effectiveActiveImageAlt,
                             wordLookupSheet = overlayInputs.wordLookupSheet,
+                            hasRemoteProgressSyncSheet = overlayInputs.remoteProgressSyncSheet != null,
                             isTopHeaderDocked = isTopHeaderDocked,
                             lockOverlayExpanded = lockOverlayExpanded,
                             showIncompletePrevChapterButton = showIncompletePrevChapterButton,
@@ -1427,6 +1446,7 @@ private fun ReaderScreenContent(
             shareSheetState = overlayInputs.shareSheetState,
             pendingExternalShare = overlayInputs.pendingExternalShare,
             wordLookupSheet = overlayInputs.wordLookupSheet,
+            remoteProgressSyncSheet = overlayInputs.remoteProgressSyncSheet,
             toastMessage = mediaInputs.toastMessage,
             showFormattingSheet = overlayInputs.showFormattingSheet,
             isFormattingSheetMounted = isFormattingSheetMounted,
@@ -1435,11 +1455,13 @@ private fun ReaderScreenContent(
             isImageModalMounted = isImageModalMounted,
             isWordLookupSheetMounted = isWordLookupSheetMounted,
             isShareSheetMounted = isShareSheetMounted,
+            isRemoteProgressSyncSheetMounted = isRemoteProgressSyncSheetMounted,
             onFootnoteSheetMountedChanged = { isFootnoteSheetMounted = it },
             onTableModalMountedChanged = { isTableModalMounted = it },
             onImageModalMountedChanged = { isImageModalMounted = it },
             onWordLookupSheetMountedChanged = { isWordLookupSheetMounted = it },
             onShareSheetMountedChanged = { isShareSheetMounted = it },
+            onRemoteProgressSyncSheetMountedChanged = { isRemoteProgressSyncSheetMounted = it },
             onReturnFromFootnoteJump = callbacks.onReturnFromFootnoteJump,
             onDismissFootnoteReturnAnchor = callbacks.onDismissFootnoteReturnAnchor,
             onSetFootnotePage = callbacks.onSetFootnotePage,
@@ -1476,6 +1498,8 @@ private fun ReaderScreenContent(
             onDismissImageAlt = dismissImageAltHandler,
             onExplainWordOnline = callbacks.onExplainWordOnline,
             onDismissWordLookup = callbacks.onDismissWordLookup,
+            onJumpToRemoteProgress = callbacks.onJumpToRemoteProgress,
+            onDismissRemoteProgressSyncSheet = callbacks.onDismissRemoteProgressSyncSheet,
             onDismissToast = callbacks.onDismissToast,
             imageLoadContext = mediaInputs.imageLoadContext,
         )

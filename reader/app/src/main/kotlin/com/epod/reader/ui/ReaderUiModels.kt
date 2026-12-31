@@ -130,6 +130,15 @@ data class PendingExternalShareEvent(
     val url: String,
 )
 
+data class RemoteProgressSyncSheetState(
+    val docId: String,
+    val currentProgress: Float,
+    val remoteProgress: Float,
+    val remoteUpdatedAtMs: Long = 0L,
+    val currentChapterTitle: String? = null,
+    val targetChapterTitle: String? = null,
+)
+
 data class ReaderImageLoadContext(
     val isDownloadingImages: Boolean = false,
     val isOnline: Boolean = false,
@@ -388,6 +397,7 @@ data class ReaderUiState(
     val faviconCacheVersion: Int = 0,
     val xrayState: XRayUiState = XRayUiState(),
     val wordLookupSheet: WordLookupSheetState? = null,
+    val remoteProgressSyncSheet: RemoteProgressSyncSheetState? = null,
 ) {
     val activeFootnote: FootnoteDefinition?
         get() = activeFootnoteId?.let { parsedDocument?.footnotes?.get(it) }
@@ -474,6 +484,7 @@ data class ReaderUiState(
         clearImageViewer: Boolean = true,
         clearFootnoteReturnAnchor: Boolean = false,
         clearWordLookup: Boolean = true,
+        clearRemoteProgressSync: Boolean = true,
     ): ReaderUiState = copy(
         showOverlay = showOverlay,
         showFormattingSheet = showFormattingSheet,
@@ -498,6 +509,7 @@ data class ReaderUiState(
         activeImageTitle = if (clearImageViewer) null else activeImageTitle,
         activeImageAlt = null,
         wordLookupSheet = if (clearWordLookup) null else wordLookupSheet,
+        remoteProgressSyncSheet = if (clearRemoteProgressSync) null else remoteProgressSyncSheet,
         footnoteReturnAnchor = if (clearFootnoteReturnAnchor) null else footnoteReturnAnchor,
     )
 }

@@ -30,6 +30,7 @@ import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.RemoteProgressState
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.AndroidXRayCredentialStore
 import com.epod.reader.data.AppPreferences
@@ -156,7 +157,10 @@ class ReaderViewModel(
             updateState = _uiState::update,
             ioDispatcher = ioDispatcher,
             defaultDispatcher = defaultDispatcher,
-            onBookVisibilityChanged = { sessionController.notifyReaderVisibilityChanged(_uiState.value) },
+            onBookVisibilityChanged = {
+                sessionController.notifyReaderVisibilityChanged(_uiState.value)
+                documentOpenHelper.consumePendingRemoteBookProgressIfReady()
+            },
             showReaderToast = ::showReaderToast,
             showHomeToast = ::showHomeToast,
         )
@@ -263,6 +267,7 @@ class ReaderViewModel(
     private var feedLoadMoreJob: Deferred<Int>? = null
     private var lastForegroundSyncAttemptMs: Long = 0L
     private var isForegroundActive: Boolean = false
+    private var wasScreenInteractive: Boolean = true
     private var hasPendingDeferredSync: Boolean = false
     private var hasPendingWifiReconnectBackfill: Boolean = false
     private var reconnectSyncJob: Job? = null
@@ -524,6 +529,7 @@ class ReaderViewModel(
                     if (!isForegroundActive || !accountStore.hasAnyConfiguredTab()) {
                         return@collect
                     }
+                    documentOpenHelper.onNetworkReconnected()
                     reconnectSyncJob?.cancel()
                     reconnectSyncJob = viewModelScope.launch {
                         delay(RECONNECT_SYNC_DEBOUNCE_MS)
@@ -743,13 +749,24 @@ class ReaderViewModel(
                 }
                 .collect { latestDoc ->
                     if (latestDoc == null) return@collect
+                    var observedRemoteBookProgress: RemoteProgressState? = null
                     _uiState.update { cur ->
+                        observedRemoteBookProgress = null
                         val currentActive = cur.activeDoc
                         if (!cur.route.isDocumentSessionRoute() ||
                             currentActive == null ||
                             currentActive.id != latestDoc.id
                         ) {
                             return@update cur
+                        }
+                        if (latestDoc.isBook &&
+                            !latestDoc.isDoneBook &&
+                            latestDoc.remoteUpdatedAtMs > currentActive.remoteUpdatedAtMs
+                        ) {
+                            observedRemoteBookProgress = RemoteProgressState(
+                                readingProgress = latestDoc.readingProgress,
+                                remoteUpdatedAtMs = latestDoc.remoteUpdatedAtMs,
+                            )
                         }
                         val withFavOverride = favoriteMutationQueue.applyOverrideIfActive(latestDoc)
                         val candidateActiveDoc = documentOpenHelper.mergeLoadedActiveDoc(
@@ -770,6 +787,9 @@ class ReaderViewModel(
                             latestDoc = withFavOverride,
                             updatedActiveDoc = if (activeIsProgressOnly) currentActive else candidateActiveDoc,
                         )
+                    }
+                    observedRemoteBookProgress?.let { remote ->
+                        documentOpenHelper.onRemoteBookProgressObserved(latestDoc.id, remote)
                     }
                 }
         }
@@ -2053,6 +2073,12 @@ class ReaderViewModel(
     fun dismissWordLookupSheet() =
         xrayController.dismissWordLookupSheet()
 
+    fun jumpToRemoteSyncedProgress() =
+        documentOpenHelper.jumpToRemoteSyncedProgress()
+
+    fun dismissRemoteProgressSyncSheet() =
+        documentOpenHelper.dismissRemoteProgressSyncSheet()
+
     fun navigateBack() = hardwareKeyAndBackHandler.navigateBack()
 
     fun onVolumeUpPressed(): Boolean = hardwareKeyAndBackHandler.onVolumeUpPressed()
@@ -2060,6 +2086,8 @@ class ReaderViewModel(
     fun onVolumeDownPressed(): Boolean = hardwareKeyAndBackHandler.onVolumeDownPressed()
 
     fun onScreenInteractiveChanged(interactive: Boolean) {
+        val prevInteractive = wasScreenInteractive
+        wasScreenInteractive = interactive
         _uiState.update { it.copy(isScreenInteractive = interactive) }
         sessionController.onScreenInteractiveChanged(interactive) { _uiState.value }
         if (!interactive) {
@@ -2068,16 +2096,21 @@ class ReaderViewModel(
             }
             wifiReconnectJob?.cancel()
             wifiReconnectJob = null
-        } else if (isForegroundActive && hasPendingWifiReconnectBackfill) {
-            val net = networkMonitor?.networkStateFlow?.value
-            if (net != null &&
-                net.isConnected &&
-                net.isUnmeteredWifi &&
-                accountStore.hasAnyConfiguredTab()
-            ) {
-                hasPendingWifiReconnectBackfill = false
-                if (!syncCoordinator.isSyncingFlow.value) {
-                    syncCoordinator.onWifiReconnected()
+        } else {
+            if (!prevInteractive && isForegroundActive) {
+                documentOpenHelper.checkActiveBookRemoteProgress()
+            }
+            if (isForegroundActive && hasPendingWifiReconnectBackfill) {
+                val net = networkMonitor?.networkStateFlow?.value
+                if (net != null &&
+                    net.isConnected &&
+                    net.isUnmeteredWifi &&
+                    accountStore.hasAnyConfiguredTab()
+                ) {
+                    hasPendingWifiReconnectBackfill = false
+                    if (!syncCoordinator.isSyncingFlow.value) {
+                        syncCoordinator.onWifiReconnected()
+                    }
                 }
             }
         }
@@ -2086,6 +2119,7 @@ class ReaderViewModel(
     fun onForegroundStart() {
         isForegroundActive = true
         sessionController.onForegroundStart(_uiState.value)
+        documentOpenHelper.checkActiveBookRemoteProgress()
         val firedSync = syncIfCooldownElapsed(flushOutboxWhenSkipped = true)
         if (hasPendingWifiReconnectBackfill && _uiState.value.isScreenInteractive) {
             val net = networkMonitor?.networkStateFlow?.value

@@ -151,6 +151,7 @@ internal fun ReaderPaginatedViewport(
     activeImageBlockIndex: Int? = null,
     effectiveActiveImageAlt: ImageAltText?,
     wordLookupSheet: WordLookupSheetState? = null,
+    hasRemoteProgressSyncSheet: Boolean = false,
     linkHorizontalSlopPx: Float,
     linkVerticalSlopPx: Float,
     footnoteHorizontalSlopPx: Float,
@@ -305,7 +306,8 @@ internal fun ReaderPaginatedViewport(
                 activeImageBlockIndex != null ||
                 selectedLinkUrl != null ||
                 effectiveActiveImageAlt != null ||
-                wordLookupSheet != null
+                wordLookupSheet != null ||
+                hasRemoteProgressSyncSheet
             )
         val latestUserScrollEnabled by rememberUpdatedState(userScrollEnabled)
 

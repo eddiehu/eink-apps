@@ -15,6 +15,7 @@ import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.RemoteProgressState
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.backends.model.buildLocalDocId
@@ -1616,6 +1617,15 @@ class SyncCoordinator internal constructor(
         progress: Float,
         enqueueSync: Boolean = true,
     ) = mutationDelegate.recordReadingProgress(docId, progress, enqueueSync)
+
+    suspend fun fetchRemoteBookProgress(docId: String): RemoteProgressState? =
+        mutationDelegate.fetchRemoteBookProgress(docId)
+
+    suspend fun adoptRemoteReadingProgress(
+        docId: String,
+        progress: Float,
+        remoteUpdatedAtMs: Long,
+    ) = mutationDelegate.adoptRemoteReadingProgress(docId, progress, remoteUpdatedAtMs)
 
     suspend fun recordCompletedSession(session: CompletedBookSession) =
         mutationDelegate.recordCompletedSession(session)

@@ -86,6 +86,7 @@ import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.ReaderReturnAnchor
 import com.epod.reader.ui.ReaderShareSheetState
+import com.epod.reader.ui.RemoteProgressSyncSheetState
 import com.epod.reader.ui.components.HomeFaviconBadgeEInkDayPreview
 import com.epod.reader.ui.components.HomeFaviconBadgeEInkNightPreview
 import com.epod.reader.ui.components.HomeFaviconBadgeNavyDarkPreview
@@ -139,6 +140,7 @@ import com.epod.reader.ui.screens.ReaderTopOverlayBar
 import com.epod.reader.ui.screens.ReaderTopOverlayBarBookStatusKompaktPreview
 import com.epod.reader.ui.screens.ReaderTopOverlayBarConfirmKompaktPreview
 import com.epod.reader.ui.screens.ReaderTopOverlayBarFeedSixActionsKompaktPreview
+import com.epod.reader.ui.screens.RemoteProgressSyncSheet
 import com.epod.reader.ui.screens.SettingsScreen
 import com.epod.reader.ui.screens.TocScreen
 import com.epod.reader.ui.screens.UnconfiguredFeedHomeKompaktPreview
@@ -506,6 +508,43 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun readerShareSheetMiniflux_140Scale_einkDay() = captureFullScreen {
         RenderMinifluxShareSheetSample(uiFontScalePercent = 140)
+    }
+
+    @Test
+    fun remoteProgressSyncSheet_einkDay() = captureFullScreen {
+        RenderRemoteProgressSyncSheetSample(uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun remoteProgressSyncSheet_140Scale_einkDay() = captureFullScreen {
+        RenderRemoteProgressSyncSheetSample(uiFontScalePercent = 140)
+    }
+
+    @Composable
+    private fun RenderRemoteProgressSyncSheetSample(uiFontScalePercent: Int) {
+        EInkTheme(
+            nightMode = false,
+            nonEInkMode = false,
+            uiFontScalePercent = uiFontScalePercent,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(EInkTheme.colors.background),
+            ) {
+                RemoteProgressSyncSheet(
+                    state = RemoteProgressSyncSheetState(
+                        docId = "book_sync_sample",
+                        currentProgress = 0.14f,
+                        remoteProgress = 0.42f,
+                        currentChapterTitle = "Chapter 3: The Long Road",
+                        targetChapterTitle = "Chapter 8: Across the Northern Sea",
+                    ),
+                    onJumpToRemoteProgress = {},
+                    onDismiss = {},
+                )
+            }
+        }
     }
 
     @Composable

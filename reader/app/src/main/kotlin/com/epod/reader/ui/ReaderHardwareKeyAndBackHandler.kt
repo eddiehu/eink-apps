@@ -35,6 +35,7 @@ internal class ReaderHardwareKeyAndBackHandler(
                 if (uiState.value.route.isDocumentSessionRoute()) {
                     sessionController.ensureBookSessionActive(uiState.value)
                     sessionController.notifyReaderVisibilityChanged(uiState.value)
+                    openHelper.consumePendingRemoteBookProgressIfReady()
                 }
             }
             AppRoute.Accounts -> accountController().navigateBackFromAccounts()
@@ -52,6 +53,7 @@ internal class ReaderHardwareKeyAndBackHandler(
                 }
                 sessionController.ensureBookSessionActive(uiState.value)
                 sessionController.notifyReaderVisibilityChanged(uiState.value)
+                openHelper.consumePendingRemoteBookProgressIfReady()
             }
             is AppRoute.XRay -> when {
                 state.xrayState.cellularConfirmDocId != null -> xray.dismissCellularConfirm()
@@ -66,6 +68,7 @@ internal class ReaderHardwareKeyAndBackHandler(
                     }
                     sessionController.ensureBookSessionActive(uiState.value)
                     sessionController.notifyReaderVisibilityChanged(uiState.value)
+                    openHelper.consumePendingRemoteBookProgressIfReady()
                 }
             }
             is AppRoute.Reader -> {
@@ -77,8 +80,13 @@ internal class ReaderHardwareKeyAndBackHandler(
                     state.activeTableBlockIndex != null -> openHelper.dismissTableViewer()
                     state.activeImageBlockIndex != null -> openHelper.dismissImageViewer()
                     state.wordLookupSheet != null -> xray.dismissWordLookupSheet()
+                    state.remoteProgressSyncSheet != null -> openHelper.dismissRemoteProgressSyncSheet()
                     state.confirmAction != ConfirmAction.NONE -> openHelper.cancelConfirmAction()
-                    state.showFormattingSheet -> uiState.update { it.copy(showFormattingSheet = false) }
+                    state.showFormattingSheet -> {
+                        uiState.update { it.copy(showFormattingSheet = false) }
+                        sessionController.notifyReaderVisibilityChanged(uiState.value)
+                        openHelper.consumePendingRemoteBookProgressIfReady()
+                    }
                     state.footnoteReturnAnchor != null -> openHelper.returnFromFootnoteJump()
                     else -> openHelper.closeReaderToHome()
                 }
@@ -117,6 +125,7 @@ internal class ReaderHardwareKeyAndBackHandler(
                     state.selectedLinkUrl != null -> openHelper.dismissLinkActionSheet()
                     state.shareSheetState != null -> openHelper.dismissShareSheet()
                     state.wordLookupSheet != null -> xray.dismissWordLookupSheet()
+                    state.remoteProgressSyncSheet != null -> openHelper.dismissRemoteProgressSyncSheet()
                     state.activeTableBlockIndex != null -> {
                         if (delta < 0) {
                             when {
