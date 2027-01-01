@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -85,6 +86,7 @@ import com.epod.reader.ui.components.RestartGlyph
 import com.epod.reader.ui.components.ShareGlyph
 import com.epod.reader.ui.components.TocListGlyph
 import com.epod.reader.ui.components.XRayGlyph
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -745,6 +747,65 @@ internal fun ReaderBottomProgressBar(
     )
 }
 
+internal const val MAX_PROGRESS_BAR_SEGMENT_WIDTH_PX = 240f
+
+/**
+ * Emits contiguous integer-aligned horizontal segments for `[startX, startX + width)` capped
+ * well below full-screen width so OEM E-Ink renderers (notably Onyx Boox OS) do not intercept a
+ * single full-width thin `Canvas.drawRect` (including white unfilled tracks) and force it solid
+ * black.
+ */
+internal inline fun forEachHorizontalBarSegment(
+    startX: Float,
+    width: Float,
+    canvasWidth: Float,
+    maxSegmentWidthPx: Float = MAX_PROGRESS_BAR_SEGMENT_WIDTH_PX,
+    onSegment: (left: Float, segmentWidth: Float) -> Unit,
+) {
+    if (!startX.isFinite() || !width.isFinite() || !canvasWidth.isFinite() ||
+        width <= 0f || canvasWidth <= 0f
+    ) {
+        return
+    }
+    val effectiveMax = minOf(maxSegmentWidthPx, canvasWidth * 0.25f).coerceAtLeast(1f)
+    if (width <= effectiveMax) {
+        onSegment(startX, width)
+        return
+    }
+    val endX = startX + width
+    val count = ceil(width / effectiveMax).toInt().coerceAtLeast(2)
+    for (i in 0 until count) {
+        val segLeft = if (i == 0) startX else floor(startX + (width * i) / count)
+        val segRight = if (i == count - 1) endX else floor(startX + (width * (i + 1)) / count)
+        val segWidth = segRight - segLeft
+        if (segWidth > 0f) {
+            onSegment(segLeft, segWidth)
+        }
+    }
+}
+
+private fun DrawScope.drawSegmentedHorizontalRect(
+    color: Color,
+    startX: Float,
+    topY: Float,
+    width: Float,
+    height: Float,
+    canvasWidth: Float,
+) {
+    if (width <= 0f || height <= 0f) return
+    forEachHorizontalBarSegment(
+        startX = startX,
+        width = width,
+        canvasWidth = canvasWidth,
+    ) { segLeft, segWidth ->
+        drawRect(
+            color = color,
+            topLeft = Offset(segLeft, topY),
+            size = Size(segWidth, height),
+        )
+    }
+}
+
 @Composable
 internal fun ReaderBottomProgressBar(
     progressProvider: () -> Float,
@@ -777,33 +838,53 @@ internal fun ReaderBottomProgressBar(
         val raw = currentProgressProvider()
         val clamped = (raw.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 1f)
 
-        drawRect(color = colors.trackUnfilled, size = size)
-
-        if (style.trackBorderWidth > 0.dp) {
-            val borderPx = floor(1.dp.toPx()).coerceAtLeast(1f).coerceAtMost(h / 2f)
-            // Top and bottom integer-snapped borders frame the unfilled portion as a crisp 2-token track.
-            drawRect(
-                color = colors.border,
-                topLeft = Offset.Zero,
-                size = Size(w, borderPx),
-            )
-            drawRect(
-                color = colors.border,
-                topLeft = Offset(0f, h - borderPx),
-                size = Size(w, borderPx),
-            )
-        }
-
         val fillWidthPx = when {
             clamped <= 0f -> 0f
             clamped >= 1f -> w
             else -> (w * clamped).roundToInt().toFloat().coerceIn(1f, w)
         }
+
+        val unfilledWidthPx = (w - fillWidthPx).coerceAtLeast(0f)
+        if (unfilledWidthPx > 0f) {
+            drawSegmentedHorizontalRect(
+                color = colors.trackUnfilled,
+                startX = fillWidthPx,
+                topY = 0f,
+                width = unfilledWidthPx,
+                height = h,
+                canvasWidth = w,
+            )
+
+            if (style.trackBorderWidth > 0.dp) {
+                val borderPx = floor(1.dp.toPx()).coerceAtLeast(1f).coerceAtMost(h / 2f)
+                // Top and bottom integer-snapped borders frame the unfilled portion as a crisp 2-token track.
+                drawSegmentedHorizontalRect(
+                    color = colors.border,
+                    startX = fillWidthPx,
+                    topY = 0f,
+                    width = unfilledWidthPx,
+                    height = borderPx,
+                    canvasWidth = w,
+                )
+                drawSegmentedHorizontalRect(
+                    color = colors.border,
+                    startX = fillWidthPx,
+                    topY = h - borderPx,
+                    width = unfilledWidthPx,
+                    height = borderPx,
+                    canvasWidth = w,
+                )
+            }
+        }
+
         if (fillWidthPx > 0f) {
-            drawRect(
+            drawSegmentedHorizontalRect(
                 color = colors.accent,
-                topLeft = Offset.Zero,
-                size = Size(fillWidthPx, h),
+                startX = 0f,
+                topY = 0f,
+                width = fillWidthPx,
+                height = h,
+                canvasWidth = w,
             )
         }
     }
