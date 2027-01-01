@@ -459,28 +459,30 @@ fun EInkTopBar(
             .then(shadowModifier)
             .background(barBackground),
     ) {
+        val uiSpacing = rememberResponsiveUiSpacing(viewportWidthDp = maxWidth)
         val safeHorizPad = horizontalPadding.coerceAtLeast(0.dp)
-        val rightMaxWidth = ((maxWidth - safeHorizPad * 2 - 8.dp).coerceAtLeast(120.dp)) * 0.56f
+        val actionSpacing = uiSpacing.buttonSpacingDp
+        val rightMaxWidth = ((maxWidth - safeHorizPad * 2 - actionSpacing).coerceAtLeast(120.dp)) * 0.56f
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 46.dp)
-                    .padding(horizontal = safeHorizPad, vertical = 7.dp),
+                    .defaultMinSize(minHeight = uiSpacing.barMinHeightDp)
+                    .padding(horizontal = safeHorizPad, vertical = uiSpacing.barVerticalPaddingDp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .padding(end = 8.dp),
+                        .padding(end = actionSpacing),
                     verticalAlignment = Alignment.CenterVertically,
                     content = leftContent,
                 )
                 Row(
                     modifier = Modifier.widthIn(max = rightMaxWidth),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(actionSpacing),
                     content = rightContent,
                 )
             }
@@ -550,6 +552,7 @@ fun EInkCollapseTopBar(
     } else {
         Modifier
     }
+    val uiSpacing = rememberResponsiveUiSpacing()
     val safeHorizPad = (horizontalPadding.value.takeIf { it.isFinite() } ?: 10f).coerceAtLeast(0f).dp
     Column(
         modifier = modifier
@@ -560,7 +563,7 @@ fun EInkCollapseTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 46.dp)
+                .defaultMinSize(minHeight = uiSpacing.barMinHeightDp)
                 .then(
                     if (enableSwipeGestures) {
                         Modifier.eInkDirectionalSwipe(
@@ -573,7 +576,7 @@ fun EInkCollapseTopBar(
                         Modifier
                     },
                 )
-                .padding(horizontal = safeHorizPad, vertical = 7.dp),
+                .padding(horizontal = safeHorizPad, vertical = uiSpacing.barVerticalPaddingDp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             EInkCollapseTitle(

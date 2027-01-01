@@ -60,6 +60,7 @@ import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.eInkClickable
+import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
@@ -132,6 +133,9 @@ internal fun HomeTopHeaderBar(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val uiSpacing = rememberResponsiveUiSpacing()
+    val headerButtonSize = if (uiSpacing.isExpanded) 36.dp else 32.dp
+    val headerItemGap = uiSpacing.buttonSpacingDp
     EInkTopBar(
         horizontalPadding = topBarHorizPadDp,
         leftContent = {
@@ -149,7 +153,7 @@ internal fun HomeTopHeaderBar(
                             isShowingFeedDirectory -> {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(headerItemGap),
                                 ) {
                                     BasicText(
                                         text = "Feeds",
@@ -163,6 +167,7 @@ internal fun HomeTopHeaderBar(
                                             activePage = activePage,
                                             activeTotalPages = activeTotalPages,
                                             onResetPageToZero = onResetPageToZero,
+                                            minHeight = headerButtonSize,
                                         )
                                     }
                                 }
@@ -171,13 +176,13 @@ internal fun HomeTopHeaderBar(
                             isInsidePushedFeedList -> {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(headerItemGap),
                                 ) {
                                     EInkIconButton(
                                         contentDescription = "Back to Feeds",
                                         onClick = onNavigateBackToFeedDirectory,
-                                        buttonSize = 32.dp,
-                                        modifier = Modifier.size(32.dp),
+                                        buttonSize = headerButtonSize,
+                                        modifier = Modifier.size(headerButtonSize),
                                     ) { fgColor ->
                                         BackArrowGlyph(
                                             color = fgColor,
@@ -196,6 +201,7 @@ internal fun HomeTopHeaderBar(
                                             activePage = activePage,
                                             activeTotalPages = activeTotalPages,
                                             onResetPageToZero = onResetPageToZero,
+                                            minHeight = headerButtonSize,
                                         )
                                     }
                                 }
@@ -206,6 +212,7 @@ internal fun HomeTopHeaderBar(
                                     options = listOf("Unread", "Read"),
                                     selectedIndex = if (feedFilter == FeedFilter.UNSEEN) 0 else 1,
                                     useEqualWeights = useEqualToggleWeights,
+                                    minHeight = headerButtonSize,
                                     onSelect = { idx ->
                                         onSelectFeedFilter(
                                             if (idx == 0) FeedFilter.UNSEEN else FeedFilter.SEEN,
@@ -221,6 +228,7 @@ internal fun HomeTopHeaderBar(
                             options = listOf("Saved", "Archive"),
                             selectedIndex = if (articleFilter == ArticleFilter.LATER) 0 else 1,
                             useEqualWeights = useEqualToggleWeights,
+                            minHeight = headerButtonSize,
                             onSelect = { idx ->
                                 onSelectArticleFilter(
                                     if (idx == 0) ArticleFilter.LATER else ArticleFilter.ARCHIVE,
@@ -239,13 +247,13 @@ internal fun HomeTopHeaderBar(
                                 .ifBlank { "Series" }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(headerItemGap),
                             ) {
                                 EInkIconButton(
                                     contentDescription = "Back to Books",
                                     onClick = onCloseSeriesStack,
-                                    buttonSize = 32.dp,
-                                    modifier = Modifier.size(32.dp),
+                                    buttonSize = headerButtonSize,
+                                    modifier = Modifier.size(headerButtonSize),
                                 ) { fgColor ->
                                     BackArrowGlyph(
                                         color = fgColor,
@@ -271,7 +279,7 @@ internal fun HomeTopHeaderBar(
                             EInkSelectButton(
                                 selectedLabel = "${bookShelfFilter.label} ($shelfCount)",
                                 isOpen = pickerState.activePicker?.id == shelfPickerId,
-                                minHeight = 32.dp,
+                                minHeight = headerButtonSize,
                                 textStyle = EInkTypography.caption.copy(
                                     fontWeight = FontWeight.Bold,
                                     fontFeatureSettings = "tnum",
@@ -321,8 +329,8 @@ internal fun HomeTopHeaderBar(
                                 },
                                 onClick = onToggleFeedHideReadFeeds,
                                 filled = feedHideReadFeeds,
-                                buttonSize = 32.dp,
-                                modifier = Modifier.size(32.dp),
+                                buttonSize = headerButtonSize,
+                                modifier = Modifier.size(headerButtonSize),
                             ) { fgColor ->
                                 UnreadDotGlyph(
                                     filled = feedHideReadFeeds,
@@ -334,8 +342,8 @@ internal fun HomeTopHeaderBar(
                                 EInkIconButton(
                                     contentDescription = "Add feed or folder",
                                     onClick = onOpenAddFeedOrFolder,
-                                    buttonSize = 32.dp,
-                                    modifier = Modifier.size(32.dp),
+                                    buttonSize = headerButtonSize,
+                                    modifier = Modifier.size(headerButtonSize),
                                 ) { fgColor ->
                                     PlusGlyph(
                                         color = fgColor,
@@ -359,8 +367,8 @@ internal fun HomeTopHeaderBar(
                                     )
                                 },
                                 filled = false,
-                                buttonSize = 32.dp,
-                                modifier = Modifier.size(32.dp),
+                                buttonSize = headerButtonSize,
+                                modifier = Modifier.size(headerButtonSize),
                             ) { fgColor ->
                                 UnreadDotGlyph(
                                     filled = !showingRead,
@@ -373,8 +381,8 @@ internal fun HomeTopHeaderBar(
                                 contentDescription = "Feed sort and reading options",
                                 onClick = { onSetFeedSortSheetVisible(!showFeedSortSheet) },
                                 filled = showFeedSortSheet,
-                                buttonSize = 32.dp,
-                                modifier = Modifier.size(32.dp),
+                                buttonSize = headerButtonSize,
+                                modifier = Modifier.size(headerButtonSize),
                             ) { fgColor ->
                                 SortArrowsGlyph(
                                     color = fgColor,
@@ -388,8 +396,8 @@ internal fun HomeTopHeaderBar(
                                 contentDescription = "Feed sort and reading options",
                                 onClick = { onSetFeedSortSheetVisible(!showFeedSortSheet) },
                                 filled = showFeedSortSheet,
-                                buttonSize = 32.dp,
-                                modifier = Modifier.size(32.dp),
+                                buttonSize = headerButtonSize,
+                                modifier = Modifier.size(headerButtonSize),
                             ) { fgColor ->
                                 SortArrowsGlyph(
                                     color = fgColor,
@@ -404,8 +412,8 @@ internal fun HomeTopHeaderBar(
                         contentDescription = "Sort and view options",
                         onClick = { onSetBooksSortSheetVisible(!showBooksSortSheet) },
                         filled = showBooksSortSheet,
-                        buttonSize = 32.dp,
-                        modifier = Modifier.size(32.dp),
+                        buttonSize = headerButtonSize,
+                        modifier = Modifier.size(headerButtonSize),
                     ) { fgColor ->
                         SortArrowsGlyph(
                             color = fgColor,
@@ -420,6 +428,7 @@ internal fun HomeTopHeaderBar(
                         activePage = activePage,
                         activeTotalPages = activeTotalPages,
                         onResetPageToZero = onResetPageToZero,
+                        minHeight = headerButtonSize,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 } else if (nonEInkMode && selectedTab == HomeTab.FEED && !isShowingFeedDirectory) {
@@ -431,7 +440,7 @@ internal fun HomeTopHeaderBar(
                     )
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 32.dp)
+                            .defaultMinSize(minHeight = headerButtonSize)
                             .background(colors.background, EInkButtonShape)
                             .border(style.controlBorderWidth, colors.border, EInkButtonShape)
                             .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -457,8 +466,8 @@ internal fun HomeTopHeaderBar(
                 EInkIconButton(
                     contentDescription = "Settings",
                     onClick = onOpenSettings,
-                    buttonSize = 32.dp,
-                    modifier = Modifier.size(32.dp),
+                    buttonSize = headerButtonSize,
+                    modifier = Modifier.size(headerButtonSize),
                 ) { fgColor ->
                     SettingsGearGlyph(
                         color = fgColor,
@@ -476,12 +485,13 @@ private fun HomeTopBarPageCounterButton(
     activeTotalPages: Int,
     onResetPageToZero: () -> Unit,
     modifier: Modifier = Modifier,
+    minHeight: Dp = 32.dp,
 ) {
     EInkButton(
         text = "${activePage + 1} / $activeTotalPages",
         onClick = onResetPageToZero,
         modifier = modifier,
-        minHeight = 32.dp,
+        minHeight = minHeight,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
         contentDescription = "Page ${activePage + 1} of $activeTotalPages, tap to jump to page 1",
         textStyle = EInkTypography.caption.copy(
@@ -592,12 +602,13 @@ internal fun HomeTopSegmentedToggle(
     selectedIndex: Int,
     useEqualWeights: Boolean,
     onSelect: (Int) -> Unit,
+    minHeight: Dp = 32.dp,
 ) {
     EInkSegmentedToggle(
         options = options,
         selectedIndex = selectedIndex,
         onSelect = onSelect,
-        minHeight = 32.dp,
+        minHeight = minHeight,
         horizontalPadding = if (useEqualWeights) 6.dp else 12.dp,
         useEqualWeights = useEqualWeights,
         maxLines = 1,

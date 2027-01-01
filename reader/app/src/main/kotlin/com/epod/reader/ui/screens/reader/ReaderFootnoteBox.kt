@@ -68,6 +68,7 @@ import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkHorizontalSwipe
 import com.epod.eink.ui.font.EInkFontCatalog
@@ -448,11 +449,13 @@ internal fun ReaderFootnoteBox(
     ) {
         val maxViewportH = maxHeight
         val maxViewportW = maxWidth
+        val uiSpacing = rememberResponsiveUiSpacing(viewportWidthDp = maxViewportW)
         val maxCardHeight = computeFootnoteMaxCardHeightDp(maxViewportH.value).dp
         val cardWidthDp = minOf(maxViewportW, 680.dp)
-        val hPadDp = 14.dp + horizontalCutoutInset
+        val hPadDp = (if (uiSpacing.isExpanded) uiSpacing.sheetHorizontalPaddingDp else 14.dp) + horizontalCutoutInset
         val bodyWidthPx = with(density) { (cardWidthDp - hPadDp * 2).coerceAtLeast(80.dp).roundToPx() }
-        val headerAndChromeReserveDp = computeFootnoteChromeReserveDp(density.fontScale).dp
+        val headerAndChromeReserveDp = computeFootnoteChromeReserveDp(density.fontScale).dp +
+            if (uiSpacing.isExpanded) 8.dp else 0.dp
         val maxBodyHeightPx = with(density) { (maxCardHeight - headerAndChromeReserveDp).coerceAtLeast(72.dp).roundToPx() }
         val pagerBarHeightPx = with(density) { computeFootnotePagerBarHeightDp(density.fontScale).dp.roundToPx() }
         val paragraphGapPx = with(density) { 8.dp.roundToPx() }
@@ -543,9 +546,9 @@ internal fun ReaderFootnoteBox(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = hPadDp, vertical = 8.dp),
+                    .padding(horizontal = hPadDp, vertical = if (uiSpacing.isExpanded) 12.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(uiSpacing.buttonSpacingDp),
             ) {
                 BasicText(
                     text = headerTitle,

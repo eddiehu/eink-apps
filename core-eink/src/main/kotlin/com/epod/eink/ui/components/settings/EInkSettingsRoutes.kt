@@ -69,6 +69,7 @@ object EInkSettingsRoutes {
         onSelectCustomFontFolder: (Uri) -> Unit,
         onRescanCustomFontFolder: () -> Unit,
         onClearCustomFontFolder: () -> Unit,
+        appliedHorizontalCutoutDp: Dp = 0.dp,
     ) {
         val pickCustomFontFolder = rememberCustomFontFolderLauncher(onSelectCustomFontFolder)
         EInkUiFontPickerScreen(
@@ -88,6 +89,7 @@ object EInkSettingsRoutes {
             onPickCustomFontFolder = pickCustomFontFolder,
             onRescanCustomFontFolder = onRescanCustomFontFolder,
             onClearCustomFontFolder = onClearCustomFontFolder,
+            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
         )
     }
 
@@ -105,6 +107,7 @@ object EInkSettingsRoutes {
         cutoutOverlayMode: CutoutOverlayMode? = null,
         cutoutDiagnosticsSummary: String? = null,
         onSetCutoutOverlayMode: ((CutoutOverlayMode) -> Unit)? = null,
+        appliedHorizontalCutoutDp: Dp = 0.dp,
         extraSections: (@Composable ColumnScope.() -> Unit)? = null,
     ) {
         val eInkDisplayDiagnosticsSummary by
@@ -123,6 +126,7 @@ object EInkSettingsRoutes {
             muditaKompaktMode = appearance.muditaKompaktMode,
             onSetMuditaKompaktMode = onSetMuditaKompaktMode,
             eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
+            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
             extraSections = extraSections,
         )
     }

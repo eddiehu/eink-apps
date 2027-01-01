@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkCombinedClickable
+import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
@@ -126,10 +127,21 @@ private fun BooksGridPage(
     loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
     continueReadingBookId: String? = null,
 ) {
+    val uiSpacing = rememberResponsiveUiSpacing()
     val horizPad = if (compact) 8.dp else 10.dp
-    val colSpacing = if (compact) 8.dp else 10.dp
+    val vertPad = if (uiSpacing.isExpanded) 14.dp else 8.dp
+    val rowSpacing = if (uiSpacing.isExpanded) 14.dp else 8.dp
+    val colSpacing = when {
+        uiSpacing.isExpanded -> if (compact) 14.dp else 16.dp
+        compact -> 8.dp
+        else -> 10.dp
+    }
     val landscapeCols = columns * rows
-    val landscapeSpacing = if (compact) 6.dp else 10.dp
+    val landscapeSpacing = when {
+        uiSpacing.isExpanded -> if (compact) 10.dp else 14.dp
+        compact -> 6.dp
+        else -> 10.dp
+    }
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useSingleRow = shouldUseCompactLandscapeBookRow(
             maxWidthDp = maxWidth.value,
@@ -139,7 +151,7 @@ private fun BooksGridPage(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = horizPad, vertical = 8.dp),
+                    .padding(horizontal = horizPad, vertical = vertPad),
                 horizontalArrangement = Arrangement.spacedBy(landscapeSpacing),
             ) {
                 for (colIdx in 0 until landscapeCols) {
@@ -172,8 +184,8 @@ private fun BooksGridPage(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = horizPad, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = horizPad, vertical = vertPad),
+                verticalArrangement = Arrangement.spacedBy(rowSpacing),
             ) {
                 for (rowIdx in 0 until rows) {
                     Row(

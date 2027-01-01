@@ -3,6 +3,8 @@ package com.epod.eink.ui.components
 import androidx.compose.ui.unit.dp
 import com.epod.eink.system.CutoutEdgeInsetsPx
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EInkResponsivePaddingTest {
@@ -111,5 +113,48 @@ class EInkResponsivePaddingTest {
                 baseRowPaddingDp = 16f,
             ),
         )
+    }
+
+    @Test
+    fun `computeResponsiveUiSpacing preserves compact spacing on small screens and expands on large displays`() {
+        // Mudita Kompakt (320dp)
+        val kompakt = computeResponsiveUiSpacing(smallestScreenWidthDp = 320f, viewportWidthDp = 320f)
+        assertFalse(kompakt.isExpanded)
+        assertEquals(10.dp, kompakt.barHorizontalPaddingDp)
+        assertEquals(7.dp, kompakt.barVerticalPaddingDp)
+        assertEquals(46.dp, kompakt.barMinHeightDp)
+        assertEquals(8.dp, kompakt.buttonSpacingDp)
+        assertEquals(12.dp, kompakt.sheetHorizontalPaddingDp)
+        assertEquals(10.dp, kompakt.sheetVerticalPaddingDp)
+        assertEquals(10.dp, kompakt.sectionSpacingDp)
+        assertEquals(14.dp, kompakt.columnGapDp)
+
+        // Phone landscape (892x412 -> smallest width < 600dp) stays compact
+        assertFalse(isExpandedEInkViewport(smallestScreenWidthDp = 412f, viewportWidthDp = 892f))
+        assertEquals(kompakt, computeResponsiveUiSpacing(smallestScreenWidthDp = 412f, viewportWidthDp = 892f))
+
+        // Kompakt Preview on Boox Page / foldable host stays compact
+        assertFalse(isExpandedEInkViewport(smallestScreenWidthDp = 632f, viewportWidthDp = 632f, isKompaktPreview = true))
+        assertEquals(kompakt, computeResponsiveUiSpacing(smallestScreenWidthDp = 632f, viewportWidthDp = 632f, isKompaktPreview = true))
+
+        // Constrained split-screen pane on tablet stays compact
+        assertFalse(isExpandedEInkViewport(smallestScreenWidthDp = 632f, viewportWidthDp = 420f))
+
+        // Boox Page (632dp / 674dp) & foldable/tablet (>= 600dp) get spacious padding and button gaps
+        val booxPage = computeResponsiveUiSpacing(smallestScreenWidthDp = 632f, viewportWidthDp = 632f)
+        assertTrue(booxPage.isExpanded)
+        assertEquals(28.dp, booxPage.barHorizontalPaddingDp)
+        assertEquals(10.dp, booxPage.barVerticalPaddingDp)
+        assertEquals(52.dp, booxPage.barMinHeightDp)
+        assertEquals(12.dp, booxPage.buttonSpacingDp)
+        assertEquals(28.dp, booxPage.sheetHorizontalPaddingDp)
+        assertEquals(16.dp, booxPage.sheetVerticalPaddingDp)
+        assertEquals(14.dp, booxPage.sectionSpacingDp)
+        assertEquals(28.dp, booxPage.columnGapDp)
+
+        // Non-finite inputs fall back safely to compact
+        assertFalse(isExpandedEInkViewport(Float.NaN, 632f))
+        assertFalse(isExpandedEInkViewport(632f, Float.POSITIVE_INFINITY))
+        assertEquals(kompakt, computeResponsiveUiSpacing(Float.NaN, Float.NaN))
     }
 }

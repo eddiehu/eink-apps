@@ -87,8 +87,10 @@ fun EInkPagerBar(
     onPrev: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = Dp.Unspecified,
 ) {
     val colors = EInkTheme.colors
+    val uiSpacing = rememberResponsiveUiSpacing()
     val safeTotal = totalPages.coerceAtLeast(1)
     val safePage = currentPage.coerceIn(0, safeTotal - 1)
     val hasPrev = safePage > 0
@@ -98,7 +100,7 @@ fun EInkPagerBar(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(vertical = 7.dp),
         content = {
             if (hasPrev) {
                 EInkButton(
@@ -136,6 +138,13 @@ fun EInkPagerBar(
         },
     ) { measurables, constraints ->
         val gapPx = 6.dp.roundToPx()
+        val horizPadPx = when {
+            horizontalPadding != Dp.Unspecified && horizontalPadding.value.isFinite() ->
+                horizontalPadding.coerceAtLeast(0.dp).roundToPx()
+            uiSpacing.isExpanded && constraints.hasBoundedWidth && constraints.maxWidth >= 500.dp.roundToPx() ->
+                24.dp.roundToPx()
+            else -> 10.dp.roundToPx()
+        }
         val minContentHeightPx = maxOf(constraints.minHeight, 32.dp.roundToPx())
         val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
         val prevPlaceable = measurables.firstOrNull { it.layoutId == "prev" }?.measure(childConstraints)
@@ -144,8 +153,9 @@ fun EInkPagerBar(
 
         if (constraints.hasBoundedWidth) {
             val width = constraints.maxWidth
-            val minLabelX = if (prevPlaceable != null) prevPlaceable.width + gapPx else 0
-            val maxLabelRight = if (nextPlaceable != null) width - nextPlaceable.width - gapPx else width
+            val minLabelX = horizPadPx + if (prevPlaceable != null) prevPlaceable.width + gapPx else 0
+            val maxLabelRight = (width - horizPadPx - if (nextPlaceable != null) nextPlaceable.width + gapPx else 0)
+                .coerceAtLeast(minLabelX)
             val labelMaxWidth = (maxLabelRight - minLabelX).coerceAtLeast(1)
             val labelPlaceable = labelMeasurable.measure(childConstraints.copy(maxWidth = labelMaxWidth))
             val height = maxOf(
@@ -160,7 +170,7 @@ fun EInkPagerBar(
             )
             layout(width, height) {
                 prevPlaceable?.placeRelative(
-                    x = 0,
+                    x = horizPadPx,
                     y = (height - prevPlaceable.height) / 2,
                 )
                 labelPlaceable.placeRelative(
@@ -168,7 +178,7 @@ fun EInkPagerBar(
                     y = (height - labelPlaceable.height) / 2,
                 )
                 nextPlaceable?.placeRelative(
-                    x = width - nextPlaceable.width,
+                    x = (width - horizPadPx - nextPlaceable.width).coerceAtLeast(0),
                     y = (height - nextPlaceable.height) / 2,
                 )
             }
@@ -176,22 +186,22 @@ fun EInkPagerBar(
             val labelPlaceable = labelMeasurable.measure(childConstraints)
             val prevSlot = if (prevPlaceable != null) prevPlaceable.width + gapPx else 0
             val nextSlot = if (nextPlaceable != null) nextPlaceable.width + gapPx else 0
-            val width = maxOf(constraints.minWidth, prevSlot + labelPlaceable.width + nextSlot)
+            val width = maxOf(constraints.minWidth, horizPadPx * 2 + prevSlot + labelPlaceable.width + nextSlot)
             val height = maxOf(
                 minContentHeightPx,
                 prevPlaceable?.height ?: 0,
                 labelPlaceable.height,
                 nextPlaceable?.height ?: 0,
             )
-            val minLabelX = prevSlot
-            val maxLabelRight = width - nextSlot
+            val minLabelX = horizPadPx + prevSlot
+            val maxLabelRight = (width - horizPadPx - nextSlot).coerceAtLeast(minLabelX)
             val labelX = ((width - labelPlaceable.width) / 2).coerceIn(
                 minLabelX,
                 (maxLabelRight - labelPlaceable.width).coerceAtLeast(minLabelX),
             )
             layout(width, height) {
                 prevPlaceable?.placeRelative(
-                    x = 0,
+                    x = horizPadPx,
                     y = (height - prevPlaceable.height) / 2,
                 )
                 labelPlaceable.placeRelative(
@@ -199,7 +209,7 @@ fun EInkPagerBar(
                     y = (height - labelPlaceable.height) / 2,
                 )
                 nextPlaceable?.placeRelative(
-                    x = width - nextPlaceable.width,
+                    x = (width - horizPadPx - nextPlaceable.width).coerceAtLeast(0),
                     y = (height - nextPlaceable.height) / 2,
                 )
             }

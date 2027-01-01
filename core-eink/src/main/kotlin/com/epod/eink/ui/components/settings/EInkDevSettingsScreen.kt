@@ -3,6 +3,7 @@ package com.epod.eink.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.preview.formatActiveKompaktViewportSummary
@@ -73,6 +75,7 @@ fun EInkDevSettingsScreen(
     muditaKompaktMode: Boolean? = null,
     onSetMuditaKompaktMode: ((Boolean) -> Unit)? = null,
     eInkDisplayDiagnosticsSummary: String? = null,
+    appliedHorizontalCutoutDp: Dp = 0.dp,
     extraSections: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
@@ -97,36 +100,50 @@ fun EInkDevSettingsScreen(
     }
 
     EInkPickerHost(modifier = modifier) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.background),
         ) {
-            EInkTopBar(
-                leftContent = {
-                    EInkBackButton(
-                        label = "Dev Settings",
-                        onClick = onBack,
-                        textStyle = EInkTypography.headerTitle,
-                        contentDescription = "Back to Settings",
-                    )
-                },
+            val screenPadding = rememberResponsiveScreenPadding(
+                viewportWidthDp = maxWidth,
+                appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                baseRowPaddingDp = 14.dp,
             )
+            val uiSpacing = rememberResponsiveUiSpacing(viewportWidthDp = maxWidth)
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.TopCenter,
+            Column(
+                modifier = Modifier.fillMaxSize(),
             ) {
-                Column(
+                EInkTopBar(
+                    horizontalPadding = screenPadding.topBarHorizontalDp,
+                    leftContent = {
+                        EInkBackButton(
+                            label = "Dev Settings",
+                            onClick = onBack,
+                            textStyle = EInkTypography.headerTitle,
+                            contentDescription = "Back to Settings",
+                        )
+                    },
+                )
+
+                Box(
                     modifier = Modifier
-                        .widthIn(max = 600.dp)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 600.dp)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(
+                                horizontal = screenPadding.rowHorizontalDp,
+                                vertical = if (uiSpacing.isExpanded) 16.dp else 12.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         EInkDropdownSettingRow(
                             pickerId = "kompakt_preview",
@@ -281,4 +298,5 @@ fun EInkDevSettingsScreen(
             }
         }
     }
+}
 }

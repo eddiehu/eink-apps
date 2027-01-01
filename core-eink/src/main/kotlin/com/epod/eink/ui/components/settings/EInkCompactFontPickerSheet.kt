@@ -2,6 +2,7 @@ package com.epod.eink.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -88,113 +89,129 @@ fun EInkCompactFontPickerSheet(
     } else {
         modifier.fillMaxWidth()
     }
-    val outerModifier = if (hostedInSheet) {
-        baseModifier
+    val sheetMaxWidth = if (hostedInSheet) {
+        modifier.fillMaxWidth()
     } else {
         baseModifier
             .then(sheetShadowModifier)
             .background(sheetBg, sheetShape)
     }
 
-    Column(
-        modifier = outerModifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
+    BoxWithConstraints(
+        modifier = if (hostedInSheet) baseModifier else sheetMaxWidth,
+        contentAlignment = Alignment.TopCenter,
     ) {
-        if (style.isTonal) {
-            EInkSheetHandle()
-        } else {
-            EInkDivider(thickness = style.barDividerWidth)
-        }
+        val effectiveWidth = (maxWidth - horizontalCutoutInset * 2).coerceAtLeast(0.dp)
+        val uiSpacing = rememberResponsiveUiSpacing(viewportWidthDp = effectiveWidth)
+        val sheetHorizPad = if (uiSpacing.isExpanded) uiSpacing.sheetHorizontalPaddingDp else 12.dp
+        val headerHorizPad = if (uiSpacing.isExpanded) uiSpacing.sheetHorizontalPaddingDp else 10.dp
+        val rowHorizPad = if (uiSpacing.isExpanded) uiSpacing.sheetHorizontalPaddingDp else 14.dp
+        val contentMaxWidth = if (uiSpacing.isExpanded) 720.dp else 680.dp
+
         Column(
-            modifier = Modifier
-                .widthIn(max = 680.dp)
-                .fillMaxWidth()
-                .padding(horizontal = horizontalCutoutInset),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            FontPickerHeaderRow(
-                title = title,
-                onBack = onBack,
-                headerHeight = 36.dp,
-                minContentHeight = 30.dp,
-                horizontalPadding = 10.dp,
-                backTextStyle = EInkTypography.button,
-                shrinkTitleOnLargeScale = true,
-            )
-            EInkDivider(thickness = 1.dp)
-
-            val weightOptions = availableCompactFontWeights(resolvedActiveFont)
-            val widthRange = resolvedActiveFont.widthRange
-            FontPickerAxisRow(
-                leftLabel = "WEIGHT",
-                rightLabel = "WIDTH",
-                baseControlMinHeightDp = 32f,
-                horizontalPadding = 12.dp,
-                verticalPadding = 6.dp,
-                leftControl = { minHeight ->
-                    if (weightOptions.size > 1) {
-                        FontWeightAaToggle(
-                            weight = resolvedActiveFont.effectiveWeight(selection.weight),
-                            weightOptions = weightOptions,
-                            onToggleWeight = { nextWeight ->
-                                onSelect(selection.copy(weight = nextWeight))
-                            },
-                            minHeight = minHeight,
-                        )
-                    } else {
-                        FontWeightDisabledBox(
-                            contentDescription = "Font weight: Not available",
-                            minHeight = minHeight,
-                        )
-                    }
-                },
-                rightControl = { minHeight ->
-                    FontWidthAxisControl(
-                        widthRange = widthRange,
-                        selection = selection,
-                        onSelect = onSelect,
-                        minHeight = minHeight,
-                    )
-                },
-            )
-            EInkDivider(thickness = 1.dp)
-
-            if (maxSheetHeight != null) {
-                FontPickerGroupedList(
-                    userFonts = userFonts,
-                    activeFontId = resolvedActiveFont.id,
-                    preferredWeight = selection.weight,
-                    preferredWidthPercent = selection.widthPercent,
-                    nonEInkMode = nonEInkMode,
-                    useViewportConstraints = true,
-                    basePagedRowHeightDp = 34f,
-                    baseScrollRowHeightDp = 38f,
-                    minRowsPerPage = 1,
-                    onSelectFont = { font ->
-                        onSelect(selection.copy(fontId = font.id))
-                    },
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .fillMaxWidth(),
-                    fillAvailableHeight = false,
-                )
+            if (style.isTonal) {
+                EInkSheetHandle()
             } else {
-                FontPickerGroupedList(
-                    userFonts = userFonts,
-                    activeFontId = resolvedActiveFont.id,
-                    preferredWeight = selection.weight,
-                    preferredWidthPercent = selection.widthPercent,
-                    nonEInkMode = nonEInkMode,
-                    useViewportConstraints = false,
-                    basePagedRowHeightDp = COMPACT_PICKER_ROW_HEIGHT_DP,
-                    baseScrollRowHeightDp = 36f,
-                    minRowsPerPage = COMPACT_PICKER_ROWS_PER_PAGE,
-                    onSelectFont = { font ->
-                        onSelect(selection.copy(fontId = font.id))
-                    },
-                    unconstrainedScrollMaxHeight = 200.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                    fillAvailableHeight = false,
+                EInkDivider(thickness = style.barDividerWidth)
+            }
+            Column(
+                modifier = Modifier
+                    .widthIn(max = contentMaxWidth)
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalCutoutInset),
+            ) {
+                FontPickerHeaderRow(
+                    title = title,
+                    onBack = onBack,
+                    headerHeight = if (uiSpacing.isExpanded) 44.dp else 36.dp,
+                    minContentHeight = if (uiSpacing.isExpanded) 36.dp else 30.dp,
+                    horizontalPadding = headerHorizPad,
+                    verticalPadding = if (uiSpacing.isExpanded) 6.dp else 4.dp,
+                    itemSpacing = uiSpacing.buttonSpacingDp,
+                    backTextStyle = EInkTypography.button,
+                    shrinkTitleOnLargeScale = true,
                 )
+                EInkDivider(thickness = 1.dp)
+
+                val weightOptions = availableCompactFontWeights(resolvedActiveFont)
+                val widthRange = resolvedActiveFont.widthRange
+                FontPickerAxisRow(
+                    leftLabel = "WEIGHT",
+                    rightLabel = "WIDTH",
+                    baseControlMinHeightDp = if (uiSpacing.isExpanded) 36f else 32f,
+                    horizontalPadding = sheetHorizPad,
+                    verticalPadding = if (uiSpacing.isExpanded) 10.dp else 6.dp,
+                    leftControl = { minHeight ->
+                        if (weightOptions.size > 1) {
+                            FontWeightAaToggle(
+                                weight = resolvedActiveFont.effectiveWeight(selection.weight),
+                                weightOptions = weightOptions,
+                                onToggleWeight = { nextWeight ->
+                                    onSelect(selection.copy(weight = nextWeight))
+                                },
+                                minHeight = minHeight,
+                            )
+                        } else {
+                            FontWeightDisabledBox(
+                                contentDescription = "Font weight: Not available",
+                                minHeight = minHeight,
+                            )
+                        }
+                    },
+                    rightControl = { minHeight ->
+                        FontWidthAxisControl(
+                            widthRange = widthRange,
+                            selection = selection,
+                            onSelect = onSelect,
+                            minHeight = minHeight,
+                        )
+                    },
+                )
+                EInkDivider(thickness = 1.dp)
+
+                if (maxSheetHeight != null) {
+                    FontPickerGroupedList(
+                        userFonts = userFonts,
+                        activeFontId = resolvedActiveFont.id,
+                        preferredWeight = selection.weight,
+                        preferredWidthPercent = selection.widthPercent,
+                        nonEInkMode = nonEInkMode,
+                        useViewportConstraints = true,
+                        basePagedRowHeightDp = if (uiSpacing.isExpanded) 38f else 34f,
+                        baseScrollRowHeightDp = if (uiSpacing.isExpanded) 42f else 38f,
+                        minRowsPerPage = 1,
+                        rowHorizontalPadding = rowHorizPad,
+                        onSelectFont = { font ->
+                            onSelect(selection.copy(fontId = font.id))
+                        },
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth(),
+                        fillAvailableHeight = false,
+                    )
+                } else {
+                    FontPickerGroupedList(
+                        userFonts = userFonts,
+                        activeFontId = resolvedActiveFont.id,
+                        preferredWeight = selection.weight,
+                        preferredWidthPercent = selection.widthPercent,
+                        nonEInkMode = nonEInkMode,
+                        useViewportConstraints = false,
+                        basePagedRowHeightDp = COMPACT_PICKER_ROW_HEIGHT_DP,
+                        baseScrollRowHeightDp = 36f,
+                        minRowsPerPage = COMPACT_PICKER_ROWS_PER_PAGE,
+                        rowHorizontalPadding = rowHorizPad,
+                        onSelectFont = { font ->
+                            onSelect(selection.copy(fontId = font.id))
+                        },
+                        unconstrainedScrollMaxHeight = 200.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                        fillAvailableHeight = false,
+                    )
+                }
             }
         }
     }

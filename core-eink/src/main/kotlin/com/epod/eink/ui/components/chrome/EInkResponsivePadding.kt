@@ -10,6 +10,105 @@ import com.epod.eink.system.CutoutEdgeInsetsPx
 
 const val EINK_EXPANDED_MIN_SMALLEST_WIDTH_DP = 600f
 const val EINK_EXPANDED_MIN_EDGE_GUTTER_DP = 36f
+const val EINK_EXPANDED_SHEET_HORIZONTAL_PADDING_DP = 28f
+const val EINK_EXPANDED_SHEET_VERTICAL_PADDING_DP = 16f
+const val EINK_EXPANDED_BUTTON_SPACING_DP = 12f
+const val EINK_EXPANDED_SECTION_SPACING_DP = 14f
+const val EINK_EXPANDED_COLUMN_GAP_DP = 28f
+const val EINK_EXPANDED_BAR_VERTICAL_PADDING_DP = 10f
+const val EINK_EXPANDED_BAR_MIN_HEIGHT_DP = 52f
+
+fun isExpandedEInkViewport(
+    smallestScreenWidthDp: Float,
+    viewportWidthDp: Float = smallestScreenWidthDp,
+    isKompaktPreview: Boolean = false,
+    expandedMinSmallestWidthDp: Float = EINK_EXPANDED_MIN_SMALLEST_WIDTH_DP,
+): Boolean {
+    if (isKompaktPreview || !smallestScreenWidthDp.isFinite() || !viewportWidthDp.isFinite()) return false
+    val safeThreshold = expandedMinSmallestWidthDp.takeIf { it.isFinite() && it > 0f }
+        ?: EINK_EXPANDED_MIN_SMALLEST_WIDTH_DP
+    return smallestScreenWidthDp >= safeThreshold && viewportWidthDp >= safeThreshold
+}
+
+@Immutable
+data class ResponsiveUiSpacing(
+    val isExpanded: Boolean,
+    val barHorizontalPaddingDp: Dp,
+    val barVerticalPaddingDp: Dp,
+    val barMinHeightDp: Dp,
+    val buttonSpacingDp: Dp,
+    val sheetHorizontalPaddingDp: Dp,
+    val sheetVerticalPaddingDp: Dp,
+    val sectionSpacingDp: Dp,
+    val columnGapDp: Dp,
+)
+
+fun computeResponsiveUiSpacing(
+    smallestScreenWidthDp: Float,
+    viewportWidthDp: Float = smallestScreenWidthDp,
+    isKompaktPreview: Boolean = false,
+    expandedMinSmallestWidthDp: Float = EINK_EXPANDED_MIN_SMALLEST_WIDTH_DP,
+): ResponsiveUiSpacing {
+    val expanded = isExpandedEInkViewport(
+        smallestScreenWidthDp = smallestScreenWidthDp,
+        viewportWidthDp = viewportWidthDp,
+        isKompaktPreview = isKompaktPreview,
+        expandedMinSmallestWidthDp = expandedMinSmallestWidthDp,
+    )
+    return if (expanded) {
+        ResponsiveUiSpacing(
+            isExpanded = true,
+            barHorizontalPaddingDp = EINK_EXPANDED_SHEET_HORIZONTAL_PADDING_DP.dp,
+            barVerticalPaddingDp = EINK_EXPANDED_BAR_VERTICAL_PADDING_DP.dp,
+            barMinHeightDp = EINK_EXPANDED_BAR_MIN_HEIGHT_DP.dp,
+            buttonSpacingDp = EINK_EXPANDED_BUTTON_SPACING_DP.dp,
+            sheetHorizontalPaddingDp = EINK_EXPANDED_SHEET_HORIZONTAL_PADDING_DP.dp,
+            sheetVerticalPaddingDp = EINK_EXPANDED_SHEET_VERTICAL_PADDING_DP.dp,
+            sectionSpacingDp = EINK_EXPANDED_SECTION_SPACING_DP.dp,
+            columnGapDp = EINK_EXPANDED_COLUMN_GAP_DP.dp,
+        )
+    } else {
+        ResponsiveUiSpacing(
+            isExpanded = false,
+            barHorizontalPaddingDp = 10.dp,
+            barVerticalPaddingDp = 7.dp,
+            barMinHeightDp = 46.dp,
+            buttonSpacingDp = 8.dp,
+            sheetHorizontalPaddingDp = 12.dp,
+            sheetVerticalPaddingDp = 10.dp,
+            sectionSpacingDp = 10.dp,
+            columnGapDp = 14.dp,
+        )
+    }
+}
+
+@Composable
+fun rememberResponsiveUiSpacing(
+    viewportWidthDp: Dp = Dp.Unspecified,
+    expandedMinSmallestWidthDp: Float = EINK_EXPANDED_MIN_SMALLEST_WIDTH_DP,
+): ResponsiveUiSpacing {
+    val configuration = LocalConfiguration.current
+    val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
+    val smallestScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
+    val safeViewportWidthDp = if (viewportWidthDp != Dp.Unspecified && viewportWidthDp.value.isFinite() && viewportWidthDp.value > 0f) {
+        viewportWidthDp.value
+    } else {
+        configuration.screenWidthDp.toFloat()
+    }
+    return remember(
+        smallestScreenWidthDp,
+        safeViewportWidthDp,
+        isKompaktPreview,
+        expandedMinSmallestWidthDp,
+    ) {
+        computeResponsiveUiSpacing(
+            smallestScreenWidthDp = smallestScreenWidthDp,
+            viewportWidthDp = safeViewportWidthDp,
+            isKompaktPreview = isKompaktPreview,
+            expandedMinSmallestWidthDp = expandedMinSmallestWidthDp,
+        )
+    }
+}
 
 data class NonImmersiveCutoutInsetsPx(
     val horizontalPx: Int,

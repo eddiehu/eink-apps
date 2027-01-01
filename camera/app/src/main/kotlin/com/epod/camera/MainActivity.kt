@@ -585,6 +585,7 @@ private fun CameraAppShell(
                                     onSelectCustomFontFolder = viewModel::selectCustomFontFolder,
                                     onRescanCustomFontFolder = viewModel::rescanCustomFontFolder,
                                     onClearCustomFontFolder = viewModel::clearCustomFontFolder,
+                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                                 )
                             }
 
@@ -597,6 +598,7 @@ private fun CameraAppShell(
                                     onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
                                     onRefreshStorageStats = viewModel::refreshStorageStats,
                                     onSetMuditaKompaktMode = viewModel::setMuditaKompaktMode,
+                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                                     extraSections = {
                                         CameraRawCaptureDevSection(
                                             keepRawCaptures = state.keepRawCaptures,

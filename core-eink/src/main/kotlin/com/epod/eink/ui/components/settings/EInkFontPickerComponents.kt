@@ -241,6 +241,7 @@ internal fun FontPickerGroupedList(
     preferredWidthPercent: Int? = null,
     fillAvailableHeight: Boolean = true,
     unconstrainedScrollMaxHeight: Dp = Dp.Unspecified,
+    rowHorizontalPadding: Dp = 14.dp,
 ) {
     val density = LocalDensity.current
     val groupedItems = remember(userFonts) { buildGroupedFontPickerItems(userFonts) }
@@ -259,6 +260,7 @@ internal fun FontPickerGroupedList(
             preferredWeight = preferredWeight,
             preferredWidthPercent = preferredWidthPercent,
             rowHeight = scaledScrollRowHeight,
+            rowHorizontalPadding = rowHorizontalPadding,
             onSelectFont = onSelectFont,
             modifier = scrollModifier,
         )
@@ -299,6 +301,7 @@ internal fun FontPickerGroupedList(
                     preferredWeight = preferredWeight,
                     preferredWidthPercent = preferredWidthPercent,
                     rowHeight = scaledScrollRowHeight,
+                    rowHorizontalPadding = rowHorizontalPadding,
                     onSelectFont = onSelectFont,
                     modifier = if (fillAvailableHeight) {
                         Modifier.fillMaxSize()
@@ -340,6 +343,7 @@ internal fun FontPickerGroupedList(
                                 preferredWeight = preferredWeight,
                                 preferredWidthPercent = preferredWidthPercent,
                                 rowHeight = rowHeight,
+                                rowHorizontalPadding = rowHorizontalPadding,
                                 onSelectFont = onSelectFont,
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -361,6 +365,7 @@ internal fun FontPickerGroupedList(
                         preferredWeight = preferredWeight,
                         preferredWidthPercent = preferredWidthPercent,
                         rowHeight = rowHeight,
+                        rowHorizontalPadding = rowHorizontalPadding,
                         onSelectFont = onSelectFont,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -388,6 +393,7 @@ internal fun FontPickerGroupedList(
                                 preferredWeight = preferredWeight,
                                 preferredWidthPercent = preferredWidthPercent,
                                 rowHeight = rowHeight,
+                                rowHorizontalPadding = rowHorizontalPadding,
                                 onSelectFont = onSelectFont,
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -432,6 +438,7 @@ internal fun FontPickerGroupedList(
                     preferredWeight = preferredWeight,
                     preferredWidthPercent = preferredWidthPercent,
                     rowHeight = scaledRowHeight,
+                    rowHorizontalPadding = rowHorizontalPadding,
                     onSelectFont = onSelectFont,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -459,6 +466,7 @@ private fun ScrollableGroupedFontLazyList(
     onSelectFont: (EInkFontFamily) -> Unit,
     modifier: Modifier = Modifier,
     preferredWidthPercent: Int? = null,
+    rowHorizontalPadding: Dp = 14.dp,
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(Unit) {
@@ -486,6 +494,7 @@ private fun ScrollableGroupedFontLazyList(
                 is FontPickerListItem.SectionHeader -> FontPickerSectionHeader(
                     title = item.title,
                     isFirstOnPage = index == 0,
+                    horizontalPadding = rowHorizontalPadding,
                 )
                 is FontPickerListItem.FontEntry -> FontPickerRow(
                     font = item.font,
@@ -493,6 +502,7 @@ private fun ScrollableGroupedFontLazyList(
                     preferredWeight = preferredWeight,
                     preferredWidthPercent = preferredWidthPercent,
                     rowHeight = rowHeight,
+                    horizontalPadding = rowHorizontalPadding,
                     onClick = { onSelectFont(item.font) },
                 )
             }
@@ -509,6 +519,7 @@ private fun GroupedFontPageList(
     onSelectFont: (EInkFontFamily) -> Unit,
     modifier: Modifier = Modifier,
     preferredWidthPercent: Int? = null,
+    rowHorizontalPadding: Dp = 14.dp,
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -518,6 +529,7 @@ private fun GroupedFontPageList(
                 is FontPickerListItem.SectionHeader -> FontPickerSectionHeader(
                     title = item.title,
                     isFirstOnPage = index == 0,
+                    horizontalPadding = rowHorizontalPadding,
                 )
                 is FontPickerListItem.FontEntry -> FontPickerRow(
                     font = item.font,
@@ -525,6 +537,7 @@ private fun GroupedFontPageList(
                     preferredWeight = preferredWeight,
                     preferredWidthPercent = preferredWidthPercent,
                     rowHeight = rowHeight,
+                    horizontalPadding = rowHorizontalPadding,
                     onClick = { onSelectFont(item.font) },
                 )
             }
@@ -537,14 +550,15 @@ private fun FontPickerSectionHeader(
     title: String,
     isFirstOnPage: Boolean,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 14.dp,
 ) {
     val colors = EInkTheme.colors
     Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(
-                start = 14.dp,
-                end = 14.dp,
+                start = horizontalPadding,
+                end = horizontalPadding,
                 top = if (isFirstOnPage) 4.dp else 8.dp,
                 bottom = 2.dp,
             ),
@@ -567,6 +581,8 @@ internal fun FontPickerHeaderRow(
     horizontalPadding: Dp,
     backTextStyle: TextStyle,
     minContentHeight: Dp = 32.dp,
+    verticalPadding: Dp = 4.dp,
+    itemSpacing: Dp = 8.dp,
     shrinkTitleOnLargeScale: Boolean = false,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
@@ -575,9 +591,9 @@ internal fun FontPickerHeaderRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = headerHeight)
-            .padding(horizontal = horizontalPadding, vertical = 4.dp),
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(itemSpacing),
     ) {
         EInkBackButton(
             label = title,
@@ -1016,6 +1032,7 @@ private fun FontPickerRow(
     rowHeight: Dp,
     onClick: () -> Unit,
     preferredWidthPercent: Int? = null,
+    horizontalPadding: Dp = 14.dp,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -1044,7 +1061,7 @@ private fun FontPickerRow(
                 contentDescription = font.displayName,
                 onClick = onClick,
             )
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

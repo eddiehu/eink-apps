@@ -55,6 +55,7 @@ import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.components.EInkTextField
 import com.epod.eink.ui.components.eInkClickable
+import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.reader.backends.model.BackendCapabilities
@@ -72,6 +73,7 @@ private fun FeedBottomSheetFrame(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val uiSpacing = rememberResponsiveUiSpacing()
     if (!hostedInSheet) {
         BackHandler(enabled = true, onBack = onDismiss)
     }
@@ -91,7 +93,7 @@ private fun FeedBottomSheetFrame(
     }
     Column(
         modifier = Modifier
-            .widthIn(max = 680.dp)
+            .widthIn(max = if (uiSpacing.isExpanded) 720.dp else 680.dp)
             .fillMaxWidth()
             .imePadding()
             .then(sheetShadowModifier)
@@ -109,8 +111,11 @@ private fun FeedBottomSheetFrame(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(
+                    horizontal = uiSpacing.sheetHorizontalPaddingDp,
+                    vertical = uiSpacing.sheetVerticalPaddingDp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(uiSpacing.sectionSpacingDp),
         ) {
             content()
         }

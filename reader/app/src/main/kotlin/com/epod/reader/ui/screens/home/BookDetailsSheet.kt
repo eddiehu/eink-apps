@@ -34,6 +34,7 @@ import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkSheetHandle
+import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.components.shouldStackSettingRow
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -77,6 +78,7 @@ internal fun BookDetailsSheet(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val uiSpacing = rememberResponsiveUiSpacing()
     if (!hostedInSheet) {
         BackHandler(enabled = true, onBack = onDismiss)
     }
@@ -126,7 +128,7 @@ internal fun BookDetailsSheet(
     val sheetColumn: @Composable (Modifier) -> Unit = { colMod ->
         Column(
             modifier = colMod
-                .widthIn(max = 680.dp)
+                .widthIn(max = if (uiSpacing.isExpanded) 720.dp else 680.dp)
                 .fillMaxWidth()
                 .then(sheetShadowModifier)
                 .background(sheetBg, sheetShape)
@@ -143,13 +145,16 @@ internal fun BookDetailsSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(
+                        horizontal = uiSpacing.sheetHorizontalPaddingDp,
+                        vertical = uiSpacing.sheetVerticalPaddingDp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(uiSpacing.buttonSpacingDp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(uiSpacing.buttonSpacingDp),
                 ) {
                     Column(
                         modifier = Modifier.weight(1f),
@@ -220,11 +225,11 @@ internal fun BookDetailsSheet(
                     ) || fontScale >= 1.35f
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(uiSpacing.buttonSpacingDp),
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (uiSpacing.isExpanded) 10.dp else 6.dp),
                         ) {
                             for ((leftStatus, rightStatus) in statusRows) {
                                 BookDetailsButtonPair(
@@ -520,10 +525,11 @@ private fun BookDetailsButtonPair(
     first: @Composable (Modifier) -> Unit,
     second: @Composable (Modifier) -> Unit,
 ) {
+    val uiSpacing = rememberResponsiveUiSpacing()
     if (stacked) {
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(if (uiSpacing.isExpanded) 10.dp else 6.dp),
         ) {
             first(Modifier.fillMaxWidth())
             second(Modifier.fillMaxWidth())
@@ -531,7 +537,7 @@ private fun BookDetailsButtonPair(
     } else {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(uiSpacing.buttonSpacingDp),
         ) {
             first(Modifier.weight(1f))
             second(Modifier.weight(1f))

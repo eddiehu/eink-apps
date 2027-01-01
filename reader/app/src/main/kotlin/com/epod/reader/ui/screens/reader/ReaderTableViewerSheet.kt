@@ -58,6 +58,7 @@ import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkDirectionalSwipe
+import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -224,16 +225,20 @@ private fun TableViewerHeaderBar(
     canPinFirstColumn: Boolean,
     pinFirstColumn: Boolean,
     isTonal: Boolean,
+    isExpanded: Boolean,
     onTogglePin: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = EInkTheme.colors
     val headerBg = if (isTonal) colors.surfaceSubtle else colors.background
+    val headerHorizPad = if (isExpanded) 24.dp else 8.dp
+    val headerVertPad = if (isExpanded) 8.dp else 6.dp
+    val itemGap = if (isExpanded) 10.dp else 6.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(headerBg)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = headerHorizPad, vertical = headerVertPad),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicText(
@@ -247,7 +252,7 @@ private fun TableViewerHeaderBar(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 6.dp),
+                .padding(end = itemGap),
         )
 
         if (canPinFirstColumn) {
@@ -290,7 +295,7 @@ private fun TableViewerHeaderBar(
                     maxLines = 1,
                 )
             }
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(itemGap))
         }
 
         EInkIconButton(
@@ -355,10 +360,12 @@ private fun TableViewerOptionalBanners(
 
 internal fun computeTableViewerHeaderReserveDp(
     fontScale: Float = 1f,
+    isExpanded: Boolean = false,
 ): Float {
     val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
     val extraScale = (safeScale - 1f).coerceAtLeast(0f)
-    return 52f + 24f * extraScale
+    val baseHeight = if (isExpanded) 56f else 52f
+    return baseHeight + 24f * extraScale
 }
 
 internal fun computeTableViewerBannerReserveDp(
@@ -406,10 +413,14 @@ private fun EInkTableViewerBody(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
+            val uiSpacing = rememberResponsiveUiSpacing(viewportWidthDp = maxWidth)
             val outerHPadPx = with(density) { 8.dp.roundToPx() }
             val outerVPadPx = with(density) { 6.dp.roundToPx() }
             val headerReservePx = with(density) {
-                computeTableViewerHeaderReserveDp(fontScale = density.fontScale).dp.roundToPx()
+                computeTableViewerHeaderReserveDp(
+                    fontScale = density.fontScale,
+                    isExpanded = uiSpacing.isExpanded,
+                ).dp.roundToPx()
             }
             val hasCaption = !table.caption?.plainText?.trim()?.takeIf { it.isNotEmpty() && it != title }.isNullOrEmpty()
             val bannerReservePx = with(density) {
@@ -479,6 +490,7 @@ private fun EInkTableViewerBody(
                         canPinFirstColumn = false,
                         pinFirstColumn = pinFirstColumn,
                         isTonal = false,
+                        isExpanded = uiSpacing.isExpanded,
                         onTogglePin = {},
                         onDismiss = onDismiss,
                     )
@@ -555,6 +567,7 @@ private fun EInkTableViewerBody(
                         canPinFirstColumn = pagedLayout.canPinFirstColumn,
                         pinFirstColumn = pagedLayout.effectivePinFirstColumn,
                         isTonal = false,
+                        isExpanded = uiSpacing.isExpanded,
                         onTogglePin = onTogglePinFirstColumn,
                         onDismiss = onDismiss,
                     )
@@ -581,6 +594,7 @@ private fun EInkTableViewerBody(
                     canPinFirstColumn = pagedLayout.canPinFirstColumn,
                     pinFirstColumn = pagedLayout.effectivePinFirstColumn,
                     isTonal = false,
+                    isExpanded = uiSpacing.isExpanded,
                     onTogglePin = onTogglePinFirstColumn,
                     onDismiss = onDismiss,
                 )
@@ -828,6 +842,7 @@ private fun NonEInkTableViewerBody(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val uiSpacing = rememberResponsiveUiSpacing(viewportWidthDp = maxWidth)
         val outerHPadPx = with(density) { 8.dp.roundToPx() }
         val viewportWidthPx = (constraints.maxWidth - outerHPadPx * 2).coerceAtLeast(120)
 
@@ -881,6 +896,7 @@ private fun NonEInkTableViewerBody(
                     canPinFirstColumn = false,
                     pinFirstColumn = pinFirstColumn,
                     isTonal = true,
+                    isExpanded = uiSpacing.isExpanded,
                     onTogglePin = {},
                     onDismiss = onDismiss,
                 )
@@ -929,6 +945,7 @@ private fun NonEInkTableViewerBody(
                 canPinFirstColumn = gridModel.canPinFirstColumn,
                 pinFirstColumn = effectivePin,
                 isTonal = true,
+                isExpanded = uiSpacing.isExpanded,
                 onTogglePin = onTogglePinFirstColumn,
                 onDismiss = onDismiss,
             )

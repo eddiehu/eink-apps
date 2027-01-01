@@ -63,6 +63,7 @@ import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkPagerBar
 import com.epod.eink.ui.components.EInkSheetHandle
+import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.computePagerBarReserveDp
 import com.epod.eink.ui.components.eInkHorizontalSwipe
@@ -119,6 +120,7 @@ internal fun XRayModalSheetBackdrop(
         modifier = boxModifier,
         contentAlignment = Alignment.BottomCenter,
     ) {
+        val uiSpacing = rememberResponsiveUiSpacing(viewportWidthDp = maxWidth)
         val safeMaxCardHeight = (maxHeight * 0.82f)
             .coerceIn(minOf(240.dp, maxHeight), maxHeight)
             .coerceAtLeast(1.dp)
@@ -128,7 +130,8 @@ internal fun XRayModalSheetBackdrop(
             maxWidth
         }
         val cardWidthDp = minOf(availableWidthDp, 680.dp)
-        val hPadDp = if (hostedInSheet) 14.dp else 14.dp + horizontalCutoutInset
+        val baseHPadDp = if (uiSpacing.isExpanded) uiSpacing.sheetHorizontalPaddingDp else 14.dp
+        val hPadDp = if (hostedInSheet) baseHPadDp else baseHPadDp + horizontalCutoutInset
         content(safeMaxCardHeight, cardWidthDp, hPadDp)
     }
 }

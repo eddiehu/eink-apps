@@ -865,6 +865,7 @@ private fun ReaderAppShell(
                             onSelectCustomFontFolder = viewModel::selectCustomFontFolder,
                             onRescanCustomFontFolder = viewModel::rescanCustomFontFolder,
                             onClearCustomFontFolder = viewModel::clearCustomFontFolder,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
 
@@ -881,6 +882,7 @@ private fun ReaderAppShell(
                             cutoutOverlayMode = state.cutoutOverlayMode,
                             cutoutDiagnosticsSummary = formatCutoutDiagnosticsSummary(cutoutState.snapshot),
                             onSetCutoutOverlayMode = viewModel::setCutoutOverlayMode,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
                 }

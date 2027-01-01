@@ -419,6 +419,7 @@ private fun PodcastsAppShell(
                                     onSelectCustomFontFolder = viewModel::selectCustomFontFolder,
                                     onRescanCustomFontFolder = viewModel::rescanCustomFontFolder,
                                     onClearCustomFontFolder = viewModel::clearCustomFontFolder,
+                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                                 )
                             }
 
@@ -434,6 +435,7 @@ private fun PodcastsAppShell(
                                     onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
                                     onRefreshStorageStats = viewModel::refreshStorageStats,
                                     onSetMuditaKompaktMode = viewModel::setMuditaKompaktMode,
+                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                                 )
                             }
                         }
@@ -544,6 +546,7 @@ private fun PodcastsAppShell(
                             onSelectCustomFontFolder = viewModel::selectCustomFontFolder,
                             onRescanCustomFontFolder = viewModel::rescanCustomFontFolder,
                             onClearCustomFontFolder = viewModel::clearCustomFontFolder,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
 
@@ -559,6 +562,7 @@ private fun PodcastsAppShell(
                             onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
                             onRefreshStorageStats = viewModel::refreshStorageStats,
                             onSetMuditaKompaktMode = viewModel::setMuditaKompaktMode,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
                 }

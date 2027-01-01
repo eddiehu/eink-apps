@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.CloseCrossGlyph
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
@@ -125,8 +126,9 @@ internal fun ReaderImageAltBox(
     ) {
         val maxViewportH = maxHeight
         val maxViewportW = maxWidth
+        val uiSpacing = rememberResponsiveUiSpacing(viewportWidthDp = maxViewportW)
         val maxCardHeight = (maxViewportH * 0.52f).coerceIn(180.dp, 360.dp)
-        val hPadDp = 14.dp + horizontalCutoutInset
+        val hPadDp = (if (uiSpacing.isExpanded) uiSpacing.sheetHorizontalPaddingDp else 14.dp) + horizontalCutoutInset
         val shape = if (style.isTonal) RoundedCornerShape(14.dp) else RectangleShape
         val cardSurfaceColor = if (style.isTonal) colors.surfaceElevated else colors.background
         val topBorderColor = if (style.isTonal) colors.border else colors.ink
@@ -180,9 +182,9 @@ internal fun ReaderImageAltBox(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = hPadDp, vertical = 8.dp),
+                    .padding(horizontal = hPadDp, vertical = if (uiSpacing.isExpanded) 12.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(uiSpacing.buttonSpacingDp),
             ) {
                 BasicText(
                     text = "Alt text",
@@ -212,8 +214,8 @@ internal fun ReaderImageAltBox(
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .verticalScroll(scrollState)
-                    .padding(horizontal = hPadDp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = hPadDp, vertical = uiSpacing.sheetVerticalPaddingDp),
+                verticalArrangement = Arrangement.spacedBy(uiSpacing.buttonSpacingDp),
             ) {
                 CompositionLocalProvider(LocalDensity provides readingDensity) {
                     BasicText(

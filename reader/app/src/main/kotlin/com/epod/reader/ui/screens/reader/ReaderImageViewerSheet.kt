@@ -101,6 +101,7 @@ import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkDirectionalSwipe
+import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
@@ -276,7 +277,7 @@ internal fun ReaderImageViewerSheet(
     val effectiveIntrinsicDims: Pair<Int, Int>? =
         upgradedImage?.let { it.widthPx to it.heightPx } ?: resolvedIntrinsicDims
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .pointerInput(Unit) {
@@ -286,6 +287,8 @@ internal fun ReaderImageViewerSheet(
                 detectDragGestures { change, _ -> change.consume() }
             },
     ) {
+        val effectiveViewportWidth = (maxWidth - horizontalCutoutInset * 2).coerceAtLeast(0.dp)
+        val isExpanded = rememberResponsiveUiSpacing(viewportWidthDp = effectiveViewportWidth).isExpanded
         if (!nonEInkMode || !style.isTonal) {
             EInkImageViewerBody(
                 image = image,
@@ -298,6 +301,7 @@ internal fun ReaderImageViewerSheet(
                 topCutoutInset = topCutoutInset,
                 horizontalCutoutInset = horizontalCutoutInset,
                 bottomCutoutInset = bottomCutoutInset,
+                isExpanded = isExpanded,
                 computeLayoutAsync = computeLayoutAsync,
                 gutterResolver = gutterResolver,
                 formatting = formatting,
@@ -323,6 +327,7 @@ internal fun ReaderImageViewerSheet(
                 topCutoutInset = topCutoutInset,
                 horizontalCutoutInset = horizontalCutoutInset,
                 bottomCutoutInset = bottomCutoutInset,
+                isExpanded = isExpanded,
                 formatting = formatting,
                 readingFontSelection = readingFontSelection,
                 userFonts = userFonts,
@@ -344,12 +349,16 @@ private fun ImageViewerHeaderBar(
     isTonal: Boolean,
     topCutoutInset: Dp,
     horizontalCutoutInset: Dp,
+    isExpanded: Boolean,
     onDismiss: () -> Unit,
     headerModifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
     val headerBg = if (isTonal) colors.surfaceSubtle else colors.background
     val controlShape = if (isTonal) RoundedCornerShape(6.dp) else RoundedCornerShape(0.dp)
+    val headerHorizPad = if (isExpanded) 24.dp else 8.dp
+    val headerVertPad = if (isExpanded) 8.dp else 6.dp
+    val headerGap = if (isExpanded) 10.dp else 6.dp
     Box(
         modifier = headerModifier
             .fillMaxWidth()
@@ -363,7 +372,7 @@ private fun ImageViewerHeaderBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = headerHorizPad, vertical = headerVertPad),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BasicText(
@@ -377,7 +386,7 @@ private fun ImageViewerHeaderBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 6.dp)
+                    .padding(end = headerGap)
                     .testTag("image_viewer_header_title"),
             )
 
@@ -521,6 +530,7 @@ private fun EInkImageViewerBody(
     topCutoutInset: Dp,
     horizontalCutoutInset: Dp,
     bottomCutoutInset: Dp,
+    isExpanded: Boolean,
     computeLayoutAsync: Boolean,
     gutterResolver: ImageGutterResolver?,
     formatting: ReaderFormatting,
@@ -573,6 +583,7 @@ private fun EInkImageViewerBody(
             isTonal = false,
             topCutoutInset = topCutoutInset,
             horizontalCutoutInset = horizontalCutoutInset,
+            isExpanded = isExpanded,
             onDismiss = onDismiss,
             headerModifier = Modifier.eInkDirectionalSwipe(onSwipeDown = onDismiss),
         )
@@ -584,7 +595,7 @@ private fun EInkImageViewerBody(
         ) {
             val hPadPx = with(density) { (4.dp + horizontalCutoutInset).roundToPx() }
             val vPadPx = with(density) { 4.dp.roundToPx() }
-            val pagerReservePx = with(density) { 44.dp.roundToPx() }
+            val pagerReservePx = with(density) { (if (isExpanded) 50.dp else 44.dp).roundToPx() }
             val viewportWidthPx = (constraints.maxWidth - hPadPx * 2).coerceAtLeast(120)
             val viewportHeightPx = (constraints.maxHeight - vPadPx * 2 - pagerReservePx).coerceAtLeast(120)
 
@@ -951,6 +962,7 @@ private fun EInkImageViewerBody(
                         zoomLabel = zoomMode.label,
                         onCycleZoom = cycleZoomMode,
                         horizontalCutoutInset = horizontalCutoutInset,
+                        isExpanded = isExpanded,
                     )
                     EInkDivider(thickness = 1.dp)
                     ImageViewerPagerAndZoomRow(
@@ -964,6 +976,7 @@ private fun EInkImageViewerBody(
                         zoomLabel = null,
                         onCycleZoom = null,
                         horizontalCutoutInset = horizontalCutoutInset,
+                        isExpanded = isExpanded,
                     )
                 } else {
                     val isMultiPage = grid.rowCount > 1 || grid.colCount > 1
@@ -993,6 +1006,7 @@ private fun EInkImageViewerBody(
                         zoomLabel = zoomMode.label,
                         onCycleZoom = cycleZoomMode,
                         horizontalCutoutInset = horizontalCutoutInset,
+                        isExpanded = isExpanded,
                     )
                 }
             }
@@ -1012,21 +1026,24 @@ private fun ImageViewerPagerAndZoomRow(
     zoomLabel: String?,
     onCycleZoom: (() -> Unit)?,
     horizontalCutoutInset: Dp,
+    isExpanded: Boolean,
 ) {
     val colors = EInkTheme.colors
     val isTonal = EInkTheme.style.isTonal
     val buttonShape = if (isTonal) RoundedCornerShape(6.dp) else RectangleShape
+    val rowHorizPad = if (isExpanded) 24.dp else 8.dp
+    val buttonGap = if (isExpanded) 10.dp else 6.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(38.dp)
-            .padding(horizontal = 8.dp + horizontalCutoutInset),
+            .height(if (isExpanded) 44.dp else 38.dp)
+            .padding(horizontal = rowHorizPad + horizontalCutoutInset),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(buttonGap),
         ) {
             EInkIconButton(
                 contentDescription = prevContentDescription,
@@ -1108,6 +1125,7 @@ private fun NonEInkImageViewerBody(
     topCutoutInset: Dp,
     horizontalCutoutInset: Dp,
     bottomCutoutInset: Dp,
+    isExpanded: Boolean,
     formatting: ReaderFormatting,
     readingFontSelection: EInkFontSelection,
     userFonts: List<EInkFontFamily>,
@@ -1346,6 +1364,7 @@ private fun NonEInkImageViewerBody(
                 isTonal = true,
                 topCutoutInset = topCutoutInset,
                 horizontalCutoutInset = horizontalCutoutInset,
+                isExpanded = isExpanded,
                 onDismiss = onDismiss,
                 headerModifier = headerDragModifier,
             )

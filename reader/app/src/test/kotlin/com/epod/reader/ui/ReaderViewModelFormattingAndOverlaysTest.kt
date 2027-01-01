@@ -74,7 +74,9 @@ import com.epod.reader.ui.screens.extractBatteryPercent
 import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.ui.screens.resolveFinalPageActionBarHeightDp
 import com.epod.reader.ui.screens.resolveFinalPageFooterReserveDp
+import com.epod.reader.ui.screens.computeFormattingSheetLayoutMetrics
 import com.epod.reader.ui.screens.resolveReaderTopBarActionSpacingDp
+import com.epod.reader.ui.screens.resolveReaderTopBarLayoutMetrics
 import com.epod.reader.ui.screens.resolveShareableArticleUrl
 import com.epod.reader.ui.screens.shouldShowFetchFullArticle
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
@@ -463,6 +465,90 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         )
         assertEquals(4, bookNoTocCount)
         assertEquals(8, resolveReaderTopBarActionSpacingDp(bookNoTocCount))
+
+        // Expanded large-screen displays (e.g. Boox Page >= 600dp) get extra edge padding and button spacing
+        val compactBookMetrics = resolveReaderTopBarLayoutMetrics(
+            visibleActionCount = bookActionCount,
+            isBookDoc = true,
+            isExpanded = false,
+        )
+        assertEquals(6, compactBookMetrics.horizontalPaddingDp)
+        assertEquals(6, compactBookMetrics.verticalPaddingDp)
+        assertEquals(36, compactBookMetrics.buttonSizeDp)
+        assertEquals(4, compactBookMetrics.buttonSpacingDp)
+
+        val expandedBookMetrics = resolveReaderTopBarLayoutMetrics(
+            visibleActionCount = bookActionCount,
+            isBookDoc = true,
+            isExpanded = true,
+        )
+        assertEquals(28, expandedBookMetrics.horizontalPaddingDp)
+        assertEquals(10, expandedBookMetrics.verticalPaddingDp)
+        assertEquals(40, expandedBookMetrics.buttonSizeDp)
+        assertEquals(12, expandedBookMetrics.buttonSpacingDp)
+        assertEquals(12, resolveReaderTopBarActionSpacingDp(bookActionCount, isExpanded = true))
+        val expandedBookTotalWidthDp =
+            expandedBookMetrics.horizontalPaddingDp * 2 +
+                expandedBookMetrics.buttonSizeDp +
+                expandedBookMetrics.backSpacerWidthDp +
+                4 * expandedBookMetrics.buttonSizeDp +
+                4 * expandedBookMetrics.buttonSpacingDp +
+                115 // generous status button budget at 140% scale
+        assertTrue(
+            "Expected expanded 5-action book bar <= 600dp, was $expandedBookTotalWidthDp",
+            expandedBookTotalWidthDp <= 600,
+        )
+
+        // FormattingSheet stays compact on small screens and expands on large displays
+        val compactFormatting = computeFormattingSheetLayoutMetrics(
+            sheetMaxWidthDp = 320f,
+            isExpanded = false,
+            fontScale = 1f,
+        )
+        assertFalse(compactFormatting.useTwoColumns)
+        assertEquals(12f, compactFormatting.horizontalPaddingDp, 0.01f)
+        assertEquals(8f, compactFormatting.verticalPaddingDp, 0.01f)
+        assertEquals(5f, compactFormatting.rowSpacingDp, 0.01f)
+        assertEquals(4f, compactFormatting.stepperSpacingDp, 0.01f)
+
+        val compactLandscapeFormatting = computeFormattingSheetLayoutMetrics(
+            sheetMaxWidthDp = 640f,
+            isExpanded = false,
+            fontScale = 1f,
+        )
+        assertTrue(compactLandscapeFormatting.useTwoColumns)
+        assertEquals(12f, compactLandscapeFormatting.horizontalPaddingDp, 0.01f)
+        assertEquals(14f, compactLandscapeFormatting.columnGapDp, 0.01f)
+
+        val expandedFormatting = computeFormattingSheetLayoutMetrics(
+            sheetMaxWidthDp = 632f,
+            isExpanded = true,
+            fontScale = 1f,
+        )
+        assertTrue(expandedFormatting.useTwoColumns)
+        assertEquals(28f, expandedFormatting.horizontalPaddingDp, 0.01f)
+        assertEquals(16f, expandedFormatting.verticalPaddingDp, 0.01f)
+        assertEquals(12f, expandedFormatting.rowSpacingDp, 0.01f)
+        assertEquals(28f, expandedFormatting.columnGapDp, 0.01f)
+        assertEquals(36f, expandedFormatting.rowMinHeightDp, 0.01f)
+        assertEquals(36f, expandedFormatting.segmentedToggleMinHeightDp, 0.01f)
+        assertEquals(8f, expandedFormatting.stepperSpacingDp, 0.01f)
+        assertEquals(36f, expandedFormatting.stepperButtonMinWidthDp, 0.01f)
+        assertEquals(136f, expandedFormatting.controlMaxWidthDp, 0.01f)
+
+        // Expanded 600dp at 140% fontScale tightens horizontal gutter so stepper values never clip
+        val expandedLargeScale = computeFormattingSheetLayoutMetrics(
+            sheetMaxWidthDp = 600f,
+            isExpanded = true,
+            fontScale = 1.4f,
+        )
+        assertTrue(expandedLargeScale.useTwoColumns)
+        assertEquals(18f, expandedLargeScale.horizontalPaddingDp, 0.01f)
+        assertEquals(16f, expandedLargeScale.columnGapDp, 0.01f)
+        assertEquals(16f, expandedLargeScale.verticalPaddingDp, 0.01f)
+        assertEquals(12f, expandedLargeScale.rowSpacingDp, 0.01f)
+        assertEquals(4f, expandedLargeScale.stepperSpacingDp, 0.01f)
+        assertEquals(30f, expandedLargeScale.stepperButtonMinWidthDp, 0.01f)
 
         assertEquals(56, resolveFinalPageFooterReserveDp(showFetchFullArticle = true))
         assertEquals(56, resolveFinalPageFooterReserveDp(showFetchFullArticle = false))

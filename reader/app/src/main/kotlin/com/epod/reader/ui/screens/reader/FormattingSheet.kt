@@ -54,6 +54,7 @@ import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.components.LocalEInkPickerState
 import com.epod.eink.ui.components.LocalEInkRouteActive
 import com.epod.eink.ui.components.formatReaderFontTitle
+import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
@@ -73,6 +74,23 @@ import com.epod.reader.ui.components.ThemeDaySunGlyph
 import com.epod.reader.ui.components.ThemeNightMoonGlyph
 
 internal const val FORMATTING_CONTROL_MAX_WIDTH_DP = 120f
+internal const val FORMATTING_EXPANDED_CONTROL_MAX_WIDTH_DP = 136f
+
+internal data class FormattingSheetLayoutMetrics(
+    val useTwoColumns: Boolean,
+    val maxContentWidthDp: Float,
+    val horizontalPaddingDp: Float,
+    val verticalPaddingDp: Float,
+    val rowSpacingDp: Float,
+    val columnGapDp: Float,
+    val labelToControlGapDp: Float,
+    val rowMinHeightDp: Float,
+    val segmentedToggleMinHeightDp: Float,
+    val labelMinWidthDp: Float,
+    val controlMaxWidthDp: Float,
+    val stepperSpacingDp: Float,
+    val stepperButtonMinWidthDp: Float,
+)
 
 internal fun computeFormattingControlMaxWidthDp(
     baseMaxWidthDp: Float = FORMATTING_CONTROL_MAX_WIDTH_DP,
@@ -81,6 +99,79 @@ internal fun computeFormattingControlMaxWidthDp(
     val safeBase = baseMaxWidthDp.takeIf { it.isFinite() && it > 0f } ?: FORMATTING_CONTROL_MAX_WIDTH_DP
     val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceIn(1f, 1.35f)
     return safeBase * safeScale
+}
+
+internal fun computeFormattingSheetLayoutMetrics(
+    sheetMaxWidthDp: Float,
+    isExpanded: Boolean,
+    fontScale: Float = 1f,
+): FormattingSheetLayoutMetrics {
+    val safeWidth = sheetMaxWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
+    val useTwoColumns = safeWidth >= 600f
+    val tightenHorizontalForLargeScale = safeScale > 1.2f && safeWidth < 720f
+    return when {
+        useTwoColumns && isExpanded && tightenHorizontalForLargeScale -> FormattingSheetLayoutMetrics(
+            useTwoColumns = true,
+            maxContentWidthDp = 720f,
+            horizontalPaddingDp = 18f,
+            verticalPaddingDp = 16f,
+            rowSpacingDp = 12f,
+            columnGapDp = 16f,
+            labelToControlGapDp = 8f,
+            rowMinHeightDp = 36f,
+            segmentedToggleMinHeightDp = 36f,
+            labelMinWidthDp = 76f,
+            controlMaxWidthDp = computeFormattingControlMaxWidthDp(FORMATTING_CONTROL_MAX_WIDTH_DP, safeScale),
+            stepperSpacingDp = 4f,
+            stepperButtonMinWidthDp = 30f,
+        )
+        useTwoColumns && isExpanded -> FormattingSheetLayoutMetrics(
+            useTwoColumns = true,
+            maxContentWidthDp = 720f,
+            horizontalPaddingDp = 28f,
+            verticalPaddingDp = 16f,
+            rowSpacingDp = 12f,
+            columnGapDp = 28f,
+            labelToControlGapDp = 12f,
+            rowMinHeightDp = 36f,
+            segmentedToggleMinHeightDp = 36f,
+            labelMinWidthDp = 76f,
+            controlMaxWidthDp = computeFormattingControlMaxWidthDp(FORMATTING_EXPANDED_CONTROL_MAX_WIDTH_DP, safeScale),
+            stepperSpacingDp = 8f,
+            stepperButtonMinWidthDp = 36f,
+        )
+        useTwoColumns -> FormattingSheetLayoutMetrics(
+            useTwoColumns = true,
+            maxContentWidthDp = 680f,
+            horizontalPaddingDp = 12f,
+            verticalPaddingDp = 8f,
+            rowSpacingDp = 6f,
+            columnGapDp = 14f,
+            labelToControlGapDp = 8f,
+            rowMinHeightDp = 32f,
+            segmentedToggleMinHeightDp = 30f,
+            labelMinWidthDp = 76f,
+            controlMaxWidthDp = computeFormattingControlMaxWidthDp(FORMATTING_CONTROL_MAX_WIDTH_DP, safeScale),
+            stepperSpacingDp = 4f,
+            stepperButtonMinWidthDp = 30f,
+        )
+        else -> FormattingSheetLayoutMetrics(
+            useTwoColumns = false,
+            maxContentWidthDp = 680f,
+            horizontalPaddingDp = 12f,
+            verticalPaddingDp = 8f,
+            rowSpacingDp = 5f,
+            columnGapDp = 14f,
+            labelToControlGapDp = 8f,
+            rowMinHeightDp = 30f,
+            segmentedToggleMinHeightDp = 30f,
+            labelMinWidthDp = 78f,
+            controlMaxWidthDp = computeFormattingControlMaxWidthDp(FORMATTING_CONTROL_MAX_WIDTH_DP, safeScale),
+            stepperSpacingDp = 4f,
+            stepperButtonMinWidthDp = 30f,
+        )
+    }
 }
 
 @Composable
@@ -214,14 +305,26 @@ fun FormattingSheet(
                 contentAlignment = Alignment.Center,
             ) {
                 val sheetMaxWidth = maxWidth
-                val useTwoColumns = sheetMaxWidth >= 600.dp
-                val rowMinHeight = if (useTwoColumns) 32.dp else 30.dp
-                val labelMinWidth = if (useTwoColumns) 76.dp else 78.dp
-                val rowSpacing = if (useTwoColumns) 6.dp else 5.dp
-                val verticalPadding = 8.dp
+                val uiSpacing = rememberResponsiveUiSpacing(viewportWidthDp = sheetMaxWidth)
                 val density = LocalDensity.current
                 val fontScale = density.fontScale
-                val controlMaxWidth = computeFormattingControlMaxWidthDp(FORMATTING_CONTROL_MAX_WIDTH_DP, fontScale).dp
+                val layoutMetrics = computeFormattingSheetLayoutMetrics(
+                    sheetMaxWidthDp = sheetMaxWidth.value,
+                    isExpanded = uiSpacing.isExpanded,
+                    fontScale = fontScale,
+                )
+                val useTwoColumns = layoutMetrics.useTwoColumns
+                val rowMinHeight = layoutMetrics.rowMinHeightDp.dp
+                val segmentedToggleMinHeight = layoutMetrics.segmentedToggleMinHeightDp.dp
+                val labelMinWidth = layoutMetrics.labelMinWidthDp.dp
+                val rowSpacing = layoutMetrics.rowSpacingDp.dp
+                val verticalPadding = layoutMetrics.verticalPaddingDp.dp
+                val horizontalPadding = layoutMetrics.horizontalPaddingDp.dp
+                val columnGap = layoutMetrics.columnGapDp.dp
+                val labelToControlGap = layoutMetrics.labelToControlGapDp.dp
+                val stepperSpacing = layoutMetrics.stepperSpacingDp.dp
+                val stepperButtonMinWidth = layoutMetrics.stepperButtonMinWidthDp.dp
+                val controlMaxWidth = layoutMetrics.controlMaxWidthDp.dp
 
                 val fontSummary = formatFontSelectionSummary(
                     selection = readingFontSelection,
@@ -270,6 +373,8 @@ fun FormattingSheet(
                         onDecrement = { onSetFontSizeSp(formatting.fontSizeSp - 2) },
                         onIncrement = { onSetFontSizeSp(formatting.fontSizeSp + 2) },
                         minHeight = rowMinHeight,
+                        buttonSpacing = stepperSpacing,
+                        buttonMinWidth = stepperButtonMinWidth,
                         modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
@@ -292,6 +397,8 @@ fun FormattingSheet(
                             )
                         },
                         minHeight = rowMinHeight,
+                        buttonSpacing = stepperSpacing,
+                        buttonMinWidth = stepperButtonMinWidth,
                         modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
@@ -314,6 +421,8 @@ fun FormattingSheet(
                             )
                         },
                         minHeight = rowMinHeight,
+                        buttonSpacing = stepperSpacing,
+                        buttonMinWidth = stepperButtonMinWidth,
                         modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
@@ -336,6 +445,8 @@ fun FormattingSheet(
                             )
                         },
                         minHeight = rowMinHeight,
+                        buttonSpacing = stepperSpacing,
+                        buttonMinWidth = stepperButtonMinWidth,
                         modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
@@ -354,7 +465,7 @@ fun FormattingSheet(
                         ),
                         selectedIndex = if (formatting.justified) 1 else 0,
                         onSelect = { idx -> onSetJustified(idx == 1) },
-                        minHeight = 30.dp,
+                        minHeight = segmentedToggleMinHeight,
                         modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
@@ -389,7 +500,7 @@ fun FormattingSheet(
                                 },
                             )
                         },
-                        minHeight = 30.dp,
+                        minHeight = segmentedToggleMinHeight,
                         modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
@@ -447,7 +558,7 @@ fun FormattingSheet(
                         ),
                         selectedIndex = if (formatting.dualPane) 1 else 0,
                         onSelect = { idx -> onSetDualPane(idx == 1) },
-                        minHeight = 30.dp,
+                        minHeight = segmentedToggleMinHeight,
                         modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
@@ -517,23 +628,29 @@ fun FormattingSheet(
                 val uniformLabelWidth = maxOf(measuredMaxLabelWidth, labelMinWidth)
 
                 if (useTwoColumns) {
+                    val effectiveTwoColWidth = minOf(sheetMaxWidth, layoutMetrics.maxContentWidthDp.dp)
+                    val perColumnWidth = (effectiveTwoColWidth - horizontalPadding * 2 - columnGap) / 2f
+                    val availableTwoColControl = perColumnWidth - uniformLabelWidth - labelToControlGap
+                    val stackTwoColRows = availableTwoColControl < 132.dp
                     Column(
                         modifier = Modifier
-                            .widthIn(max = 680.dp)
+                            .widthIn(max = layoutMetrics.maxContentWidthDp.dp)
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = verticalPadding),
+                            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
                         verticalArrangement = Arrangement.spacedBy(rowSpacing),
                     ) {
                         for (pair in activeItems.chunked(2)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(columnGap),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 val (leftLabel, leftControl) = pair[0]
                                 FormattingRow(
                                     label = leftLabel,
                                     labelWidth = uniformLabelWidth,
+                                    labelToControlGap = labelToControlGap,
+                                    stackVertically = stackTwoColRows,
                                     modifier = Modifier.weight(1f),
                                     control = leftControl,
                                 )
@@ -542,6 +659,8 @@ fun FormattingSheet(
                                     FormattingRow(
                                         label = rightLabel,
                                         labelWidth = uniformLabelWidth,
+                                        labelToControlGap = labelToControlGap,
+                                        stackVertically = stackTwoColRows,
                                         modifier = Modifier.weight(1f),
                                         control = rightControl,
                                     )
@@ -564,15 +683,16 @@ fun FormattingSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = verticalPadding),
+                            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
                         verticalArrangement = Arrangement.spacedBy(rowSpacing),
                     ) {
-                        val availableControlWidth = sheetMaxWidth - 24.dp - 8.dp - uniformLabelWidth
+                        val availableControlWidth = sheetMaxWidth - horizontalPadding * 2 - labelToControlGap - uniformLabelWidth
                         val stackRows = shouldStackFormattingRow(availableControlWidth.value)
                         for ((label, control) in activeItems) {
                             FormattingRow(
                                 label = label,
                                 labelWidth = uniformLabelWidth,
+                                labelToControlGap = labelToControlGap,
                                 stackVertically = stackRows,
                                 control = control,
                             )
@@ -604,12 +724,14 @@ private fun FormattingStepper(
     onIncrement: () -> Unit,
     minHeight: Dp,
     modifier: Modifier = Modifier,
+    buttonSpacing: Dp = 4.dp,
+    buttonMinWidth: Dp = 30.dp,
 ) {
     val colors = EInkTheme.colors
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(buttonSpacing),
     ) {
         EInkButton(
             text = "-",
@@ -618,7 +740,7 @@ private fun FormattingStepper(
             enabled = canDecrement,
             minHeight = minHeight,
             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 30.dp),
+            modifier = Modifier.defaultMinSize(minWidth = buttonMinWidth),
         )
         BasicText(
             text = valueText,
@@ -637,7 +759,7 @@ private fun FormattingStepper(
             enabled = canIncrement,
             minHeight = minHeight,
             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 30.dp),
+            modifier = Modifier.defaultMinSize(minWidth = buttonMinWidth),
         )
     }
 }
@@ -650,6 +772,7 @@ private fun FormattingRow(
     label: String,
     labelWidth: Dp,
     modifier: Modifier = Modifier,
+    labelToControlGap: Dp = 8.dp,
     stackVertically: Boolean = false,
     control: @Composable (isStacked: Boolean) -> Unit,
 ) {
@@ -676,7 +799,7 @@ private fun FormattingRow(
         Row(
             modifier = modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(labelToControlGap),
         ) {
             BasicText(
                 text = label,
@@ -754,46 +877,6 @@ private fun BookPublisherStylesSubSheet(
     onBack: () -> Unit,
 ) {
     val style = EInkTheme.style
-    if (style.isTonal) {
-        EInkSheetHandle()
-    } else {
-        EInkDivider(thickness = style.barDividerWidth)
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 36.dp)
-            .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        EInkBackButton(
-            label = "Book Styles",
-            onClick = onBack,
-            textStyle = EInkTypography.button,
-            modifier = Modifier.weight(1f),
-        )
-        if (hasBookStyleOverride) {
-            EInkButton(
-                text = "Reset",
-                onClick = onReset,
-                minHeight = 28.dp,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-            )
-        }
-        EInkButton(
-            text = if (options.allDisabled) "All On" else "All Off",
-            onClick = {
-                onChange(
-                    if (options.allDisabled) PublisherStyleOptions.ALL_ON else PublisherStyleOptions.ALL_OFF,
-                )
-            },
-            minHeight = 28.dp,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-        )
-    }
-    EInkDivider(thickness = 1.dp)
-
     val toggleItems = listOf<Triple<String, Boolean, (Boolean) -> Unit>>(
         Triple("Text sizing", options.textSizing) { onChange(options.copy(textSizing = it)) },
         Triple("Text case", options.textTransform) { onChange(options.copy(textTransform = it)) },
@@ -805,65 +888,124 @@ private fun BookPublisherStylesSubSheet(
         Triple("Image sizing", options.imageSizing) { onChange(options.copy(imageSizing = it)) },
     )
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = horizontalCutoutInset),
-        contentAlignment = Alignment.Center,
-    ) {
-        val useTwoColumns = maxWidth >= 600.dp
-        if (useTwoColumns) {
-            Column(
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val effectiveWidth = (maxWidth - horizontalCutoutInset * 2).coerceAtLeast(0.dp)
+        val uiSpacing = rememberResponsiveUiSpacing(viewportWidthDp = effectiveWidth)
+        val useTwoColumns = effectiveWidth >= 600.dp
+        val isExpandedLayout = useTwoColumns && uiSpacing.isExpanded
+        val headerHorizPad = if (isExpandedLayout) uiSpacing.sheetHorizontalPaddingDp else 10.dp
+        val headerVertPad = if (isExpandedLayout) 8.dp else 4.dp
+        val headerMinHeight = if (isExpandedLayout) 44.dp else 36.dp
+        val headerActionSpacing = if (isExpandedLayout) 12.dp else 6.dp
+        val headerBtnMinHeight = if (isExpandedLayout) 32.dp else 28.dp
+        val bodyHorizPad = if (isExpandedLayout) uiSpacing.sheetHorizontalPaddingDp else 12.dp
+        val bodyVertPad = if (isExpandedLayout) uiSpacing.sheetVerticalPaddingDp else 8.dp
+        val bodyRowGap = if (isExpandedLayout) 12.dp else if (useTwoColumns) 6.dp else 5.dp
+        val bodyColGap = if (isExpandedLayout) uiSpacing.columnGapDp else 14.dp
+        val toggleMinHeight = if (isExpandedLayout) 36.dp else 30.dp
+        val bodyMaxWidth = if (isExpandedLayout) 720.dp else 680.dp
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (style.isTonal) {
+                EInkSheetHandle()
+            } else {
+                EInkDivider(thickness = style.barDividerWidth)
+            }
+            Row(
                 modifier = Modifier
-                    .widthIn(max = 680.dp)
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .defaultMinSize(minHeight = headerMinHeight)
+                    .padding(horizontal = headerHorizPad + horizontalCutoutInset, vertical = headerVertPad),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(headerActionSpacing),
             ) {
-                for (pair in toggleItems.chunked(2)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val (leftTitle, leftChecked, leftToggle) = pair[0]
-                        EInkSwitchSettingRow(
-                            title = leftTitle,
-                            checked = leftChecked,
-                            onCheckedChange = leftToggle,
-                            minHeight = 30.dp,
-                            modifier = Modifier.weight(1f),
+                EInkBackButton(
+                    label = "Book Styles",
+                    onClick = onBack,
+                    textStyle = EInkTypography.button,
+                    modifier = Modifier.weight(1f),
+                )
+                if (hasBookStyleOverride) {
+                    EInkButton(
+                        text = "Reset",
+                        onClick = onReset,
+                        minHeight = headerBtnMinHeight,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+                EInkButton(
+                    text = if (options.allDisabled) "All On" else "All Off",
+                    onClick = {
+                        onChange(
+                            if (options.allDisabled) PublisherStyleOptions.ALL_ON else PublisherStyleOptions.ALL_OFF,
                         )
-                        if (pair.size > 1) {
-                            val (rightTitle, rightChecked, rightToggle) = pair[1]
-                            EInkSwitchSettingRow(
-                                title = rightTitle,
-                                checked = rightChecked,
-                                onCheckedChange = rightToggle,
-                                minHeight = 30.dp,
-                                modifier = Modifier.weight(1f),
-                            )
-                        } else {
-                            Spacer(modifier = Modifier.weight(1f))
+                    },
+                    minHeight = headerBtnMinHeight,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+            EInkDivider(thickness = 1.dp)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = horizontalCutoutInset),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (useTwoColumns) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = bodyMaxWidth)
+                            .fillMaxWidth()
+                            .padding(horizontal = bodyHorizPad, vertical = bodyVertPad),
+                        verticalArrangement = Arrangement.spacedBy(bodyRowGap),
+                    ) {
+                        for (pair in toggleItems.chunked(2)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(bodyColGap),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val (leftTitle, leftChecked, leftToggle) = pair[0]
+                                EInkSwitchSettingRow(
+                                    title = leftTitle,
+                                    checked = leftChecked,
+                                    onCheckedChange = leftToggle,
+                                    minHeight = toggleMinHeight,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (pair.size > 1) {
+                                    val (rightTitle, rightChecked, rightToggle) = pair[1]
+                                    EInkSwitchSettingRow(
+                                        title = rightTitle,
+                                        checked = rightChecked,
+                                        onCheckedChange = rightToggle,
+                                        minHeight = toggleMinHeight,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
                         }
                     }
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                for ((title, checked, onToggle) in toggleItems) {
-                    EInkSwitchSettingRow(
-                        title = title,
-                        checked = checked,
-                        onCheckedChange = onToggle,
-                        minHeight = 30.dp,
-                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = bodyHorizPad, vertical = bodyVertPad),
+                        verticalArrangement = Arrangement.spacedBy(bodyRowGap),
+                    ) {
+                        for ((title, checked, onToggle) in toggleItems) {
+                            EInkSwitchSettingRow(
+                                title = title,
+                                checked = checked,
+                                onCheckedChange = onToggle,
+                                minHeight = toggleMinHeight,
+                            )
+                        }
+                    }
                 }
             }
         }

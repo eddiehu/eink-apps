@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkSheetHandle
+import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
@@ -44,6 +45,7 @@ internal fun ReaderLinkActionSheet(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val uiSpacing = rememberResponsiveUiSpacing()
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     BackHandler(enabled = true) { latestOnDismiss() }
 
@@ -72,7 +74,7 @@ internal fun ReaderLinkActionSheet(
         }
         Column(
             modifier = Modifier
-                .widthIn(max = 680.dp)
+                .widthIn(max = if (uiSpacing.isExpanded) 720.dp else 680.dp)
                 .fillMaxWidth()
                 .then(sheetShadowModifier)
                 .background(sheetBg, sheetShape)
@@ -88,8 +90,11 @@ internal fun ReaderLinkActionSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp + horizontalCutoutInset, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(
+                        horizontal = uiSpacing.sheetHorizontalPaddingDp + horizontalCutoutInset,
+                        vertical = uiSpacing.sheetVerticalPaddingDp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(uiSpacing.buttonSpacingDp),
             ) {
                 BasicText(
                     text = "Link",
