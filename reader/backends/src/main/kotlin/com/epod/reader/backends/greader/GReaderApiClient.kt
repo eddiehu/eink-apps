@@ -371,6 +371,196 @@ internal class GReaderApiClient(
         fetched
     }
 
+    suspend fun quickAddSubscription(
+        account: AccountRecord,
+        feedUrl: String,
+    ): GReaderQuickAddResponseDto = withContext(ioDispatcher) {
+        val cleanUrl = feedUrl.trim()
+        if (cleanUrl.isEmpty()) {
+            throw BackendException.PermanentProtocol(400, "Enter a valid feed URL.")
+        }
+        executeFormWriteWithTokenRefresh(
+            account = account,
+            endpointPath = "/reader/api/0/subscription/quickadd",
+            opName = "GReader subscription/quickadd",
+            acceptHeader = "application/json",
+            buildFields = { add("quickadd", cleanUrl) },
+        ) { body ->
+            if (body.isBlank()) {
+                GReaderQuickAddResponseDto()
+            } else {
+                SharedJson.json.decodeFromString(GReaderQuickAddResponseDto.serializer(), body)
+            }
+        }
+    }
+
+    suspend fun editSubscription(
+        account: AccountRecord,
+        action: String,
+        streamId: String,
+        title: String? = null,
+        addCategory: String? = null,
+        removeCategory: String? = null,
+    ) = withContext(ioDispatcher) {
+        executeFormWriteWithTokenRefresh(
+            account = account,
+            endpointPath = "/reader/api/0/subscription/edit",
+            opName = "GReader subscription/edit",
+            acceptHeader = "text/plain, */*;q=0.8",
+            buildFields = {
+                add("ac", action)
+                add("s", streamId)
+                if (title != null) add("t", title)
+                if (!addCategory.isNullOrBlank()) add("a", addCategory)
+                if (!removeCategory.isNullOrBlank()) add("r", removeCategory)
+            },
+        ) { _ -> Unit }
+    }
+
+    suspend fun renameTag(
+        account: AccountRecord,
+        oldStreamId: String,
+        newStreamId: String,
+    ) = withContext(ioDispatcher) {
+        executeFormWriteWithTokenRefresh(
+            account = account,
+            endpointPath = "/reader/api/0/rename-tag",
+            opName = "GReader rename-tag",
+            acceptHeader = "text/plain, */*;q=0.8",
+            buildFields = {
+                add("s", oldStreamId)
+                add("dest", newStreamId)
+            },
+        ) { _ -> Unit }
+    }
+
+    suspend fun disableTag(
+        account: AccountRecord,
+        streamId: String,
+    ) = withContext(ioDispatcher) {
+        executeFormWriteWithTokenRefresh(
+            account = account,
+            endpointPath = "/reader/api/0/disable-tag",
+            opName = "GReader disable-tag",
+            acceptHeader = "text/plain, */*;q=0.8",
+            buildFields = {
+                add("s", streamId)
+            },
+        ) { _ -> Unit }
+    }
+
+    private sealed interface FormWriteAttempt<out T> {
+        data class Ok<T>(val value: T) : FormWriteAttempt<T>
+        data object BadWriteToken : FormWriteAttempt<Nothing>
+    }
+
+    private suspend fun <T> executeFormWriteWithTokenRefresh(
+        account: AccountRecord,
+        endpointPath: String,
+        opName: String,
+        acceptHeader: String,
+        buildFields: FormBody.Builder.() -> Unit,
+        parseBody: (String) -> T,
+    ): T {
+        val baseHttpUrl = requireBaseHttpUrl(account)
+        val url = "${baseHttpUrl.toString().trimEnd('/')}$endpointPath".toHttpUrl()
+        val firstToken = getWriteToken(account, forceRefresh = false)
+        val first = tryFormWriteOnce(
+            account = account,
+            baseHttpUrl = baseHttpUrl,
+            url = url,
+            writeToken = firstToken,
+            opName = opName,
+            acceptHeader = acceptHeader,
+            allowAuthRefreshOn401 = true,
+            buildFields = buildFields,
+            parseBody = parseBody,
+        )
+        if (first is FormWriteAttempt.Ok) return first.value
+        writeTokenByAccount.remove(account.id)
+        val freshToken = getWriteToken(account, forceRefresh = true)
+        return when (
+            val second = tryFormWriteOnce(
+                account = account,
+                baseHttpUrl = baseHttpUrl,
+                url = url,
+                writeToken = freshToken,
+                opName = opName,
+                acceptHeader = acceptHeader,
+                allowAuthRefreshOn401 = false,
+                buildFields = buildFields,
+                parseBody = parseBody,
+            )
+        ) {
+            is FormWriteAttempt.Ok -> second.value
+            FormWriteAttempt.BadWriteToken ->
+                throw BackendException.Unauthorized(401, "$opName rejected refreshed write token")
+        }
+    }
+
+    private suspend fun <T> tryFormWriteOnce(
+        account: AccountRecord,
+        baseHttpUrl: HttpUrl,
+        url: HttpUrl,
+        writeToken: String,
+        opName: String,
+        acceptHeader: String,
+        allowAuthRefreshOn401: Boolean,
+        buildFields: FormBody.Builder.() -> Unit,
+        parseBody: (String) -> T,
+    ): FormWriteAttempt<T> = executeAuthenticatedRequest(
+        account = account,
+        baseHttpUrl = baseHttpUrl,
+        allowClientLoginRefresh = allowAuthRefreshOn401,
+        onFinal401 = { response ->
+            val badTokenHeader = response.header("X-Reader-Google-Bad-Token")
+                ?.trim()
+                ?.equals("true", ignoreCase = true) == true
+            if (allowAuthRefreshOn401 || badTokenHeader) {
+                FormWriteAttempt.BadWriteToken
+            } else {
+                throw BackendException.Unauthorized(401, "$opName unauthorized (HTTP 401)")
+            }
+        },
+        buildRequest = { authToken ->
+            val formBody = FormBody.Builder()
+                .add("T", writeToken)
+                .apply(buildFields)
+                .build()
+            Request.Builder()
+                .url(url)
+                .post(formBody)
+                .apply { attachSameOriginAuth(this, url, baseHttpUrl, authToken) }
+                .header("Accept", acceptHeader)
+                .build()
+        },
+    ) { response ->
+        val badTokenHeader = response.header("X-Reader-Google-Bad-Token")
+            ?.trim()
+            ?.equals("true", ignoreCase = true) == true
+        if (badTokenHeader) {
+            return@executeAuthenticatedRequest FormWriteAttempt.BadWriteToken
+        }
+        if (response.code == 400 && allowAuthRefreshOn401) {
+            return@executeAuthenticatedRequest FormWriteAttempt.BadWriteToken
+        }
+        val body = readResponseBodyOrThrow(
+            response = response,
+            opName = opName,
+            maxBytes = maxJsonResponseBytes,
+            maxErrorBytes = MAX_ERROR_BODY_BYTES,
+            errorMapper = ::mapHttpError,
+        )
+        val trimmed = body.trim()
+        if (trimmed.contains("BadToken", ignoreCase = true)) {
+            return@executeAuthenticatedRequest FormWriteAttempt.BadWriteToken
+        }
+        if (trimmed.startsWith("Error=", ignoreCase = true)) {
+            throw BackendException.PermanentProtocol(400, "$opName failed: ${trimmed.take(200)}")
+        }
+        FormWriteAttempt.Ok(parseBody(body))
+    }
+
     suspend fun editTag(
         account: AccountRecord,
         canonicalToOriginalIds: Map<String, List<String>>,

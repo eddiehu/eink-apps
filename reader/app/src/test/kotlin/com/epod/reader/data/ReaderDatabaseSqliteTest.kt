@@ -61,6 +61,7 @@ class ReaderDatabaseSqliteTest {
                 ReaderDatabase.MIGRATION_10_11,
                 ReaderDatabase.MIGRATION_11_12,
                 ReaderDatabase.MIGRATION_12_13,
+                ReaderDatabase.MIGRATION_13_14,
             )
             .build()
         return db to executor

@@ -19,12 +19,41 @@ enum class NormalizedBookShelf {
     DID_NOT_FINISH,
 }
 
+data class NormalizedFeedFolder(
+    val folderId: String,
+    val title: String,
+)
+
 data class NormalizedFeed(
     val feedId: String,
     val title: String,
+    val subscriptionId: String? = null,
+    val feedUrl: String? = null,
     val homeUrl: String? = null,
     val iconUrl: String? = null,
+    val folderIds: List<String> = emptyList(),
 )
+
+data class FeedDirectorySnapshot(
+    val folders: List<NormalizedFeedFolder> = emptyList(),
+    val feeds: List<NormalizedFeed> = emptyList(),
+)
+
+data class DiscoveredFeed(
+    val feedUrl: String,
+    val title: String,
+)
+
+sealed interface SubscribeFeedResult {
+    data class Subscribed(
+        val feed: NormalizedFeed,
+        val directorySnapshot: FeedDirectorySnapshot? = null,
+    ) : SubscribeFeedResult
+
+    data class MultipleChoices(
+        val candidates: List<DiscoveredFeed>,
+    ) : SubscribeFeedResult
+}
 
 data class NormalizedDocument(
     val remoteId: String,
@@ -103,6 +132,7 @@ data class BackendSyncResult<T>(
     val syncWatermarkIsoOrMs: String? = null,
     val authoritativeUnreadRemoteIds: Set<String>? = null,
     val authoritativeStarredRemoteIds: Set<String>? = null,
+    val feedDirectory: FeedDirectorySnapshot? = null,
 )
 
 data class RemotePageBatch<T>(

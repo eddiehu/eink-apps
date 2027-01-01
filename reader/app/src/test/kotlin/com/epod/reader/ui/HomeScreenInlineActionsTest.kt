@@ -151,33 +151,33 @@ class HomeScreenInlineActionsTest {
             }
         }
 
-        // Unseen item shows "Mark Seen" + "Save"
+        // Unread item shows "Mark Read" + "Save"
         composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Mark Seen").assertIsDisplayed()
+        composeRule.onNodeWithText("Mark Read").assertIsDisplayed()
         composeRule.onNodeWithText("Save").assertIsDisplayed()
-        composeRule.onNodeWithText("Mark Seen").performClick()
+        composeRule.onNodeWithText("Mark Read").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("feed_u_1"), toggledSeen)
-        composeRule.onNodeWithText("Mark Seen").assertDoesNotExist()
+        composeRule.onNodeWithText("Mark Read").assertDoesNotExist()
 
-        // Session-seen item on Unseen tab shows "Mark Unseen" + "Save"
+        // Session-read item on Unread tab shows "Mark Unread" + "Save"
         composeRule.onNodeWithText("Unseen Feed Story 2").performTouchInput { longClick() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Mark Unseen").assertIsDisplayed()
+        composeRule.onNodeWithText("Mark Unread").assertIsDisplayed()
         composeRule.onNodeWithText("Save").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("feed_u_2"), savedToLater)
-        composeRule.onNodeWithText("Mark Unseen").assertDoesNotExist()
+        composeRule.onNodeWithText("Mark Unread").assertDoesNotExist()
 
-        // Seen filter item shows "Mark Unseen" + "Save"
+        // Read filter item shows "Mark Unread" + "Save"
         feedFilter = FeedFilter.SEEN
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Seen Feed Story 1").performTouchInput { longClick() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Mark Unseen").assertIsDisplayed()
+        composeRule.onNodeWithText("Mark Unread").assertIsDisplayed()
         composeRule.onNodeWithText("Save").assertIsDisplayed()
-        composeRule.onNodeWithText("Mark Unseen").performClick()
+        composeRule.onNodeWithText("Mark Unread").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("feed_u_1", "feed_s_1"), toggledSeen)
     }
@@ -335,7 +335,7 @@ class HomeScreenInlineActionsTest {
 
         val seenCustomActions = composeRule.onNodeWithText("Seen Feed Story 2")
             .fetchSemanticsNode().config[SemanticsActions.CustomActions]
-        assertEquals(listOf("Mark unseen", "Save"), seenCustomActions.map { it.label })
+        assertEquals(listOf("Mark unread", "Save"), seenCustomActions.map { it.label })
     }
 
     @Test
@@ -733,7 +733,7 @@ class HomeScreenInlineActionsTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Mark All Seen").assertIsDisplayed()
+        composeRule.onNodeWithText("Mark All Read").assertIsDisplayed()
         composeRule.onNodeWithText("All caught up").assertDoesNotExist()
         assertTrue(markedOnScroll.isEmpty())
 
@@ -748,13 +748,13 @@ class HomeScreenInlineActionsTest {
         assertEquals(0, markAllTapped)
         assertEquals(setOf("feed_0", "feed_1"), markedOnScroll.toSet())
         assertEquals(setOf("feed_0", "feed_1"), sessionSeenIds)
-        composeRule.onNodeWithText("Mark All Seen").assertDoesNotExist()
+        composeRule.onNodeWithText("Mark All Read").assertDoesNotExist()
         composeRule.onNodeWithText("All caught up").assertIsDisplayed()
 
-        // FeedFilter.SEEN must not render "Mark All Seen" or "All caught up"
+        // FeedFilter.SEEN must not render "Mark All Read" or "All caught up"
         feedFilter = FeedFilter.SEEN
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Mark All Seen").assertDoesNotExist()
+        composeRule.onNodeWithText("Mark All Read").assertDoesNotExist()
         composeRule.onNodeWithText("All caught up").assertDoesNotExist()
     }
 }

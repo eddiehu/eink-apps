@@ -43,6 +43,11 @@ internal sealed interface FeedbinExtractedFetchResult {
     data object Unavailable : FeedbinExtractedFetchResult
 }
 
+internal sealed interface FeedbinCreateSubscriptionResult {
+    data class Created(val subscription: FeedbinSubscriptionDto) : FeedbinCreateSubscriptionResult
+    data class MultipleChoices(val choices: List<FeedbinDiscoveredFeedDto>) : FeedbinCreateSubscriptionResult
+}
+
 internal class FeedbinApiClient(
     private val callFactory: Call.Factory,
     baseUrl: String = DEFAULT_BASE_URL,
@@ -98,6 +103,184 @@ internal class FeedbinApiClient(
             } else {
                 SharedJson.json.decodeFromString(ListSerializer(FeedbinIconDto.serializer()), body)
             }
+        }
+    }
+
+    suspend fun listTaggings(account: AccountRecord): List<FeedbinTaggingDto> = withContext(ioDispatcher) {
+        val url = "$normalizedBaseUrl/v2/taggings.json".toHttpUrl()
+        executeAuthorizedGet(account, url, "Feedbin taggings") { response ->
+            val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "Feedbin taggings")
+            if (body.isBlank()) {
+                emptyList()
+            } else {
+                SharedJson.json.decodeFromString(ListSerializer(FeedbinTaggingDto.serializer()), body)
+            }
+        }
+    }
+
+    suspend fun createSubscription(
+        account: AccountRecord,
+        feedUrl: String,
+    ): FeedbinCreateSubscriptionResult = withContext(ioDispatcher) {
+        val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(feedUrl)
+            ?.takeIf { it.toHttpUrlOrNull()?.host?.isNotBlank() == true }
+            ?: throw BackendException.PermanentProtocol(400, "Enter a valid http(s) feed URL.")
+        val url = "$normalizedBaseUrl/v2/subscriptions.json".toHttpUrl()
+        val jsonBody = SharedJson.json.encodeToString(FeedbinCreateSubscriptionRequest(cleanUrl))
+        val authHeader = requireBasicAuth(account)
+        requireSameOrigin(url)
+        executeApiRequest(
+            key = rateLimitKeyFor(account),
+            buildRequest = {
+                Request.Builder()
+                    .url(url)
+                    .post(jsonBody.toRequestBody(FEEDBIN_JSON_MEDIA_TYPE))
+                    .apply { attachSameOriginAuth(this, url, authHeader) }
+                    .header("Accept", "application/json")
+                    .build()
+            },
+        ) { response ->
+            when (response.code) {
+                200, 201 -> {
+                    val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "Feedbin subscribe")
+                    val sub = SharedJson.json.decodeFromString(FeedbinSubscriptionDto.serializer(), body)
+                    FeedbinCreateSubscriptionResult.Created(sub)
+                }
+                300 -> {
+                    val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "Feedbin subscribe choices")
+                    val choices = if (body.isBlank()) {
+                        emptyList()
+                    } else {
+                        SharedJson.json.decodeFromString(ListSerializer(FeedbinDiscoveredFeedDto.serializer()), body)
+                    }
+                    FeedbinCreateSubscriptionResult.MultipleChoices(choices)
+                }
+                404 -> throw BackendException.PermanentProtocol(404, "No feed found at that URL.")
+                else -> throwHttpError(response, "Feedbin subscribe", MAX_ERROR_BODY_BYTES, ::mapHttpError)
+            }
+        }
+    }
+
+    suspend fun deleteSubscription(
+        account: AccountRecord,
+        subscriptionId: Long,
+    ) = withContext(ioDispatcher) {
+        val url = "$normalizedBaseUrl/v2/subscriptions/$subscriptionId.json".toHttpUrl()
+        val authHeader = requireBasicAuth(account)
+        requireSameOrigin(url)
+        executeApiRequest(
+            key = rateLimitKeyFor(account),
+            buildRequest = {
+                Request.Builder()
+                    .url(url)
+                    .delete()
+                    .apply { attachSameOriginAuth(this, url, authHeader) }
+                    .header("Accept", "application/json")
+                    .build()
+            },
+        ) { response ->
+            if (!response.isSuccessful && response.code != 404) {
+                throwHttpError(response, "Feedbin unsubscribe", MAX_ERROR_BODY_BYTES, ::mapHttpError)
+            }
+        }
+    }
+
+    suspend fun updateSubscriptionTitle(
+        account: AccountRecord,
+        subscriptionId: Long,
+        title: String,
+    ): FeedbinSubscriptionDto = withContext(ioDispatcher) {
+        val url = "$normalizedBaseUrl/v2/subscriptions/$subscriptionId.json".toHttpUrl()
+        val jsonBody = SharedJson.json.encodeToString(FeedbinUpdateSubscriptionRequest(title))
+        executeAuthorizedJsonMutation(
+            account = account,
+            url = url,
+            method = "PATCH",
+            jsonBody = jsonBody,
+            opName = "Feedbin rename subscription",
+        ) { response ->
+            val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "Feedbin rename subscription")
+            SharedJson.json.decodeFromString(FeedbinSubscriptionDto.serializer(), body)
+        }
+    }
+
+    suspend fun createTagging(
+        account: AccountRecord,
+        feedId: Long,
+        name: String,
+    ): FeedbinTaggingDto = withContext(ioDispatcher) {
+        val url = "$normalizedBaseUrl/v2/taggings.json".toHttpUrl()
+        val jsonBody = SharedJson.json.encodeToString(FeedbinCreateTaggingRequest(feedId = feedId, name = name))
+        executeAuthorizedJsonMutation(
+            account = account,
+            url = url,
+            method = "POST",
+            jsonBody = jsonBody,
+            opName = "Feedbin create tagging",
+        ) { response ->
+            val body = BoundedResponseReader.readUtf8(response.body, maxJsonResponseBytes, "Feedbin create tagging")
+            SharedJson.json.decodeFromString(FeedbinTaggingDto.serializer(), body)
+        }
+    }
+
+    suspend fun deleteTagging(
+        account: AccountRecord,
+        taggingId: Long,
+    ) = withContext(ioDispatcher) {
+        val url = "$normalizedBaseUrl/v2/taggings/$taggingId.json".toHttpUrl()
+        val authHeader = requireBasicAuth(account)
+        requireSameOrigin(url)
+        executeApiRequest(
+            key = rateLimitKeyFor(account),
+            buildRequest = {
+                Request.Builder()
+                    .url(url)
+                    .delete()
+                    .apply { attachSameOriginAuth(this, url, authHeader) }
+                    .header("Accept", "application/json")
+                    .build()
+            },
+        ) { response ->
+            if (!response.isSuccessful && response.code != 404) {
+                throwHttpError(response, "Feedbin delete tagging", MAX_ERROR_BODY_BYTES, ::mapHttpError)
+            }
+        }
+    }
+
+    suspend fun renameTag(
+        account: AccountRecord,
+        oldName: String,
+        newName: String,
+    ) = withContext(ioDispatcher) {
+        val url = "$normalizedBaseUrl/v2/tags.json".toHttpUrl()
+        val jsonBody = SharedJson.json.encodeToString(FeedbinRenameTagRequest(oldName = oldName, newName = newName))
+        executeAuthorizedJsonMutation(
+            account = account,
+            url = url,
+            method = "POST",
+            jsonBody = jsonBody,
+            opName = "Feedbin rename tag",
+        ) { response ->
+            BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
+            Unit
+        }
+    }
+
+    suspend fun deleteTag(
+        account: AccountRecord,
+        name: String,
+    ) = withContext(ioDispatcher) {
+        val url = "$normalizedBaseUrl/v2/tags.json".toHttpUrl()
+        val jsonBody = SharedJson.json.encodeToString(FeedbinDeleteTagRequest(name = name))
+        executeAuthorizedJsonMutation(
+            account = account,
+            url = url,
+            method = "DELETE",
+            jsonBody = jsonBody,
+            opName = "Feedbin delete tag",
+        ) { response ->
+            BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
+            Unit
         }
     }
 
@@ -479,6 +662,7 @@ internal class FeedbinApiClient(
                     .header("Accept", "application/json")
                 when (method) {
                     "POST" -> builder.post(body)
+                    "PATCH" -> builder.patch(body)
                     "DELETE" -> builder.delete(body)
                     else -> builder.method(method, body)
                 }

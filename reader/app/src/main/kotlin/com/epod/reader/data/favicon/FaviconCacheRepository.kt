@@ -151,6 +151,71 @@ class FaviconCacheRepository(
         return peekCachedBitmapForSpec(spec, colorMode)
     }
 
+    fun peekCachedBitmapForSubscription(
+        subscription: FeedSubscriptionEntity,
+        providerId: String,
+    ): FaviconBitmap? {
+        val spec = FaviconKeyResolver.resolveForSubscription(subscription, providerId)
+        return peekCachedBitmapForSpec(spec, isColorMode)
+    }
+
+    suspend fun getOrLoadFaviconForSubscription(
+        subscription: FeedSubscriptionEntity,
+        providerId: String,
+    ): FaviconBitmap? {
+        val colorMode = isColorMode
+        val spec = FaviconKeyResolver.resolveForSubscription(subscription, providerId)
+        if (spec.orderedCacheKeys.isEmpty()) return null
+        peekCachedBitmapForSpec(spec, colorMode)?.let { return it }
+        val (favicon, newlyCached) = resolveSpecInternal(spec, colorMode)
+        if (newlyCached) {
+            _cacheVersionFlow.update { it + 1 }
+        }
+        return favicon
+    }
+
+    suspend fun loadFaviconsForSubscriptions(
+        subscriptions: List<FeedSubscriptionEntity>,
+        providerId: String,
+    ): Map<String, FaviconBitmap?> {
+        if (subscriptions.isEmpty()) return emptyMap()
+        val colorMode = isColorMode
+        val specByFeedId = LinkedHashMap<String, FaviconSpec>(subscriptions.size)
+        val result = LinkedHashMap<String, FaviconBitmap?>(subscriptions.size)
+        val missingSpecsByBatchKey = LinkedHashMap<String, FaviconSpec>()
+
+        for (sub in subscriptions) {
+            val spec = FaviconKeyResolver.resolveForSubscription(sub, providerId)
+            specByFeedId[sub.feedId] = spec
+            val hit = peekCachedBitmapForSpec(spec, colorMode)
+            if (hit != null) {
+                result[sub.feedId] = hit
+            } else if (spec.orderedCacheKeys.isEmpty()) {
+                result[sub.feedId] = null
+            } else {
+                missingSpecsByBatchKey.putIfAbsent(spec.stableBatchKey, spec)
+            }
+        }
+
+        if (missingSpecsByBatchKey.isNotEmpty()) {
+            val resolvedByBatchKey = coroutineScope {
+                missingSpecsByBatchKey.values.map { spec ->
+                    async {
+                        val (favicon, _) = resolveSpecInternal(spec, colorMode)
+                        spec.stableBatchKey to favicon
+                    }
+                }.awaitAll().toMap()
+            }
+            for (sub in subscriptions) {
+                if (sub.feedId !in result) {
+                    val spec = specByFeedId.getValue(sub.feedId)
+                    result[sub.feedId] = resolvedByBatchKey[spec.stableBatchKey]
+                }
+            }
+        }
+        return result
+    }
+
     private fun peekCachedBitmapForSpec(spec: FaviconSpec, colorMode: Boolean): FaviconBitmap? {
         val tier1 = spec.tier1
         if (tier1 != null) {

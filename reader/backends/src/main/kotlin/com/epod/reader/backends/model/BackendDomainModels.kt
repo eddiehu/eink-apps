@@ -161,6 +161,11 @@ data class BackendCapabilities(
     val supportsFavicons: Boolean = false,
     val supportsSaveUrl: Boolean = false,
     val supportsPublicShareLink: Boolean = false,
+    val supportsFeedDirectory: Boolean = false,
+    val supportsFeedFolders: Boolean = false,
+    val supportsMultipleFoldersPerFeed: Boolean = false,
+    val supportsStandaloneFolderCreation: Boolean = false,
+    val supportsFeedManagement: Boolean = false,
 )
 
 data class BackendDescriptor(

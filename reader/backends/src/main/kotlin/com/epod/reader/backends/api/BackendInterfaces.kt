@@ -10,17 +10,21 @@ import com.epod.reader.backends.model.BackendSyncResult
 import com.epod.reader.backends.model.BookSessionRecord
 import com.epod.reader.backends.model.BulkMutationOutcome
 import com.epod.reader.backends.model.ExtractedArticleContent
+import com.epod.reader.backends.model.FeedDirectorySnapshot
 import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.NormalizedBook
 import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.NormalizedDocument
+import com.epod.reader.backends.model.NormalizedFeedFolder
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.RemotePageBatch
 import com.epod.reader.backends.model.RemoteProgressState
 import com.epod.reader.backends.model.SaveUrlMetadata
 import com.epod.reader.backends.model.SavedRemoteDoc
+import com.epod.reader.backends.model.SubscribeFeedResult
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
+import com.epod.reader.backends.model.BackendException
 
 fun interface AccountCredentialsUpdater {
     suspend fun updateRefreshedCredentials(
@@ -114,6 +118,55 @@ interface FeedBackend {
         account: AccountRecord,
         remoteId: String,
     ): Boolean = false
+
+    suspend fun fetchFeedDirectory(
+        account: AccountRecord,
+    ): FeedDirectorySnapshot? = null
+
+    suspend fun subscribeFeed(
+        account: AccountRecord,
+        feedUrl: String,
+        folderIds: List<String> = emptyList(),
+        newFolderTitles: List<String> = emptyList(),
+    ): SubscribeFeedResult =
+        throw BackendException.PermanentProtocol(501, "Feed management is not supported")
+
+    suspend fun unsubscribeFeed(
+        account: AccountRecord,
+        feedId: String,
+        subscriptionId: String? = null,
+    ): FeedDirectorySnapshot? =
+        throw BackendException.PermanentProtocol(501, "Feed management is not supported")
+
+    suspend fun updateFeed(
+        account: AccountRecord,
+        feedId: String,
+        subscriptionId: String? = null,
+        newTitle: String? = null,
+        targetFolderIds: List<String>? = null,
+        newFolderTitles: List<String> = emptyList(),
+    ): FeedDirectorySnapshot? =
+        throw BackendException.PermanentProtocol(501, "Feed management is not supported")
+
+    suspend fun createFolder(
+        account: AccountRecord,
+        title: String,
+    ): NormalizedFeedFolder =
+        throw BackendException.PermanentProtocol(501, "Folder creation is not supported")
+
+    suspend fun renameFolder(
+        account: AccountRecord,
+        folderId: String,
+        newTitle: String,
+    ): FeedDirectorySnapshot? =
+        throw BackendException.PermanentProtocol(501, "Folder management is not supported")
+
+    suspend fun deleteFolder(
+        account: AccountRecord,
+        folderId: String,
+        moveFeedsToFolderId: String? = null,
+    ): FeedDirectorySnapshot? =
+        throw BackendException.PermanentProtocol(501, "Folder management is not supported")
 }
 
 interface LaterBackend {

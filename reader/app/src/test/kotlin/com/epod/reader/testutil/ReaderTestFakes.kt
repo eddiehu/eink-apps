@@ -65,6 +65,12 @@ import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.FaviconCacheRepository
+import com.epod.reader.data.FeedDestination
+import com.epod.reader.data.FeedDirectoryDao
+import com.epod.reader.data.FeedFolderEntity
+import com.epod.reader.data.FeedFolderMembershipEntity
+import com.epod.reader.data.FeedSortOrder
+import com.epod.reader.data.FeedSubscriptionEntity
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.InlineHtmlUpdate
 import com.epod.reader.data.LocalCoverUpdate
@@ -346,6 +352,12 @@ class InMemoryAppPreferences private constructor(
     private val _xrayModelIdFlow = MutableStateFlow(XRayModelCatalog.resolveOrDefault(xrayModelId))
     private val _xrayThinkingLevelFlow = MutableStateFlow(xrayThinkingLevel)
     private val _xrayAutoIndexOnWifiFlow = MutableStateFlow(xrayAutoIndexOnWifi)
+    private val _feedDestinationFlow = MutableStateFlow<FeedDestination>(FeedDestination.Directory)
+    private val _feedShowReadFlow = MutableStateFlow(false)
+    private val _feedSortOrderFlow = MutableStateFlow(FeedSortOrder.OLDEST_FIRST)
+    private val _feedAutoMarkReadFlow = MutableStateFlow(true)
+    private val _feedHideReadFeedsFlow = MutableStateFlow(false)
+    private val _feedExpandedFolderIdsFlow = MutableStateFlow<Set<String>>(emptySet())
     private var _googleDefaultFaviconSha256: String? = null
     private var _googleDefaultFaviconCheckedAtMs: Long = 0L
 
@@ -383,6 +395,12 @@ class InMemoryAppPreferences private constructor(
     override val xrayModelIdFlow: StateFlow<String> = _xrayModelIdFlow.asStateFlow()
     override val xrayThinkingLevelFlow: StateFlow<XRayThinkingLevel> = _xrayThinkingLevelFlow.asStateFlow()
     override val xrayAutoIndexOnWifiFlow: StateFlow<Boolean> = _xrayAutoIndexOnWifiFlow.asStateFlow()
+    override val feedDestinationFlow: StateFlow<FeedDestination> = _feedDestinationFlow.asStateFlow()
+    override val feedShowReadFlow: StateFlow<Boolean> = _feedShowReadFlow.asStateFlow()
+    override val feedSortOrderFlow: StateFlow<FeedSortOrder> = _feedSortOrderFlow.asStateFlow()
+    override val feedAutoMarkReadFlow: StateFlow<Boolean> = _feedAutoMarkReadFlow.asStateFlow()
+    override val feedHideReadFeedsFlow: StateFlow<Boolean> = _feedHideReadFeedsFlow.asStateFlow()
+    override val feedExpandedFolderIdsFlow: StateFlow<Set<String>> = _feedExpandedFolderIdsFlow.asStateFlow()
 
     @Synchronized
     override fun get(tab: TabSlot): TabSyncState? = _tabSyncStates[tab]
@@ -575,6 +593,36 @@ class InMemoryAppPreferences private constructor(
         _xrayAutoIndexOnWifiFlow.value = enabled
     }
 
+    override fun setFeedDestination(destination: FeedDestination) {
+        _feedDestinationFlow.value = destination
+    }
+
+    override fun setFeedShowRead(showRead: Boolean) {
+        _feedShowReadFlow.value = showRead
+    }
+
+    override fun setFeedSortOrder(sortOrder: FeedSortOrder) {
+        _feedSortOrderFlow.value = sortOrder
+    }
+
+    override fun setFeedAutoMarkRead(enabled: Boolean) {
+        _feedAutoMarkReadFlow.value = enabled
+    }
+
+    override fun setFeedHideReadFeeds(hideRead: Boolean) {
+        _feedHideReadFeedsFlow.value = hideRead
+    }
+
+    override fun setFeedExpandedFolderIds(folderIds: Set<String>) {
+        _feedExpandedFolderIdsFlow.value = folderIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    override fun clearFeedNavigationState() {
+        _feedDestinationFlow.value = FeedDestination.Directory
+        _feedShowReadFlow.value = false
+        _feedExpandedFolderIdsFlow.value = emptySet()
+    }
+
     @Synchronized
     override fun resetSyncState() {
         _postSessionsToFeedFlow.value = false
@@ -583,6 +631,7 @@ class InMemoryAppPreferences private constructor(
         _lastSyncEpochMsFlow.value = null
         _lastReadBookIdFlow.value = null
         _lastReadLaterArticleIdFlow.value = null
+        clearFeedNavigationState()
         refreshPaginationFlows()
     }
 
@@ -1109,6 +1158,138 @@ open class InMemoryReaderDocumentDao(
             }
             next
         }
+    }
+
+    override suspend fun getFeedDocIdsByFeedId(accountId: String, feedId: String): List<String> =
+        state.value.values
+            .filter { it.tabSlot == TabSlot.FEED.name && it.accountId == accountId && it.feedId == feedId }
+            .map { it.id }
+
+    override suspend fun deleteFeedDocsByFeedId(accountId: String, feedId: String) {
+        state.update { current ->
+            current.filterValues {
+                !(it.tabSlot == TabSlot.FEED.name && it.accountId == accountId && it.feedId == feedId)
+            }
+        }
+    }
+
+    override suspend fun updateFeedSourceName(accountId: String, feedId: String, sourceName: String) {
+        state.update { current ->
+            val next = LinkedHashMap(current)
+            for ((id, doc) in current) {
+                if (doc.tabSlot == TabSlot.FEED.name && doc.accountId == accountId && doc.feedId == feedId) {
+                    next[id] = doc.copy(sourceName = sourceName)
+                }
+            }
+            next
+        }
+    }
+}
+
+class InMemoryFeedDirectoryDao(
+    initialFolders: List<FeedFolderEntity> = emptyList(),
+    initialSubscriptions: List<FeedSubscriptionEntity> = emptyList(),
+    initialMemberships: List<FeedFolderMembershipEntity> = emptyList(),
+) : FeedDirectoryDao {
+    private val foldersFlow = MutableStateFlow(initialFolders)
+    private val subscriptionsFlow = MutableStateFlow(initialSubscriptions)
+    private val membershipsFlow = MutableStateFlow(initialMemberships)
+
+    override fun observeFolders(accountId: String): Flow<List<FeedFolderEntity>> =
+        foldersFlow.map { list ->
+            list.filter { it.accountId == accountId }
+                .sortedWith(compareBy<FeedFolderEntity>({ it.title.lowercase() }, { it.folderId }))
+        }
+
+    override fun observeSubscriptions(accountId: String): Flow<List<FeedSubscriptionEntity>> =
+        subscriptionsFlow.map { list ->
+            list.filter { it.accountId == accountId }
+                .sortedWith(compareBy<FeedSubscriptionEntity>({ it.title.lowercase() }, { it.feedId }))
+        }
+
+    override fun observeMemberships(accountId: String): Flow<List<FeedFolderMembershipEntity>> =
+        membershipsFlow.map { list -> list.filter { it.accountId == accountId } }
+
+    override suspend fun getFolders(accountId: String): List<FeedFolderEntity> =
+        foldersFlow.value.filter { it.accountId == accountId }
+            .sortedWith(compareBy<FeedFolderEntity>({ it.title.lowercase() }, { it.folderId }))
+
+    override suspend fun getSubscriptions(accountId: String): List<FeedSubscriptionEntity> =
+        subscriptionsFlow.value.filter { it.accountId == accountId }
+            .sortedWith(compareBy<FeedSubscriptionEntity>({ it.title.lowercase() }, { it.feedId }))
+
+    override suspend fun getAllSubscriptions(): List<FeedSubscriptionEntity> = subscriptionsFlow.value
+
+    override suspend fun getMemberships(accountId: String): List<FeedFolderMembershipEntity> =
+        membershipsFlow.value.filter { it.accountId == accountId }
+
+    override suspend fun upsertFolders(folders: List<FeedFolderEntity>) {
+        if (folders.isEmpty()) return
+        foldersFlow.update { cur ->
+            val map = LinkedHashMap<Pair<String, String>, FeedFolderEntity>()
+            for (f in cur) map[f.accountId to f.folderId] = f
+            for (f in folders) map[f.accountId to f.folderId] = f
+            map.values.toList()
+        }
+    }
+
+    override suspend fun upsertSubscriptions(subscriptions: List<FeedSubscriptionEntity>) {
+        if (subscriptions.isEmpty()) return
+        subscriptionsFlow.update { cur ->
+            val map = LinkedHashMap<Pair<String, String>, FeedSubscriptionEntity>()
+            for (s in cur) map[s.accountId to s.feedId] = s
+            for (s in subscriptions) map[s.accountId to s.feedId] = s
+            map.values.toList()
+        }
+    }
+
+    override suspend fun upsertMemberships(memberships: List<FeedFolderMembershipEntity>) {
+        if (memberships.isEmpty()) return
+        membershipsFlow.update { cur ->
+            val map = LinkedHashMap<Triple<String, String, String>, FeedFolderMembershipEntity>()
+            for (m in cur) map[Triple(m.accountId, m.folderId, m.feedId)] = m
+            for (m in memberships) map[Triple(m.accountId, m.folderId, m.feedId)] = m
+            map.values.toList()
+        }
+    }
+
+    override suspend fun deleteFoldersByAccount(accountId: String) {
+        foldersFlow.update { cur -> cur.filterNot { it.accountId == accountId } }
+    }
+
+    override suspend fun deleteSubscriptionsByAccount(accountId: String) {
+        subscriptionsFlow.update { cur -> cur.filterNot { it.accountId == accountId } }
+    }
+
+    override suspend fun deleteMembershipsByAccount(accountId: String) {
+        membershipsFlow.update { cur -> cur.filterNot { it.accountId == accountId } }
+    }
+
+    override suspend fun deleteFoldersNotInAccounts(validAccountIds: List<String>) {
+        val valid = validAccountIds.toHashSet()
+        foldersFlow.update { cur -> cur.filter { it.accountId in valid } }
+    }
+
+    override suspend fun deleteSubscriptionsNotInAccounts(validAccountIds: List<String>) {
+        val valid = validAccountIds.toHashSet()
+        subscriptionsFlow.update { cur -> cur.filter { it.accountId in valid } }
+    }
+
+    override suspend fun deleteMembershipsNotInAccounts(validAccountIds: List<String>) {
+        val valid = validAccountIds.toHashSet()
+        membershipsFlow.update { cur -> cur.filter { it.accountId in valid } }
+    }
+
+    override suspend fun clearAllFolders() {
+        foldersFlow.value = emptyList()
+    }
+
+    override suspend fun clearAllSubscriptions() {
+        subscriptionsFlow.value = emptyList()
+    }
+
+    override suspend fun clearAllMemberships() {
+        membershipsFlow.value = emptyList()
     }
 }
 
@@ -1861,6 +2042,7 @@ internal class TestSyncHarness(
     val accountStore: InMemoryAccountStore = InMemoryAccountStore.readwiseLegacy("valid_token"),
     val documentDao: InMemoryReaderDocumentDao = InMemoryReaderDocumentDao(),
     val outboxDao: InMemoryOutboxDao = InMemoryOutboxDao(),
+    val feedDirectoryDao: InMemoryFeedDirectoryDao = InMemoryFeedDirectoryDao(),
     val preferences: InMemoryAppPreferences = InMemoryAppPreferences(),
     val networkMonitor: FakeNetworkMonitor = FakeNetworkMonitor(
         NetworkState(isConnected = true, isUnmeteredWifi = true),
@@ -1951,6 +2133,7 @@ internal class TestSyncHarness(
         onBookPurged = onBookPurged,
         onPruneOrphanedBooks = onPruneOrphanedBooks,
         hasOrphanedBookSideData = hasOrphanedBookSideData,
+        feedDirectoryDao = feedDirectoryDao,
     )
 }
 

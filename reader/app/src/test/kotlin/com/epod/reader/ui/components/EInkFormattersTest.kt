@@ -785,7 +785,7 @@ class EInkFormattersTest {
             ),
         )
         assertEquals(
-            "4 seen" to "4 seen feed items",
+            "4 read" to "4 read feed items",
             EInkFormatters.formatFeedItemCounter(
                 feedFilter = FeedFilter.SEEN,
                 feedUnseenArticles = unseenList,
@@ -794,7 +794,7 @@ class EInkFormattersTest {
             ),
         )
         assertEquals(
-            "1 seen" to "1 seen feed item",
+            "1 read" to "1 read feed item",
             EInkFormatters.formatFeedItemCounter(
                 feedFilter = FeedFilter.SEEN,
                 feedUnseenArticles = unseenList,

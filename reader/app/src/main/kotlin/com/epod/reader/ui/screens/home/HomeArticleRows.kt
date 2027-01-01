@@ -180,8 +180,8 @@ private fun feedSeenAction(
     onToggleSeen: () -> Unit,
 ): EInkInlineAction = EInkInlineAction(
     id = if (isEffectivelySeen) "mark_unseen" else "mark_seen",
-    label = if (isEffectivelySeen) "Mark Unseen" else "Mark Seen",
-    contentDescription = if (isEffectivelySeen) "Mark unseen" else "Mark seen",
+    label = if (isEffectivelySeen) "Mark Unread" else "Mark Read",
+    contentDescription = if (isEffectivelySeen) "Mark unread" else "Mark read",
     tone = EInkButtonTone.NEUTRAL,
     icon = { color, mod ->
         if (isEffectivelySeen) {
@@ -1077,7 +1077,7 @@ private fun HomeInlineActionsPreviewHost(
                 location = DocumentLocations.FEED,
                 title = "Seen Feed Article With Inline Triage Strip",
                 sourceName = "Stratechery",
-                summary = "Toggle back to Unseen or save to Saved right from the Feed list.",
+                summary = "Toggle back to Unread or save to Saved right from the Feed list.",
                 readingMinutes = 7,
                 feedPublishedAtMs = previewNowMs - 2 * 3_600_000L,
                 isSeen = true,

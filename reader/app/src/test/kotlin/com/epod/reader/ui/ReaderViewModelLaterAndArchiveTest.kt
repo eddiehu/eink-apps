@@ -1865,7 +1865,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
 
         harness.viewModel.toggleFeedArticleSeen(doc)
         runCurrent()
-        assertEquals("Marked seen", harness.viewModel.uiState.value.homeToastMessage)
+        assertEquals("Marked read", harness.viewModel.uiState.value.homeToastMessage)
 
         advanceTimeBy(1_800L)
         runCurrent()
@@ -1873,7 +1873,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
 
         harness.viewModel.toggleFeedArticleSeen(harness.viewModel.uiState.value.feedUnseenArticles.single())
         runCurrent()
-        assertEquals("Marked unseen", harness.viewModel.uiState.value.homeToastMessage)
+        assertEquals("Marked unread", harness.viewModel.uiState.value.homeToastMessage)
 
         harness.viewModel.openDocument(doc)
         runCurrent()

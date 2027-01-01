@@ -70,6 +70,11 @@ import com.epod.reader.data.BookSortOption
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.FaviconBitmap
+import com.epod.reader.data.FeedDestination
+import com.epod.reader.data.FeedDirectoryRow
+import com.epod.reader.data.FeedFolderEntity
+import com.epod.reader.data.FeedSortOrder
+import com.epod.reader.data.FeedSubscriptionEntity
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
@@ -78,6 +83,8 @@ import com.epod.reader.data.TabSyncStatus
 import com.epod.reader.data.XRayBookStateEntity
 import com.epod.reader.ui.ArticleFilter
 import com.epod.reader.ui.FeedFilter
+import com.epod.reader.ui.FeedManageSheetState
+import com.epod.reader.ui.FeedMarkReadConfirmTarget
 import com.epod.reader.ui.HomePaginationHelper
 import com.epod.reader.ui.HomeScrollPosition
 import com.epod.reader.ui.HomeSlice
@@ -90,6 +97,12 @@ import kotlinx.coroutines.isActive
 
 private const val SYNC_PROGRESS_POLL_INTERVAL_MS = 5_000L
 
+private sealed interface HomePushNavKey {
+    data class Root(val tab: HomeTab) : HomePushNavKey
+    data class BookSeries(val seriesKey: String) : HomePushNavKey
+    data class FeedList(val destination: FeedDestination) : HomePushNavKey
+}
+
 @Composable
 fun HomeScreen(
     selectedTab: HomeTab,
@@ -97,6 +110,20 @@ fun HomeScreen(
     articleFilter: ArticleFilter,
     feedUnseenArticles: List<ReaderDocumentEntity> = emptyList(),
     feedSeenArticles: List<ReaderDocumentEntity> = emptyList(),
+    feedCapabilities: BackendCapabilities = BackendCapabilities(),
+    feedDestination: FeedDestination = FeedDestination.Directory,
+    feedDirectoryRows: List<FeedDirectoryRow> = emptyList(),
+    feedDirectoryPage: Int = 0,
+    feedDirectoryRowsPerPage: Int = HomePaginationHelper.FEED_DIRECTORY_ROWS_PER_PAGE,
+    feedDirectoryScrollResetGeneration: Int = 0,
+    feedSortOrder: FeedSortOrder = FeedSortOrder.OLDEST_FIRST,
+    feedAutoMarkRead: Boolean = true,
+    feedHideReadFeeds: Boolean = false,
+    feedFolders: List<FeedFolderEntity> = emptyList(),
+    activeFeedDestinationTitle: String = "All",
+    showFeedSortSheet: Boolean = false,
+    feedMarkReadConfirm: FeedMarkReadConfirmTarget? = null,
+    feedManageSheet: FeedManageSheetState? = null,
     laterArticles: List<ReaderDocumentEntity>,
     archiveArticles: List<ReaderDocumentEntity>,
     books: List<ReaderDocumentEntity>,
@@ -156,6 +183,31 @@ fun HomeScreen(
     onConnectProvider: (ProviderType, TabSlot) -> Unit = { _, _ -> },
     onReauthAccount: (ProviderType, TabSlot, AccountId) -> Unit = { _, _, _ -> },
     onSelectFeedFilter: (FeedFilter) -> Unit = {},
+    onOpenFeedDestination: (FeedDestination) -> Unit = {},
+    onNavigateBackToFeedDirectory: () -> Unit = {},
+    onToggleFeedFolderExpanded: (String) -> Unit = {},
+    onToggleFeedHideReadFeeds: () -> Unit = {},
+    onSelectFeedSortOrder: (FeedSortOrder) -> Unit = {},
+    onSetFeedAutoMarkRead: (Boolean) -> Unit = {},
+    onSetFeedSortSheetVisible: (Boolean) -> Unit = {},
+    onFeedDirectoryPageChange: (Int) -> Unit = {},
+    onFeedDirectoryRowsPerPageChange: (Int) -> Unit = {},
+    onRequestMarkDirectoryScopeRead: (FeedMarkReadConfirmTarget) -> Unit = {},
+    onDismissMarkDirectoryScopeRead: () -> Unit = {},
+    onConfirmMarkDirectoryScopeRead: () -> Unit = {},
+    onOpenAddFeedOrFolder: () -> Unit = {},
+    onOpenAddFeedSheet: () -> Unit = {},
+    onOpenCreateFolderSheet: () -> Unit = {},
+    onOpenEditFeedSheet: (FeedSubscriptionEntity) -> Unit = {},
+    onOpenEditFolderSheet: (FeedFolderEntity, Int) -> Unit = { _, _ -> },
+    onDismissFeedManageSheet: () -> Unit = {},
+    onUpdateFeedManageSheet: ((FeedManageSheetState) -> FeedManageSheetState) -> Unit = {},
+    onSubmitAddFeed: (String?) -> Unit = {},
+    onSubmitCreateFolder: () -> Unit = {},
+    onSubmitEditFeed: () -> Unit = {},
+    onSubmitUnsubscribeFeed: () -> Unit = {},
+    onSubmitRenameFolder: () -> Unit = {},
+    onSubmitDeleteFolder: () -> Unit = {},
     onSelectArticleFilter: (ArticleFilter) -> Unit,
     onFeedUnseenPageChange: (Int) -> Unit = {},
     onFeedSeenPageChange: (Int) -> Unit = {},
@@ -201,6 +253,9 @@ fun HomeScreen(
     peekCachedFavicon: (ReaderDocumentEntity) -> FaviconBitmap? = { null },
     loadFaviconsForPage: suspend (List<ReaderDocumentEntity>) -> Map<String, FaviconBitmap?> = { emptyMap() },
     loadFaviconBitmap: suspend (ReaderDocumentEntity) -> FaviconBitmap? = { null },
+    peekCachedSubscriptionFavicon: (FeedSubscriptionEntity) -> FaviconBitmap? = { null },
+    loadSubscriptionFaviconBitmap: suspend (FeedSubscriptionEntity) -> FaviconBitmap? = { null },
+    loadSubscriptionFaviconsForPage: suspend (List<FeedSubscriptionEntity>) -> Map<String, FaviconBitmap?> = { emptyMap() },
     modifier: Modifier = Modifier,
     appliedHorizontalCutoutDp: Dp = 0.dp,
     inlineActionState: EInkInlineActionState = rememberEInkInlineActionState(),
@@ -349,13 +404,36 @@ fun HomeScreen(
         effectiveLaterArticlesPerPage,
     )
     val isInsideSeriesStack = selectedTab == HomeTab.BOOKS && openedSeriesKey != null
+    val isPushedFeedDestination = selectedTab == HomeTab.FEED &&
+        isTabConfigured &&
+        feedCapabilities.supportsFeedDirectory &&
+        feedDestination !is FeedDestination.Directory
+    val currentPushNavKey: HomePushNavKey = when {
+        selectedTab == HomeTab.BOOKS && openedSeriesKey != null -> HomePushNavKey.BookSeries(openedSeriesKey)
+        isPushedFeedDestination -> HomePushNavKey.FeedList(feedDestination)
+        else -> HomePushNavKey.Root(selectedTab)
+    }
     val seriesNavKey = if (selectedTab == HomeTab.BOOKS) openedSeriesKey else null
     val seriesCountsByKey = remember(books) { BookLibraryOrganizer.computeSeriesCounts(books) }
     var retainedSeriesBooks by remember { mutableStateOf(openedSeriesBooks) }
     if (seriesNavKey != null) {
         retainedSeriesBooks = openedSeriesBooks
     }
+    var retainedFeedUnseen by remember { mutableStateOf(feedUnseenArticles) }
+    var retainedFeedSeen by remember { mutableStateOf(feedSeenArticles) }
+    var retainedFeedTitle by remember { mutableStateOf(activeFeedDestinationTitle) }
+    if (isPushedFeedDestination) {
+        retainedFeedUnseen = feedUnseenArticles
+        retainedFeedSeen = feedSeenArticles
+        retainedFeedTitle = activeFeedDestinationTitle
+    }
     val booksPageSize = HomePaginationHelper.booksPageSize(bookViewMode)
+    val effectiveFeedDirectoryRowsPerPage =
+        feedDirectoryRowsPerPage.coerceAtLeast(HomePaginationHelper.MIN_FEED_DIRECTORY_ROWS_PER_PAGE)
+    val feedDirectoryTotalPages = ReaderViewModel.homePageCount(
+        feedDirectoryRows.size,
+        effectiveFeedDirectoryRowsPerPage,
+    )
 
     val latestNowMsProvider by rememberUpdatedState(nowMsProvider)
     var relativeTimeNowMs by remember { mutableLongStateOf(nowMsProvider()) }
@@ -382,7 +460,16 @@ fun HomeScreen(
 
     val isHomeRouteActive = LocalEInkRouteActive.current
     val pickerState = rememberEInkPickerState()
-    LaunchedEffect(selectedTab, showBooksSortSheet, openedSeriesKey, selectedBookForDetails) {
+    LaunchedEffect(
+        selectedTab,
+        showBooksSortSheet,
+        openedSeriesKey,
+        selectedBookForDetails,
+        feedDestination,
+        showFeedSortSheet,
+        feedMarkReadConfirm,
+        feedManageSheet,
+    ) {
         pickerState.dismiss()
     }
 
@@ -394,6 +481,15 @@ fun HomeScreen(
             selectedBookForDetails == null,
     ) {
         onCloseSeriesStack()
+    }
+    BackHandler(
+        enabled = isHomeRouteActive &&
+            isPushedFeedDestination &&
+            !showFeedSortSheet &&
+            feedMarkReadConfirm == null &&
+            feedManageSheet == null,
+    ) {
+        onNavigateBackToFeedDirectory()
     }
 
     EInkPickerHost(
@@ -426,16 +522,66 @@ fun HomeScreen(
             val latestOnOpenDocument by rememberUpdatedState(onOpenDocument)
             val latestOnFeedArticlesPerPageChange by rememberUpdatedState(onFeedArticlesPerPageChange)
             val latestOnLaterArticlesPerPageChange by rememberUpdatedState(onLaterArticlesPerPageChange)
+            val latestOnFeedDirectoryRowsPerPageChange by rememberUpdatedState(onFeedDirectoryRowsPerPageChange)
 
             EInkPushNavigationHost(
-                currentKey = seriesNavKey,
-                parentKey = { null },
-                isRootKey = { it == null },
-                onBack = onCloseSeriesStack,
-                swipeBackEnabled = !showBooksSortSheet && selectedBookForDetails == null,
+                currentKey = currentPushNavKey,
+                parentKey = { key ->
+                    when (key) {
+                        is HomePushNavKey.BookSeries -> HomePushNavKey.Root(HomeTab.BOOKS)
+                        is HomePushNavKey.FeedList -> HomePushNavKey.Root(HomeTab.FEED)
+                        is HomePushNavKey.Root -> null
+                    }
+                },
+                isRootKey = { it is HomePushNavKey.Root },
+                onBack = {
+                    when (currentPushNavKey) {
+                        is HomePushNavKey.BookSeries -> onCloseSeriesStack()
+                        is HomePushNavKey.FeedList -> onNavigateBackToFeedDirectory()
+                        is HomePushNavKey.Root -> Unit
+                    }
+                },
+                swipeBackEnabled = !showBooksSortSheet &&
+                    selectedBookForDetails == null &&
+                    !showFeedSortSheet &&
+                    feedMarkReadConfirm == null &&
+                    feedManageSheet == null,
                 modifier = Modifier.fillMaxSize(),
-            ) { activeSeriesKey ->
+            ) { activeNavKey ->
+                val activeSeriesKey = (activeNavKey as? HomePushNavKey.BookSeries)?.seriesKey
+                val activeFeedNavDest = (activeNavKey as? HomePushNavKey.FeedList)?.destination
                 val isInsideSeriesStack = selectedTab == HomeTab.BOOKS && activeSeriesKey != null
+                val isShowingFeedDirectory = selectedTab == HomeTab.FEED &&
+                    isTabConfigured &&
+                    feedCapabilities.supportsFeedDirectory &&
+                    activeFeedNavDest == null
+                val isInsidePushedFeedList = selectedTab == HomeTab.FEED &&
+                    isTabConfigured &&
+                    feedCapabilities.supportsFeedDirectory &&
+                    activeFeedNavDest != null
+                val slotFeedUnseen = if (activeFeedNavDest == null || activeFeedNavDest == feedDestination) {
+                    feedUnseenArticles
+                } else {
+                    retainedFeedUnseen
+                }
+                val slotFeedSeen = if (activeFeedNavDest == null || activeFeedNavDest == feedDestination) {
+                    feedSeenArticles
+                } else {
+                    retainedFeedSeen
+                }
+                val slotFeedTitle = if (activeFeedNavDest == null || activeFeedNavDest == feedDestination) {
+                    activeFeedDestinationTitle
+                } else {
+                    retainedFeedTitle
+                }
+                val slotActiveFeedItems = when (feedFilter) {
+                    FeedFilter.UNSEEN -> slotFeedUnseen
+                    FeedFilter.SEEN -> slotFeedSeen
+                }
+                val slotFeedTotalPages = ReaderViewModel.homePageCount(
+                    slotActiveFeedItems.size,
+                    effectiveFeedArticlesPerPage,
+                )
                 val slotSeriesBooks = if (activeSeriesKey == openedSeriesKey) {
                     openedSeriesBooks
                 } else {
@@ -467,7 +613,11 @@ fun HomeScreen(
                 )
                 val currentBooksPage = if (isInsideSeriesStack) seriesBooksPage else booksPage
                 val (activePage, activeTotalPages) = when (selectedTab) {
-                    HomeTab.FEED -> currentFeedPage.coerceIn(0, feedTotalPages - 1) to feedTotalPages
+                    HomeTab.FEED -> if (isShowingFeedDirectory) {
+                        feedDirectoryPage.coerceIn(0, feedDirectoryTotalPages - 1) to feedDirectoryTotalPages
+                    } else {
+                        currentFeedPage.coerceIn(0, slotFeedTotalPages - 1) to slotFeedTotalPages
+                    }
                     HomeTab.LATER -> currentArticlePage.coerceIn(0, articlesTotalPages - 1) to articlesTotalPages
                     HomeTab.BOOKS -> currentBooksPage.coerceIn(0, booksTotalPages - 1) to booksTotalPages
                 }
@@ -475,7 +625,7 @@ fun HomeScreen(
                 val openedSeriesKey = activeSeriesKey
 
             val activeSliceItemCount = when (selectedTab) {
-                HomeTab.FEED -> activeFeedItems.size
+                HomeTab.FEED -> if (isShowingFeedDirectory) feedDirectoryRows.size else slotActiveFeedItems.size
                 HomeTab.LATER -> activeArticles.size
                 HomeTab.BOOKS -> activeBookLibraryItems.size
             }
@@ -493,14 +643,15 @@ fun HomeScreen(
             }
             val isRefreshingIndicator = isTabSyncing && !showBottomSyncBanner
 
-            val activeFeedSlice = when (feedFilter) {
-                FeedFilter.UNSEEN -> HomeSlice.FEED_UNSEEN
-                FeedFilter.SEEN -> HomeSlice.FEED_SEEN
+            val activeFeedSlice = when {
+                isShowingFeedDirectory -> HomeSlice.FEED_DIRECTORY
+                feedFilter == FeedFilter.UNSEEN -> HomeSlice.FEED_UNSEEN
+                else -> HomeSlice.FEED_SEEN
             }
-            val feedScrollResetKey = if (feedFilter == FeedFilter.UNSEEN) {
-                feedUnseenScrollResetGeneration
-            } else {
-                0
+            val feedScrollResetKey = when {
+                isShowingFeedDirectory -> feedDirectoryScrollResetGeneration
+                feedFilter == FeedFilter.UNSEEN -> feedUnseenScrollResetGeneration
+                else -> 0
             }
             val activeArticleSlice = when (articleFilter) {
                 ArticleFilter.LATER -> HomeSlice.LATER
@@ -516,15 +667,28 @@ fun HomeScreen(
 
             val activeListState: LazyListState? = if (nonEInkMode && !currentListIsEmpty && !isBooksGridScrollable) {
                 when (selectedTab) {
-                    HomeTab.FEED -> key(selectedTab, feedFilter, feedScrollResetKey) {
-                        rememberPersistedHomeListState(
-                            slice = activeFeedSlice,
-                            itemCount = activeFeedItems.size,
-                            resetKey = feedScrollResetKey,
-                            getScrollPosition = getHomeScrollPosition,
-                            getScrollGeneration = getHomeScrollGeneration,
-                            onSaveScrollPosition = onSaveHomeScrollPosition,
-                        )
+                    HomeTab.FEED -> if (isShowingFeedDirectory) {
+                        key(selectedTab, HomeSlice.FEED_DIRECTORY, feedDirectoryScrollResetGeneration) {
+                            rememberPersistedHomeListState(
+                                slice = HomeSlice.FEED_DIRECTORY,
+                                itemCount = feedDirectoryRows.size,
+                                resetKey = feedDirectoryScrollResetGeneration,
+                                getScrollPosition = getHomeScrollPosition,
+                                getScrollGeneration = getHomeScrollGeneration,
+                                onSaveScrollPosition = onSaveHomeScrollPosition,
+                            )
+                        }
+                    } else {
+                        key(selectedTab, activeFeedNavDest, feedFilter, feedScrollResetKey) {
+                            rememberPersistedHomeListState(
+                                slice = activeFeedSlice,
+                                itemCount = slotActiveFeedItems.size,
+                                resetKey = feedScrollResetKey,
+                                getScrollPosition = getHomeScrollPosition,
+                                getScrollGeneration = getHomeScrollGeneration,
+                                onSaveScrollPosition = onSaveHomeScrollPosition,
+                            )
+                        }
                     }
 
                     HomeTab.LATER -> key(selectedTab, articleFilter) {
@@ -594,12 +758,16 @@ fun HomeScreen(
                     showBottomSyncBanner ||
                     selectedBookForDetails != null ||
                     showBooksSortSheet ||
+                    showFeedSortSheet ||
+                    feedMarkReadConfirm != null ||
+                    feedManageSheet != null ||
                     inlineActionState.isAnyActive,
                 canScroll = activeCanScroll,
                 isNearTop = { activeIsNearTopState.value },
                 resetKey = listOf(
                     selectedTab,
                     feedFilter,
+                    activeFeedNavDest,
                     articleFilter,
                     openedSeriesKey,
                     bookViewMode,
@@ -607,18 +775,28 @@ fun HomeScreen(
                     isTabConfigured,
                 ),
             )
-            val activeInlineItemKeys = remember(selectedTab, activeFeedItems, activeArticles) {
+            val activeInlineItemKeys = remember(
+                selectedTab,
+                isShowingFeedDirectory,
+                feedDirectoryRows,
+                slotActiveFeedItems,
+                activeArticles,
+            ) {
                 when (selectedTab) {
-                    HomeTab.FEED -> activeFeedItems.mapTo(HashSet(activeFeedItems.size)) { it.id }
+                    HomeTab.FEED -> if (isShowingFeedDirectory) {
+                        feedDirectoryRows.mapTo(HashSet(feedDirectoryRows.size)) { it.stableKey }
+                    } else {
+                        slotActiveFeedItems.mapTo(HashSet(slotActiveFeedItems.size)) { it.id }
+                    }
                     HomeTab.LATER -> activeArticles.mapTo(HashSet(activeArticles.size)) { it.id }
                     HomeTab.BOOKS -> emptySet()
                 }
             }
             var lastInlineResetKey by remember {
-                mutableStateOf(listOf(selectedTab, feedFilter, articleFilter, activePage, nonEInkMode))
+                mutableStateOf(listOf(selectedTab, feedFilter, activeFeedNavDest, articleFilter, activePage, nonEInkMode))
             }
-            LaunchedEffect(selectedTab, feedFilter, articleFilter, activePage, nonEInkMode) {
-                val currentKey = listOf(selectedTab, feedFilter, articleFilter, activePage, nonEInkMode)
+            LaunchedEffect(selectedTab, feedFilter, activeFeedNavDest, articleFilter, activePage, nonEInkMode) {
+                val currentKey = listOf(selectedTab, feedFilter, activeFeedNavDest, articleFilter, activePage, nonEInkMode)
                 if (currentKey != lastInlineResetKey) {
                     lastInlineResetKey = currentKey
                     inlineActionState.dismiss()
@@ -661,9 +839,15 @@ fun HomeScreen(
                             selectedTab = selectedTab,
                             feedFilter = feedFilter,
                             articleFilter = articleFilter,
-                            feedUnseenArticles = feedUnseenArticles,
-                            feedSeenArticles = feedSeenArticles,
+                            feedUnseenArticles = slotFeedUnseen,
+                            feedSeenArticles = slotFeedSeen,
                             sessionSeenIds = sessionSeenIds,
+                            isShowingFeedDirectory = isShowingFeedDirectory,
+                            isInsidePushedFeedList = isInsidePushedFeedList,
+                            activeFeedDestinationTitle = slotFeedTitle,
+                            feedHideReadFeeds = feedHideReadFeeds,
+                            showFeedSortSheet = showFeedSortSheet,
+                            feedCapabilities = feedCapabilities,
                             isInsideSeriesStack = isInsideSeriesStack,
                             openedSeriesBooks = openedSeriesBooks,
                             bookShelfFilter = bookShelfFilter,
@@ -678,6 +862,22 @@ fun HomeScreen(
                             onSelectFeedFilter = {
                                 inlineActionState.dismiss()
                                 onSelectFeedFilter(it)
+                            },
+                            onNavigateBackToFeedDirectory = {
+                                inlineActionState.dismiss()
+                                onNavigateBackToFeedDirectory()
+                            },
+                            onToggleFeedHideReadFeeds = {
+                                inlineActionState.dismiss()
+                                onToggleFeedHideReadFeeds()
+                            },
+                            onOpenAddFeedOrFolder = {
+                                inlineActionState.dismiss()
+                                onOpenAddFeedOrFolder()
+                            },
+                            onSetFeedSortSheetVisible = { visible ->
+                                inlineActionState.dismiss()
+                                onSetFeedSortSheetVisible(visible)
                             },
                             onSelectArticleFilter = {
                                 inlineActionState.dismiss()
@@ -739,7 +939,7 @@ fun HomeScreen(
                 },
             ) { chromePadding, visibleTopBarBottomPx ->
                 val chromeDensity = LocalDensity.current
-                if (activeSeriesKey == seriesNavKey) {
+                if (activeNavKey == currentPushNavKey) {
                     val bottomChromeDp = if (useScrollableList) {
                         chromePadding.calculateBottomPadding()
                     } else {
@@ -755,7 +955,8 @@ fun HomeScreen(
                     val chromeVerticalDp =
                         chromePadding.calculateTopPadding().value + chromePadding.calculateBottomPadding().value
                     val activeArticleTab = if (
-                        isTabConfigured && (selectedTab == HomeTab.FEED || selectedTab == HomeTab.LATER)
+                        isTabConfigured &&
+                            ((selectedTab == HomeTab.FEED && !isShowingFeedDirectory) || selectedTab == HomeTab.LATER)
                     ) {
                         selectedTab
                     } else {
@@ -776,6 +977,18 @@ fun HomeScreen(
                             HomeTab.LATER -> latestOnLaterArticlesPerPageChange(measured)
                             else -> Unit
                         }
+                    }
+                    val measuredDirectoryRowsPerPage = if (isShowingFeedDirectory && maxHeight.value > 0f) {
+                        computeFeedDirectoryRowsPerPage(
+                            availableHeightDp = (maxHeight.value - chromeVerticalDp).coerceAtLeast(0f),
+                            fontScale = density.fontScale,
+                        )
+                    } else {
+                        null
+                    }
+                    LaunchedEffect(isShowingFeedDirectory, measuredDirectoryRowsPerPage) {
+                        val measured = measuredDirectoryRowsPerPage ?: return@LaunchedEffect
+                        latestOnFeedDirectoryRowsPerPageChange(measured)
                     }
 
                     Box(
@@ -811,47 +1024,84 @@ fun HomeScreen(
                         } else {
                         when (selectedTab) {
                             HomeTab.FEED -> {
-                                HomeFeedTabBody(
-                                    feedFilter = feedFilter,
-                                    activeFeedItems = activeFeedItems,
-                                    activePage = activePage,
-                                    effectiveFeedArticlesPerPage = effectiveFeedArticlesPerPage,
-                                    tabNeedsReauth = tabNeedsReauth,
-                                    activeProviderLabel = activeProviderLabel,
-                                    activeTabSlot = activeTabSlot,
-                                    isTabSyncing = isTabSyncing,
-                                    displayedSyncProgress = displayedSyncProgress,
-                                    activeSyncingMessage = activeSyncingMessage,
-                                    nonEInkMode = nonEInkMode,
-                                    activeListState = activeListState,
-                                    feedScrollResetKey = feedScrollResetKey,
-                                    sessionSeenIds = sessionSeenIds,
-                                    chromePadding = chromePadding,
-                                    viewportHeightDp = viewportHeightDp,
-                                    isRefreshingIndicator = isRefreshingIndicator,
-                                    visibleTopBarBottomPx = visibleTopBarBottomPx,
-                                    isLoadingMoreFeed = isLoadingMoreFeed,
-                                    activeDownloads = activeDownloads,
-                                    articleCharsPerMinute = articleCharsPerMinute,
-                                    relativeTimeNowMs = relativeTimeNowMs,
-                                    rowHorizPadDp = rowHorizPadDp,
-                                    isScreenInteractive = isScreenInteractive,
-                                    faviconCacheVersion = faviconCacheVersion,
-                                    inlineActionState = inlineActionState,
-                                    peekCachedFavicon = peekCachedFavicon,
-                                    loadFaviconBitmap = loadFaviconBitmap,
-                                    loadFaviconsForPage = loadFaviconsForPage,
-                                    onFeedUnseenPageChange = onFeedUnseenPageChange,
-                                    onFeedSeenPageChange = onFeedSeenPageChange,
-                                    onAdvancePastFinalFeedUnseenPage = onAdvancePastFinalFeedUnseenPage,
-                                    onAdvancePastFinalFeedSeenPage = onAdvancePastFinalFeedSeenPage,
-                                    onMarkFeedArticlesSeenOnScroll = onMarkFeedArticlesSeenOnScroll,
-                                    onMarkAllFeedUnseenSeen = onMarkAllFeedUnseenSeen,
-                                    onSyncNow = onSyncNow,
-                                    onOpenDocument = onOpenDocument,
-                                    onToggleFeedSeen = onToggleFeedSeen,
-                                    onSaveFeedToLater = onSaveFeedToLater,
-                                )
+                                if (isShowingFeedDirectory) {
+                                    HomeFeedDirectoryBody(
+                                        rows = feedDirectoryRows,
+                                        activePage = activePage,
+                                        rowsPerPage = effectiveFeedDirectoryRowsPerPage,
+                                        supportsFeedManagement = feedCapabilities.supportsFeedManagement,
+                                        providerId = activeAccount?.provider?.id.orEmpty(),
+                                        tabNeedsReauth = tabNeedsReauth,
+                                        activeProviderLabel = activeProviderLabel,
+                                        activeTabSlot = activeTabSlot,
+                                        isTabSyncing = isTabSyncing,
+                                        displayedSyncProgress = displayedSyncProgress,
+                                        activeSyncingMessage = activeSyncingMessage,
+                                        nonEInkMode = nonEInkMode,
+                                        activeListState = activeListState,
+                                        scrollResetKey = feedDirectoryScrollResetGeneration,
+                                        chromePadding = chromePadding,
+                                        isRefreshingIndicator = isRefreshingIndicator,
+                                        visibleTopBarBottomPx = visibleTopBarBottomPx,
+                                        rowHorizPadDp = rowHorizPadDp,
+                                        isScreenInteractive = isScreenInteractive,
+                                        faviconCacheVersion = faviconCacheVersion,
+                                        inlineActionState = inlineActionState,
+                                        peekCachedSubscriptionFavicon = peekCachedSubscriptionFavicon,
+                                        loadSubscriptionFaviconBitmap = loadSubscriptionFaviconBitmap,
+                                        loadSubscriptionFaviconsForPage = loadSubscriptionFaviconsForPage,
+                                        onPageChange = onFeedDirectoryPageChange,
+                                        onSyncNow = onSyncNow,
+                                        onOpenDestination = onOpenFeedDestination,
+                                        onToggleFolderExpanded = onToggleFeedFolderExpanded,
+                                        onRequestMarkScopeRead = onRequestMarkDirectoryScopeRead,
+                                        onEditFeed = onOpenEditFeedSheet,
+                                        onEditFolder = onOpenEditFolderSheet,
+                                    )
+                                } else {
+                                    HomeFeedTabBody(
+                                        feedFilter = feedFilter,
+                                        feedAutoMarkRead = feedAutoMarkRead,
+                                        activeFeedItems = slotActiveFeedItems,
+                                        activePage = activePage,
+                                        effectiveFeedArticlesPerPage = effectiveFeedArticlesPerPage,
+                                        tabNeedsReauth = tabNeedsReauth,
+                                        activeProviderLabel = activeProviderLabel,
+                                        activeTabSlot = activeTabSlot,
+                                        isTabSyncing = isTabSyncing,
+                                        displayedSyncProgress = displayedSyncProgress,
+                                        activeSyncingMessage = activeSyncingMessage,
+                                        nonEInkMode = nonEInkMode,
+                                        activeListState = activeListState,
+                                        feedScrollResetKey = feedScrollResetKey,
+                                        sessionSeenIds = sessionSeenIds,
+                                        chromePadding = chromePadding,
+                                        viewportHeightDp = viewportHeightDp,
+                                        isRefreshingIndicator = isRefreshingIndicator,
+                                        visibleTopBarBottomPx = visibleTopBarBottomPx,
+                                        isLoadingMoreFeed = isLoadingMoreFeed,
+                                        activeDownloads = activeDownloads,
+                                        articleCharsPerMinute = articleCharsPerMinute,
+                                        relativeTimeNowMs = relativeTimeNowMs,
+                                        rowHorizPadDp = rowHorizPadDp,
+                                        isScreenInteractive = isScreenInteractive,
+                                        faviconCacheVersion = faviconCacheVersion,
+                                        inlineActionState = inlineActionState,
+                                        peekCachedFavicon = peekCachedFavicon,
+                                        loadFaviconBitmap = loadFaviconBitmap,
+                                        loadFaviconsForPage = loadFaviconsForPage,
+                                        onFeedUnseenPageChange = onFeedUnseenPageChange,
+                                        onFeedSeenPageChange = onFeedSeenPageChange,
+                                        onAdvancePastFinalFeedUnseenPage = onAdvancePastFinalFeedUnseenPage,
+                                        onAdvancePastFinalFeedSeenPage = onAdvancePastFinalFeedSeenPage,
+                                        onMarkFeedArticlesSeenOnScroll = onMarkFeedArticlesSeenOnScroll,
+                                        onMarkAllFeedUnseenSeen = onMarkAllFeedUnseenSeen,
+                                        onSyncNow = onSyncNow,
+                                        onOpenDocument = onOpenDocument,
+                                        onToggleFeedSeen = onToggleFeedSeen,
+                                        onSaveFeedToLater = onSaveFeedToLater,
+                                    )
+                                }
                             }
 
                             HomeTab.LATER -> {
@@ -963,6 +1213,56 @@ fun HomeScreen(
                     .padding(horizontal = rowHorizPadDp)
                     .padding(bottom = toastBottomPadDp),
             )
+
+        EInkAnimatedBottomSheet(
+            visible = selectedTab == HomeTab.FEED && showFeedSortSheet,
+            onDismiss = { onSetFeedSortSheetVisible(false) },
+        ) {
+            FeedSortAndOptionsSheet(
+                sortOrder = feedSortOrder,
+                autoMarkRead = feedAutoMarkRead,
+                onSelectSortOrder = onSelectFeedSortOrder,
+                onSetAutoMarkRead = onSetFeedAutoMarkRead,
+                onDismiss = { onSetFeedSortSheetVisible(false) },
+                hostedInSheet = true,
+            )
+        }
+
+        val activeMarkReadConfirm = if (selectedTab == HomeTab.FEED) feedMarkReadConfirm else null
+        EInkAnimatedBottomSheet(
+            value = activeMarkReadConfirm,
+            onDismiss = onDismissMarkDirectoryScopeRead,
+        ) { target ->
+            FeedMarkReadConfirmSheet(
+                target = target,
+                onConfirm = onConfirmMarkDirectoryScopeRead,
+                onDismiss = onDismissMarkDirectoryScopeRead,
+                hostedInSheet = true,
+            )
+        }
+
+        val activeFeedManageSheet = if (selectedTab == HomeTab.FEED) feedManageSheet else null
+        EInkAnimatedBottomSheet(
+            value = activeFeedManageSheet,
+            onDismiss = onDismissFeedManageSheet,
+        ) { sheet ->
+            FeedManageSheet(
+                sheet = sheet,
+                folders = feedFolders,
+                capabilities = feedCapabilities,
+                onOpenAddFeed = onOpenAddFeedSheet,
+                onOpenCreateFolder = onOpenCreateFolderSheet,
+                onUpdateSheet = onUpdateFeedManageSheet,
+                onSubmitAddFeed = onSubmitAddFeed,
+                onSubmitCreateFolder = onSubmitCreateFolder,
+                onSubmitEditFeed = onSubmitEditFeed,
+                onSubmitUnsubscribeFeed = onSubmitUnsubscribeFeed,
+                onSubmitRenameFolder = onSubmitRenameFolder,
+                onSubmitDeleteFolder = onSubmitDeleteFolder,
+                onDismiss = onDismissFeedManageSheet,
+                hostedInSheet = true,
+            )
+        }
 
         EInkAnimatedBottomSheet(
             visible = selectedTab == HomeTab.BOOKS && showBooksSortSheet && !isInsideSeriesStack,

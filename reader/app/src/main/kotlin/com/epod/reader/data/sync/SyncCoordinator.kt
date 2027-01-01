@@ -104,6 +104,7 @@ class SyncCoordinator internal constructor(
     private val onBookPurged: (suspend (String) -> Unit)? = null,
     private val onPruneOrphanedBooks: (suspend (Set<String>) -> Unit)? = null,
     private val hasOrphanedBookSideData: (suspend () -> Boolean)? = null,
+    private val feedDirectoryDao: FeedDirectoryDao? = null,
 ) {
     constructor(
         accountStore: AccountStore,
@@ -130,6 +131,7 @@ class SyncCoordinator internal constructor(
         onBookPurged: (suspend (String) -> Unit)? = null,
         onPruneOrphanedBooks: (suspend (Set<String>) -> Unit)? = null,
         hasOrphanedBookSideData: (suspend () -> Boolean)? = null,
+        feedDirectoryDao: FeedDirectoryDao? = null,
     ) : this(
         accountStore = accountStore,
         backendRegistry = backendRegistry,
@@ -156,6 +158,7 @@ class SyncCoordinator internal constructor(
         onBookPurged = onBookPurged,
         onPruneOrphanedBooks = onPruneOrphanedBooks,
         hasOrphanedBookSideData = hasOrphanedBookSideData,
+        feedDirectoryDao = feedDirectoryDao,
     )
 
     internal data class SyncAllOutcome(
@@ -330,6 +333,30 @@ class SyncCoordinator internal constructor(
             onOutboxEmpty = onOutboxEmpty,
             onBooksDisconnected = onBooksDisconnected,
             onBookPurged = onBookPurged,
+            feedDirectoryDao = feedDirectoryDao,
+        )
+    }
+
+    private val feedManagementDelegate: FeedManagementDelegate by lazy {
+        FeedManagementDelegate(
+            accountStore = accountStore,
+            backendRegistry = backendRegistry,
+            documentDao = documentDao,
+            outboxDao = outboxDao,
+            feedDirectoryDao = feedDirectoryDao,
+            downloadManager = downloadManager,
+            networkMonitor = networkMonitor,
+            feedSyncMutex = tabSyncMutexes.getValue(TabSlot.FEED),
+            outboxDbMutex = outboxDbMutex,
+            ioDispatcher = ioDispatcher,
+            currentFeedEpoch = { tabEpochs.getValue(TabSlot.FEED).get() },
+            isTabValid = ::isTabValid,
+            markNeedsReauthIfCurrent = ::markNeedsReauthIfCurrent,
+            onSubscribedTriggerSync = {
+                prefetchScope?.launch(ioDispatcher) {
+                    runCatching { syncTab(TabSlot.FEED, forceFullSync = false) }
+                }
+            },
         )
     }
 
@@ -415,11 +442,13 @@ class SyncCoordinator internal constructor(
                     }
                     documentDao.deleteOrphanedAccountRows(validNonLegacyIds)
                     outboxDao.deleteOrphanedAccountMutations(validNonLegacyIds)
+                    feedDirectoryDao?.deleteOrphanedAccounts(validNonLegacyIds)
                     tabSyncStateStore.clearAll()
                     sessionTracker.clearAndDiscard()
                     preferences.persistedBookSessionJson = null
                     preferences.setLastReadBookId(null)
                     preferences.setLastReadLaterArticleId(null)
+                    preferences.clearFeedNavigationState()
                     ids.distinct()
                 }
                 accountStore.clearPendingLegacyResidualWipe()
@@ -503,10 +532,20 @@ class SyncCoordinator internal constructor(
                     }
                 }
 
+                val expectedFeedAccount = expectedByTab[TabSlot.FEED]
+                if (expectedFeedAccount == null) {
+                    feedDirectoryDao?.clearAll()
+                } else {
+                    feedDirectoryDao?.deleteOrphanedAccounts(setOf(expectedFeedAccount))
+                }
+
                 for (tab in TabSlot.entries) {
                     if (expectedByTab[tab] == null) {
                         if (tabSyncStateStore.get(tab) != null) {
                             tabSyncStateStore.clear(tab)
+                        }
+                        if (tab == TabSlot.FEED) {
+                            preferences.clearFeedNavigationState()
                         }
                         if (tab == TabSlot.LATER && preferences.lastReadLaterArticleIdFlow.value != null) {
                             preferences.setLastReadLaterArticleId(null)
@@ -571,6 +610,8 @@ class SyncCoordinator internal constructor(
                 pruneOrphanedFaviconsSnapshot(
                     faviconCacheRepository = faviconCacheRepository,
                     outboxDbMutex = outboxDbMutex,
+                    loadActiveSubscriptions = { feedDirectoryDao?.getAllSubscriptions().orEmpty() },
+                    providerIdByAccountId = accountStore.accountsFlow.value.associate { it.id.value to it.provider.id },
                 ) {
                     documentDao.getAll()
                 }
@@ -953,6 +994,13 @@ class SyncCoordinator internal constructor(
                 supportsManualFullTextFetch = supportsManualFullTextFetch,
                 streamedHtmlFullTextById = streamedHtmlFullTextById,
             )
+            if (result.feedDirectory != null) {
+                persistFeedDirectorySnapshotLocked(
+                    feedDirectoryDao = feedDirectoryDao,
+                    accountId = account.id.value,
+                    snapshot = result.feedDirectory!!,
+                )
+            }
             if (streamedWrittenFiles.isNotEmpty() && isRssAccount) {
                 val allowedStreamedIds = cacheHelper.computeAllowedRssFeedHtmlIds(
                     upserts = reconciled.upserts,
@@ -1318,6 +1366,8 @@ class SyncCoordinator internal constructor(
                             pruneOrphanedFaviconsSnapshot(
                                 faviconCacheRepository = faviconCacheRepository,
                                 outboxDbMutex = outboxDbMutex,
+                                loadActiveSubscriptions = { feedDirectoryDao?.getAllSubscriptions().orEmpty() },
+                                providerIdByAccountId = accountStore.accountsFlow.value.associate { it.id.value to it.provider.id },
                             ) {
                                 documentDao.getAll()
                             }
@@ -1706,6 +1756,59 @@ class SyncCoordinator internal constructor(
     suspend fun signOutAccount(accountId: AccountId): Set<TabSlot> =
         mutationDelegate.signOutAccount(accountId)
 
+    suspend fun subscribeFeed(
+        feedUrl: String,
+        folderIds: List<String> = emptyList(),
+        newFolderTitles: List<String> = emptyList(),
+    ): FeedSubscribeActionResult =
+        feedManagementDelegate.subscribeFeed(
+            feedUrl = feedUrl,
+            folderIds = folderIds,
+            newFolderTitles = newFolderTitles,
+        )
+
+    suspend fun unsubscribeFeed(
+        feedId: String,
+        subscriptionId: String? = null,
+    ): FeedManagementActionResult =
+        feedManagementDelegate.unsubscribeFeed(
+            feedId = feedId,
+            subscriptionId = subscriptionId,
+        )
+
+    suspend fun updateFeed(
+        feedId: String,
+        subscriptionId: String? = null,
+        newTitle: String? = null,
+        targetFolderIds: List<String>? = null,
+        newFolderTitles: List<String> = emptyList(),
+    ): FeedManagementActionResult =
+        feedManagementDelegate.updateFeed(
+            feedId = feedId,
+            subscriptionId = subscriptionId,
+            newTitle = newTitle,
+            targetFolderIds = targetFolderIds,
+            newFolderTitles = newFolderTitles,
+        )
+
+    suspend fun createFolder(title: String): FeedFolderCreateResult =
+        feedManagementDelegate.createFolder(title)
+
+    suspend fun renameFolder(
+        folderId: String,
+        newTitle: String,
+    ): FeedManagementActionResult =
+        feedManagementDelegate.renameFolder(folderId = folderId, newTitle = newTitle)
+
+    suspend fun deleteFolder(
+        folderId: String,
+        moveFeedsToFolderId: String? = null,
+    ): FeedManagementActionResult =
+        feedManagementDelegate.deleteFolder(
+            folderId = folderId,
+            moveFeedsToFolderId = moveFeedsToFolderId,
+        )
+
     fun onAccountReauthenticated(tab: TabSlot, accountId: AccountId) {
         if (accountStore.bindingFor(tab) != accountId) return
         tabEpochs.getValue(tab).incrementAndGet()
@@ -1752,12 +1855,20 @@ class SyncCoordinator internal constructor(
 internal suspend fun pruneOrphanedFaviconsSnapshot(
     faviconCacheRepository: FaviconCacheRepository?,
     outboxDbMutex: Mutex,
+    loadActiveSubscriptions: (suspend () -> List<FeedSubscriptionEntity>)? = null,
+    providerIdByAccountId: Map<String, String> = emptyMap(),
     loadActiveDocs: suspend () -> List<ReaderDocumentEntity>,
 ) {
     if (faviconCacheRepository == null) return
     val snapshotEpoch = faviconCacheRepository.currentWriteEpoch()
-    val activeDocs = outboxDbMutex.withLock { loadActiveDocs() }
-    val activeSafeStems = FaviconKeyResolver.extractAllActiveSafeStems(activeDocs)
+    val (activeDocs, activeSubs) = outboxDbMutex.withLock {
+        loadActiveDocs() to (loadActiveSubscriptions?.invoke().orEmpty())
+    }
+    val activeSafeStems = FaviconKeyResolver.extractAllActiveSafeStems(
+        docs = activeDocs,
+        subscriptions = activeSubs,
+        providerIdByAccountId = providerIdByAccountId,
+    )
     faviconCacheRepository.pruneOrphanedFavicons(
         activeSafeStems = activeSafeStems,
         preserveEpochAfter = snapshotEpoch,

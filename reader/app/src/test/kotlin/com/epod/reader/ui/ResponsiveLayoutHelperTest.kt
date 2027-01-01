@@ -1155,8 +1155,8 @@ class ResponsiveLayoutHelperTest {
                 title = "Feed",
             ),
         )
-        assertEquals("Unseen", feedSpec.label)
-        assertEquals("Mark unseen", feedSpec.contentDescription)
+        assertEquals("Unread", feedSpec.label)
+        assertEquals("Mark unread", feedSpec.contentDescription)
         assertEquals(FinalPageActionGlyph.EYE_OFF, feedSpec.glyph)
 
         val laterSpec = resolveFinalPagePrimaryActionSpec(

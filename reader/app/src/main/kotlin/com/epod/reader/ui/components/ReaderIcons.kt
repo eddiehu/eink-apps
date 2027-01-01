@@ -805,3 +805,149 @@ fun IndexingProgressRingGlyph(
         }
     }
 }
+
+@Composable
+fun FolderGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val stroke = (size.minDimension * 0.11f).coerceAtLeast(1.3.dp.toPx())
+        val inset = stroke * 0.65f
+        val left = inset
+        val right = size.width - inset
+        val top = inset + size.height * 0.08f
+        val bottom = size.height - inset - size.height * 0.06f
+        val tabRight = left + (right - left) * 0.42f
+        val tabDrop = top + (bottom - top) * 0.22f
+        val path = Path().apply {
+            moveTo(left, top)
+            lineTo(tabRight - size.width * 0.06f, top)
+            lineTo(tabRight + size.width * 0.06f, tabDrop)
+            lineTo(right, tabDrop)
+            lineTo(right, bottom)
+            lineTo(left, bottom)
+            close()
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@Composable
+fun PlusGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val stroke = (size.minDimension * 0.125f).coerceAtLeast(1.5.dp.toPx())
+        val pad = size.minDimension * 0.18f
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        drawLine(
+            color = color,
+            start = Offset(cx, pad),
+            end = Offset(cx, size.height - pad),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(pad, cy),
+            end = Offset(size.width - pad, cy),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+fun ChevronGlyph(
+    expanded: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(14.dp) else modifier) {
+        val stroke = (size.minDimension * 0.13f).coerceAtLeast(1.4.dp.toPx())
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            if (expanded) {
+                moveTo(w * 0.22f, h * 0.36f)
+                lineTo(w * 0.50f, h * 0.66f)
+                lineTo(w * 0.78f, h * 0.36f)
+            } else {
+                moveTo(w * 0.36f, h * 0.22f)
+                lineTo(w * 0.66f, h * 0.50f)
+                lineTo(w * 0.36f, h * 0.78f)
+            }
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@Composable
+fun UnreadDotGlyph(
+    filled: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val stroke = (size.minDimension * 0.12f).coerceAtLeast(1.4.dp.toPx())
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val outerR = (size.minDimension * 0.36f).coerceAtLeast(2f)
+        if (filled) {
+            drawCircle(
+                color = color,
+                radius = outerR,
+                center = Offset(cx, cy),
+            )
+        } else {
+            drawCircle(
+                color = color,
+                radius = outerR,
+                center = Offset(cx, cy),
+                style = Stroke(width = stroke),
+            )
+            // Small inner dot to indicate unread filter toggle
+            drawCircle(
+                color = color,
+                radius = (outerR * 0.38f).coerceAtLeast(1.5f),
+                center = Offset(cx, cy),
+            )
+        }
+    }
+}
+
+@Composable
+fun EditPencilGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val stroke = (size.minDimension * 0.11f).coerceAtLeast(1.3.dp.toPx())
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.18f, h * 0.82f)
+            lineTo(w * 0.24f, h * 0.60f)
+            lineTo(w * 0.68f, h * 0.16f)
+            lineTo(w * 0.84f, h * 0.32f)
+            lineTo(w * 0.40f, h * 0.76f)
+            close()
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}

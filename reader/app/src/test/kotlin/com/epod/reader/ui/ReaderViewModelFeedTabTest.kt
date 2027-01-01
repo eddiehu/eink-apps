@@ -1324,7 +1324,7 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
             onSaveToLater = {},
         )
         assertEquals(listOf("mark_unseen", "save_to_later"), seenFeedActions.map { it.id })
-        assertEquals(listOf("Mark Unseen", "Save"), seenFeedActions.map { it.label })
+        assertEquals(listOf("Mark Unread", "Save"), seenFeedActions.map { it.label })
         assertEquals(listOf(EInkButtonTone.NEUTRAL, EInkButtonTone.PRIMARY), seenFeedActions.map { it.tone })
         assertTrue(seenFeedActions.all { it.icon != null })
 
@@ -1335,7 +1335,7 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
             onSaveToLater = {},
         )
         assertEquals(listOf("mark_seen", "save_to_later"), unseenFeedActions.map { it.id })
-        assertEquals(listOf("Mark Seen", "Save"), unseenFeedActions.map { it.label })
+        assertEquals(listOf("Mark Read", "Save"), unseenFeedActions.map { it.label })
         assertTrue(unseenFeedActions.all { it.icon != null })
 
         val laterUnfav = ReaderDocumentEntity(
@@ -1413,7 +1413,7 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
         // 1. Mark unseen -> seen: stays in sessionSeenIds on Unseen tab + 1.5s debounced bulk flush
         harness.viewModel.toggleFeedArticleSeen(feedUnseen1)
         runCurrent()
-        assertEquals("Marked seen", harness.viewModel.uiState.value.homeToastMessage)
+        assertEquals("Marked read", harness.viewModel.uiState.value.homeToastMessage)
         assertTrue("feed_u1" in harness.viewModel.uiState.value.sessionSeenIds)
         assertEquals(listOf("feed_u1", "feed_u2"), harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
         assertTrue(harness.documentDao.getById("feed_u1")!!.isSeen)
@@ -1431,7 +1431,7 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
         val sessionMarkedDoc = harness.viewModel.uiState.value.feedUnseenArticles.first { it.id == "feed_u1" }
         harness.viewModel.toggleFeedArticleSeen(sessionMarkedDoc)
         runCurrent()
-        assertEquals("Marked unseen", harness.viewModel.uiState.value.homeToastMessage)
+        assertEquals("Marked unread", harness.viewModel.uiState.value.homeToastMessage)
         assertFalse("feed_u1" in harness.viewModel.uiState.value.sessionSeenIds)
         assertEquals(listOf("feed_u1", "feed_u2"), harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
         assertFalse(harness.viewModel.uiState.value.feedUnseenArticles.first { it.id == "feed_u1" }.isSeen)
@@ -1449,7 +1449,7 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
 
         harness.viewModel.toggleFeedArticleSeen(seenDocs.last())
         runCurrent()
-        assertEquals("Marked unseen", harness.viewModel.uiState.value.homeToastMessage)
+        assertEquals("Marked unread", harness.viewModel.uiState.value.homeToastMessage)
         assertFalse("feed_s5" in harness.viewModel.uiState.value.feedSeenArticles.map { it.id })
         assertTrue("feed_s5" in harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
         assertEquals(0, harness.viewModel.uiState.value.feedSeenPage)

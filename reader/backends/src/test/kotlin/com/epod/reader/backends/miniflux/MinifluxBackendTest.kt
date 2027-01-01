@@ -242,7 +242,7 @@ class MinifluxBackendTest {
         )
         val account = testAccount()
 
-        // 1. /v1/feeds
+        // 1. /v1/feeds + /v1/categories
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """
@@ -253,6 +253,7 @@ class MinifluxBackendTest {
                 """.trimIndent(),
             ),
         )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         // 2. unread entries
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
@@ -348,6 +349,8 @@ class MinifluxBackendTest {
         val req1 = server.takeRequest()
         assertEquals("/v1/feeds", req1.path)
         assertEquals("mf_api_key_secret", req1.getHeader("X-Auth-Token"))
+        val reqCat = server.takeRequest()
+        assertEquals("/v1/categories", reqCat.path)
         val req2 = server.takeRequest()
         assertTrue(req2.path!!.contains("status=unread") && req2.path!!.contains("globally_visible=true"))
         val req3 = server.takeRequest()
@@ -366,6 +369,7 @@ class MinifluxBackendTest {
             maxUnreadPages = 1,
         )
         val account = testAccount()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         // Unread page returns 2 of 5 -> truncated!
         server.enqueue(
@@ -401,6 +405,7 @@ class MinifluxBackendTest {
 
         // Seed initial state via full sync
         server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"title":"Feed A","crawler":false}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """{"total":2,"entries":[
@@ -416,7 +421,7 @@ class MinifluxBackendTest {
             ),
         )
         val fullRes = backend.syncFeed(account, null, true, 1_757_408_000_000L)
-        repeat(4) { server.takeRequest() }
+        repeat(5) { server.takeRequest() }
 
         val prevState = TabSyncState(
             accountId = account.id.value,
@@ -430,6 +435,7 @@ class MinifluxBackendTest {
         // - 201 removed
         // - 202 newly arrived via after_entry_id (even if changed_at missed)
         server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"title":"Feed A","crawler":false}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """{"total":2,"entries":[
@@ -448,6 +454,7 @@ class MinifluxBackendTest {
 
         val deltaRes = backend.syncFeed(account, prevState, forceFullSync = false, feedWindowCutoffMs = 1_757_408_000_000L)
         val feedsReq = server.takeRequest()
+        server.takeRequest() // categories
         val changedReq = server.takeRequest()
         val afterIdReq = server.takeRequest()
 
@@ -713,6 +720,7 @@ class MinifluxBackendTest {
         // Direction 1: changed_after is truncated at 10:10:00Z while after_entry_id has a newer 12:00:00Z entry ->
         // lastChangedAtSec must stay at 10:10:00Z (not jump to 12:00:00Z).
         server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"title":"Feed A","crawler":false}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """{"total":5,"entries":[{"id":150,"feed_id":10,"status":"read","title":"Changed 1","changed_at":"2025-10-08T10:10:00Z"}]}""",
@@ -724,7 +732,7 @@ class MinifluxBackendTest {
             ),
         )
         val res1 = backend.syncFeed(account, prevState, forceFullSync = false, feedWindowCutoffMs = 1_757_408_000_000L)
-        repeat(3) { server.takeRequest() }
+        repeat(4) { server.takeRequest() }
         val extras1 = SharedJson.json.decodeFromString(MinifluxTabSyncExtras.serializer(), res1.updatedExtrasJson!!)
         assertEquals(IsoTimestamps.parseEpochMs("2025-10-08T10:10:00Z") / 1_000L, extras1.lastChangedAtSec)
         assertEquals(250L, extras1.lastMaxEntryId)
@@ -733,6 +741,7 @@ class MinifluxBackendTest {
         // Direction 2: after_entry_id is truncated at id=205 while changed_after has a higher id=900 entry ->
         // lastMaxEntryId must stay at 205 (not jump to 900).
         server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"title":"Feed A","crawler":false}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """{"total":1,"entries":[{"id":900,"feed_id":10,"status":"read","title":"High Id Changed","changed_at":"2025-10-08T11:00:00Z"}]}""",
@@ -744,7 +753,7 @@ class MinifluxBackendTest {
             ),
         )
         val res2 = backend.syncFeed(account, prevState, forceFullSync = false, feedWindowCutoffMs = 1_757_408_000_000L)
-        repeat(3) { server.takeRequest() }
+        repeat(4) { server.takeRequest() }
         val extras2 = SharedJson.json.decodeFromString(MinifluxTabSyncExtras.serializer(), res2.updatedExtrasJson!!)
         assertEquals(205L, extras2.lastMaxEntryId)
         assertEquals(IsoTimestamps.parseEpochMs("2025-10-08T11:00:00Z") / 1_000L, extras2.lastChangedAtSec)
@@ -950,6 +959,7 @@ class MinifluxBackendTest {
 
         // 1. Incremental sync stalls: >2 entries share changed_at=bulkChangedSec -> flags needsFullResync + minChangedAfterSec
         server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"title":"Feed A","crawler":false}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """{"total":5,"entries":[
@@ -960,7 +970,7 @@ class MinifluxBackendTest {
         )
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
         val stalledRes = backend.syncFeed(account, initialState, forceFullSync = false, feedWindowCutoffMs = 1_757_408_000_000L)
-        repeat(3) { server.takeRequest() }
+        repeat(4) { server.takeRequest() }
         val stalledExtras = SharedJson.json.decodeFromString(MinifluxTabSyncExtras.serializer(), stalledRes.updatedExtrasJson!!)
         assertTrue(stalledExtras.needsFullResync)
         assertEquals(bulkChangedSec, stalledExtras.minChangedAfterSec)
@@ -968,6 +978,7 @@ class MinifluxBackendTest {
         // 2. Next sync with forceFullSync=false automatically runs full resync, clears needsFullResync, keeps floor >= bulkChangedSec
         val recoveryState = initialState.copy(providerExtrasJson = stalledRes.updatedExtrasJson!!)
         server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"title":"Feed A","crawler":false}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
@@ -977,6 +988,7 @@ class MinifluxBackendTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
         val fullRes = backend.syncFeed(account, recoveryState, forceFullSync = false, feedWindowCutoffMs = 1_757_408_000_000L)
         val fullFeedsReq = server.takeRequest()
+        server.takeRequest() // categories
         val fullUnreadReq = server.takeRequest()
         val fullReadReq = server.takeRequest()
         val fullStarredReq = server.takeRequest()
@@ -991,6 +1003,7 @@ class MinifluxBackendTest {
         // 3. Subsequent incremental sync must use changed_after >= bulkChangedSec (no re-livelock), and clear floor once > +120s
         val postRecoveryState = recoveryState.copy(providerExtrasJson = fullRes.updatedExtrasJson!!)
         server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"title":"Feed A","crawler":false}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """{"total":1,"entries":[{"id":6,"feed_id":10,"status":"unread","title":"Later","changed_at":"${IsoTimestamps.formatEpochMs(afterBulkSec * 1_000L)}"}]}""",
@@ -999,6 +1012,7 @@ class MinifluxBackendTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
         val afterRes = backend.syncFeed(account, postRecoveryState, forceFullSync = false, feedWindowCutoffMs = 1_757_408_000_000L)
         server.takeRequest() // feeds
+        server.takeRequest() // categories
         val postChangedReq = server.takeRequest()
         server.takeRequest() // after_entry_id
         assertTrue(
@@ -1143,6 +1157,7 @@ class MinifluxBackendTest {
         // 1. readResult truncated -> initial history cursor is oldestReadPublishedSec + 1L
         val oldestReadSec = IsoTimestamps.parseEpochMs("2025-10-05T12:00:00Z") / 1_000L
         server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"title":"Feed A","crawler":false}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
@@ -1154,7 +1169,7 @@ class MinifluxBackendTest {
         )
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
         val truncRes = backend.syncFeed(account, null, forceFullSync = true, feedWindowCutoffMs = 1_757_408_000_000L)
-        repeat(4) { server.takeRequest() }
+        repeat(5) { server.takeRequest() }
         assertEquals("${oldestReadSec + 1L}:0", truncRes.nextHistoryCursor)
 
         // 2. historyExhausted=true short-circuits with zero HTTP calls
@@ -1243,6 +1258,7 @@ class MinifluxBackendTest {
             maxStarredPages = 1,
         )
         server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
         server.enqueue(
@@ -1251,13 +1267,14 @@ class MinifluxBackendTest {
             ),
         )
         val starTrunc = truncBackend.syncFeed(account, null, forceFullSync = true, feedWindowCutoffMs = 1_757_408_000_000L)
-        repeat(4) { server.takeRequest() }
+        repeat(5) { server.takeRequest() }
         assertEquals(setOf(NormalizedArticleLocation.FEED), starTrunc.truncatedLocations)
         assertTrue(starTrunc.authoritativeLocations.isEmpty())
         assertNull(starTrunc.authoritativeStarredRemoteIds)
 
         // Part B: entry seen unread+starred in pass 1, then read+unstarred in pass 2, plus removed in pass 3 -> pruned from sets
         val staleBackend = MinifluxBackend(MinifluxApiClient(okHttp), InMemoryAccountExtrasStore())
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
@@ -1278,7 +1295,7 @@ class MinifluxBackendTest {
             ),
         )
         val staleRes = staleBackend.syncFeed(account, null, forceFullSync = true, feedWindowCutoffMs = 1_757_408_000_000L)
-        repeat(4) { server.takeRequest() }
+        repeat(5) { server.takeRequest() }
         assertEquals(emptySet<String>(), staleRes.authoritativeUnreadRemoteIds)
         assertEquals(emptySet<String>(), staleRes.authoritativeStarredRemoteIds)
         assertEquals(listOf("10"), staleRes.items.map { it.remoteId })
@@ -1306,15 +1323,18 @@ class MinifluxBackendTest {
 
         // 1. Non-truncated Pass 1 -> Pass 2 includes changed_before=${expectedSinceSec + 1}
         server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
         backend.syncFeed(account, state, forceFullSync = false, feedWindowCutoffMs = 1_757_408_000_000L)
+        server.takeRequest()
         server.takeRequest()
         server.takeRequest()
         val pass2Bounded = server.takeRequest()
         assertTrue(pass2Bounded.path!!.contains("changed_before=${expectedSinceSec + 1L}"))
 
         // 2. Truncated Pass 1 -> Pass 2 omits changed_before
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
@@ -1323,6 +1343,7 @@ class MinifluxBackendTest {
         )
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
         backend.syncFeed(account, state, forceFullSync = false, feedWindowCutoffMs = 1_757_408_000_000L)
+        server.takeRequest()
         server.takeRequest()
         server.takeRequest()
         val pass2Unbounded = server.takeRequest()
@@ -1455,6 +1476,7 @@ class MinifluxBackendTest {
             // 3. After registering origin, both syncFeed and setFeedAutoFullText succeed
             isOriginRegistered = true
             server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"title":"LAN","crawler":false}]"""))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
             server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
             server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
             server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
@@ -1487,9 +1509,10 @@ class MinifluxBackendTest {
         val backend = MinifluxBackend(MinifluxApiClient(okHttp), extrasStore, maxStoredExtraIds = 2)
         val account = testAccount()
         server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":-1,"title":"Neg","crawler":true},{"id":0,"title":"Zero","crawler":true},{"id":30,"title":"Thirty","crawler":true},{"id":2,"title":"Two","crawler":true},{"id":10,"title":"Ten","crawler":true}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         repeat(3) { server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}""")) }
         val syncRes = backend.syncFeed(account, null, forceFullSync = true, feedWindowCutoffMs = 1_757_408_000_000L)
-        repeat(4) { server.takeRequest() }
+        repeat(5) { server.takeRequest() }
         val rawAccountExtras = extrasStore.getAccountExtrasJson(account.id)
         assertTrue("Expected canonical ascending capped IDs [\"2\",\"10\"], got $rawAccountExtras", rawAccountExtras.contains("""["2","10"]"""))
         assertFalse(rawAccountExtras.contains("\"30\"") || rawAccountExtras.contains("\"0\"") || rawAccountExtras.contains("\"-1\""))

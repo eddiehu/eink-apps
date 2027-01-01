@@ -155,6 +155,7 @@ class FeedbinBackendTest {
                 .addHeader("Link", """<$offOriginBase/v2/entries.json?page=2>; rel="next"""")
                 .setBody("[]"),
         )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // taggings
         provider.feedBackend()!!.syncFeed(
             account = testAccount(),
             syncState = null,
@@ -212,6 +213,7 @@ class FeedbinBackendTest {
             """{"id":$id,"feed_id":10,"title":"Old Unread $id","summary":"Excerpt $id","published":"2023-12-01T00:00:00Z"}"""
         }
         server.enqueue(MockResponse().setResponseCode(200).setBody(entriesJson))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // taggings
 
         val initial = backend.syncFeed(
             account = account,
@@ -221,8 +223,8 @@ class FeedbinBackendTest {
         )
 
         // Check requests: missing IDs fetched ascending
-        assertEquals(7, serverRequestCount())
-        val chunkPaths = List(7) { server.takeRequest().path!! }.filter { it.contains("ids=") }
+        assertEquals(8, serverRequestCount())
+        val chunkPaths = List(8) { server.takeRequest().path!! }.filter { it.contains("ids=") }
         assertEquals(1, chunkPaths.size)
         assertTrue(chunkPaths.first().contains("ids=1000") && chunkPaths.first().contains("1011"))
 
@@ -263,6 +265,7 @@ class FeedbinBackendTest {
                 ]""",
             ),
         )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // taggings
 
         val delta = backend.syncFeed(
             account = account,
@@ -271,9 +274,9 @@ class FeedbinBackendTest {
             feedWindowCutoffMs = 0L,
             knownLocalFeedRemoteIds = initial.items.mapTo(HashSet()) { it.remoteId },
         )
-        // Drain exact 6 delta requests (7 initial + 6 delta = 13)
-        assertEquals(13, serverRequestCount())
-        val deltaPaths = List(6) { server.takeRequest().path!! }
+        // Drain exact 7 delta requests (8 initial + 7 delta = 15)
+        assertEquals(15, serverRequestCount())
+        val deltaPaths = List(7) { server.takeRequest().path!! }
         assertTrue(deltaPaths.any { it.contains("since=2023-12-31T23%3A58%3A00Z") || it.contains("since=2023-12-31T23:58:00Z") })
         assertEquals(setOf("2001", "2002"), delta.items.map { it.remoteId }.toSet())
         assertTrue(delta.authoritativeUnreadRemoteIds!!.contains("2001"))
@@ -703,6 +706,7 @@ class FeedbinBackendTest {
         responses += unreadIds.joinToString(",", "[", "]")
         responses += starredIds.joinToString(",", "[", "]")
         responses += initialEntries
+        responses += "[]" // taggings
 
         val initial = backend.syncFeed(
             account = account,
@@ -731,6 +735,7 @@ class FeedbinBackendTest {
             {"id":12000,"feed_id":10,"title":"New Unread"},
             {"id":32000,"feed_id":10,"title":"New Starred"}
         ]"""
+        responses += "[]" // taggings
 
         val delta = backend.syncFeed(
             account = account,
@@ -745,7 +750,7 @@ class FeedbinBackendTest {
             knownLocalFeedRemoteIds = unreadIds.mapTo(HashSet()) { it.toString() },
         )
         assertEquals(setOf("12000", "32000"), delta.items.map { it.remoteId }.toSet())
-        val paths = recordedPaths.drop(5)
+        val paths = recordedPaths.drop(6)
         val idsReq = paths.single { it.contains("ids=") }
         assertTrue(idsReq.contains("12000") && idsReq.contains("32000"))
         assertFalse("Old IDs below unreadFloorId must NOT be re-fetched", idsReq.contains("ids=1,"))
@@ -1049,6 +1054,7 @@ class FeedbinBackendTest {
         responses += (301L..350L).joinToString(",", "[", "]") { id ->
             """{"id":$id,"feed_id":10,"title":"Entry $id","content":"<p>Body $id</p>"}"""
         }
+        responses += "[]" // taggings
 
         val streamedChunks = ArrayList<List<com.epod.reader.backends.model.NormalizedDocument>>()
         val result = backend.asFeedBackend().syncFeed(
@@ -1164,6 +1170,7 @@ class FeedbinBackendTest {
         responses += "[]"
         responses += "[]" // entries?since=
         responses += """[{"id":103,"feed_id":10,"title":"Fresh Subscribed","content":"<p>103</p>"}]"""
+        responses += "[]" // taggings
 
         val res = backend.asFeedBackend().syncFeed(
             account = account,
@@ -1216,6 +1223,7 @@ class FeedbinBackendTest {
         responses += (1L..4L).joinToString(",", "[", "]") { id ->
             """{"id":$id,"feed_id":10,"title":"Old $id","content":"<p>$id</p>"}"""
         }
+        responses += "[]" // taggings
 
         val initial = backend.syncFeed(
             account = account,
@@ -1242,6 +1250,7 @@ class FeedbinBackendTest {
         responses += (5L..7L).joinToString(",", "[", "]") { id ->
             """{"id":$id,"feed_id":10,"title":"Gap $id","content":"<p>$id</p>"}"""
         }
+        responses += "[]" // taggings
 
         val delta = backend.syncFeed(
             account = account,
@@ -1289,6 +1298,7 @@ class FeedbinBackendTest {
             Headers.headersOf("Link", """<$inMemBase/v2/entries.json?page=2>; rel="next"""")
         responses += """[{"id":2,"feed_id":10,"title":"P2","content":"<p>2</p>"}]""" to Headers.headersOf()
         responses += """[{"id":3,"feed_id":10,"title":"Missing","content":"<p>3</p>"}]""" to Headers.headersOf()
+        responses += "[]" to Headers.headersOf()
 
         val chunks = ArrayList<List<com.epod.reader.backends.model.NormalizedDocument>>()
         val res = backend.asFeedBackend().syncFeed(
@@ -1342,6 +1352,7 @@ class FeedbinBackendTest {
                 .addHeader("Link", """<$loopUrl>; rel="next"""")
                 .setBody("""[{"id":2,"feed_id":10,"title":"E2"}]"""),
         )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // taggings
 
         val res = backend.asFeedBackend().syncFeed(
             account = account,

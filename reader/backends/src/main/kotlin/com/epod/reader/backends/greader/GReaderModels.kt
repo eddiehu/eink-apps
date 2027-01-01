@@ -15,12 +15,28 @@ internal data class GReaderSubscriptionListDto(
 )
 
 @Serializable
+internal data class GReaderCategoryDto(
+    val id: String,
+    val label: String? = null,
+)
+
+@Serializable
 internal data class GReaderSubscriptionDto(
     val id: String,
     val title: String? = null,
     val url: String? = null,
     @SerialName("htmlUrl") val htmlUrl: String? = null,
     @SerialName("iconUrl") val iconUrl: String? = null,
+    val categories: List<GReaderCategoryDto> = emptyList(),
+)
+
+@Serializable
+internal data class GReaderQuickAddResponseDto(
+    val query: String? = null,
+    val numResults: Int = 0,
+    val streamId: String? = null,
+    val streamName: String? = null,
+    val error: String? = null,
 )
 
 @Serializable

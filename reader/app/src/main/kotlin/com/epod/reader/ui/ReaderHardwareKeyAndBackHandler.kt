@@ -14,6 +14,7 @@ internal class ReaderHardwareKeyAndBackHandler(
     private val sessionController: ReaderSessionController,
     private val documentOpenHelper: () -> ReaderDocumentOpenHelper,
     private val homeBooksStateHelper: () -> HomeBooksStateHelper,
+    private val homeFeedDirectoryHelper: () -> HomeFeedDirectoryHelper,
     private val stepActiveHomePage: (Int) -> Unit,
 ) {
     fun navigateBack() {
@@ -21,11 +22,16 @@ internal class ReaderHardwareKeyAndBackHandler(
         val xray = xrayController()
         val openHelper = documentOpenHelper()
         val booksHelper = homeBooksStateHelper()
+        val feedDirHelper = homeFeedDirectoryHelper()
         when (val r = state.route) {
             AppRoute.Home -> when {
                 state.xrayState.cellularConfirmDocId != null -> xray.dismissCellularConfirm()
                 state.selectedBookForDetails != null -> booksHelper.closeBookDetails()
                 state.showBooksSortSheet -> booksHelper.setBooksSortSheetVisible(false)
+                state.feedManageSheet != null -> feedDirHelper.dismissManageSheet()
+                state.feedMarkReadConfirm != null -> feedDirHelper.dismissMarkDirectoryScopeRead()
+                state.showFeedSortSheet -> feedDirHelper.setShowFeedSortSheet(false)
+                state.isInsidePushedFeedList -> feedDirHelper.navigateBackToFeedDirectory()
                 state.selectedTab == HomeTab.BOOKS && state.openedSeriesKey != null -> booksHelper.closeSeriesStack()
                 else -> Unit
             }
@@ -105,6 +111,7 @@ internal class ReaderHardwareKeyAndBackHandler(
         return when (state.route) {
             AppRoute.Home -> when {
                 (state.selectedTab == HomeTab.BOOKS && (state.selectedBookForDetails != null || state.showBooksSortSheet)) ||
+                    (state.selectedTab == HomeTab.FEED && (state.showFeedSortSheet || state.feedMarkReadConfirm != null || state.feedManageSheet != null)) ||
                     state.xrayState.cellularConfirmDocId != null -> true
                 !state.isTabConfigured(state.selectedTab.toTabSlot()) -> false
                 else -> {

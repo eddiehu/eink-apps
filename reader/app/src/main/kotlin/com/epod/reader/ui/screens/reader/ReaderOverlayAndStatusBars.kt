@@ -206,8 +206,8 @@ internal fun resolveFinalPagePrimaryActionSpec(
     doc: ReaderDocumentEntity,
 ): FinalPagePrimaryActionSpec = when {
     doc.isFeed -> FinalPagePrimaryActionSpec(
-        label = "Unseen",
-        contentDescription = "Mark unseen",
+        label = "Unread",
+        contentDescription = "Mark unread",
         glyph = FinalPageActionGlyph.EYE_OFF,
     )
     doc.isDoneBook -> FinalPagePrimaryActionSpec(
@@ -591,7 +591,7 @@ internal fun ReaderTopOverlayBar(
                         )
                     }
                     EInkIconButton(
-                        contentDescription = "Mark Unseen",
+                        contentDescription = "Mark Unread",
                         onClick = onMarkFeedUnseen,
                         buttonSize = buttonSize,
                         modifier = Modifier.size(buttonSize),

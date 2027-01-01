@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 @Composable
 internal fun HomeFeedTabBody(
     feedFilter: FeedFilter,
+    feedAutoMarkRead: Boolean = true,
     activeFeedItems: List<ReaderDocumentEntity>,
     activePage: Int,
     effectiveFeedArticlesPerPage: Int,
@@ -100,6 +101,7 @@ internal fun HomeFeedTabBody(
     }
     val swipePastEndHandler = when {
         feedFilter == FeedFilter.UNSEEN &&
+            feedAutoMarkRead &&
             activeFeedItems.isNotEmpty() -> onAdvancePastFinalFeedUnseenPage
         feedFilter == FeedFilter.SEEN &&
             activeFeedItems.isNotEmpty() -> onAdvancePastFinalFeedSeenPage
@@ -108,7 +110,7 @@ internal fun HomeFeedTabBody(
     val emptyMessage = when {
         tabNeedsReauth -> "${activeProviderLabel ?: activeTabSlot.label} sign-in required."
         feedFilter == FeedFilter.UNSEEN -> "All caught up.\nPull down to refresh."
-        else -> "No seen feed items.\nPull down to refresh."
+        else -> "No read feed items.\nPull down to refresh."
     }
     if (nonEInkMode) {
         if (activeFeedItems.isEmpty()) {
@@ -126,7 +128,7 @@ internal fun HomeFeedTabBody(
             }
             if (activeListState != null) {
                 key(HomeTab.FEED, feedFilter, feedScrollResetKey) {
-                    if (feedFilter == FeedFilter.UNSEEN) {
+                    if (feedFilter == FeedFilter.UNSEEN && feedAutoMarkRead) {
                         val latestItems by rememberUpdatedState(activeFeedItems)
                         val latestSessionSeenIds by rememberUpdatedState(sessionSeenIds)
                         val latestOnMarkScrolledPast by rememberUpdatedState(onMarkFeedArticlesSeenOnScroll)
@@ -176,7 +178,7 @@ internal fun HomeFeedTabBody(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             EInkButton(
-                                                text = "Mark All Seen",
+                                                text = "Mark All Read",
                                                 onClick = {
                                                     inlineActionState.dismiss()
                                                     onMarkAllFeedUnseenSeen()

@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.ui.components.BackArrowGlyph
+import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.EInkActivePicker
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
@@ -68,6 +69,7 @@ import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.AuthSpec
+import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
@@ -85,7 +87,9 @@ import com.epod.reader.ui.HomeScrollPosition
 import com.epod.reader.ui.HomeSlice
 import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.components.PlusGlyph
 import com.epod.reader.ui.components.SortArrowsGlyph
+import com.epod.reader.ui.components.UnreadDotGlyph
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
@@ -98,6 +102,12 @@ internal fun HomeTopHeaderBar(
     feedUnseenArticles: List<ReaderDocumentEntity>,
     feedSeenArticles: List<ReaderDocumentEntity>,
     sessionSeenIds: Set<String>,
+    isShowingFeedDirectory: Boolean = false,
+    isInsidePushedFeedList: Boolean = false,
+    activeFeedDestinationTitle: String = "All",
+    feedHideReadFeeds: Boolean = false,
+    showFeedSortSheet: Boolean = false,
+    feedCapabilities: BackendCapabilities = BackendCapabilities(),
     isInsideSeriesStack: Boolean,
     openedSeriesBooks: List<ReaderDocumentEntity>,
     bookShelfFilter: BookShelfFilter,
@@ -110,6 +120,10 @@ internal fun HomeTopHeaderBar(
     topBarHorizPadDp: Dp,
     pickerState: EInkPickerState,
     onSelectFeedFilter: (FeedFilter) -> Unit,
+    onNavigateBackToFeedDirectory: () -> Unit = {},
+    onToggleFeedHideReadFeeds: () -> Unit = {},
+    onOpenAddFeedOrFolder: () -> Unit = {},
+    onSetFeedSortSheetVisible: (Boolean) -> Unit = {},
     onSelectArticleFilter: (ArticleFilter) -> Unit,
     onCloseSeriesStack: () -> Unit,
     onSelectBookShelfFilter: (BookShelfFilter) -> Unit,
@@ -132,16 +146,54 @@ internal fun HomeTopHeaderBar(
             } else {
                 when (selectedTab) {
                     HomeTab.FEED -> {
-                        HomeTopSegmentedToggle(
-                            options = listOf("Unseen", "Seen"),
-                            selectedIndex = if (feedFilter == FeedFilter.UNSEEN) 0 else 1,
-                            useEqualWeights = useEqualToggleWeights,
-                            onSelect = { idx ->
-                                onSelectFeedFilter(
-                                    if (idx == 0) FeedFilter.UNSEEN else FeedFilter.SEEN,
+                        when {
+                            isShowingFeedDirectory -> {
+                                BasicText(
+                                    text = "Feeds",
+                                    style = EInkTypography.headerTitle.copy(color = colors.ink),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                            },
-                        )
+                            }
+
+                            isInsidePushedFeedList -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    EInkIconButton(
+                                        contentDescription = "Back to Feeds",
+                                        onClick = onNavigateBackToFeedDirectory,
+                                        buttonSize = 32.dp,
+                                        modifier = Modifier.size(32.dp),
+                                    ) { fgColor ->
+                                        BackArrowGlyph(
+                                            color = fgColor,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    BasicText(
+                                        text = activeFeedDestinationTitle,
+                                        style = EInkTypography.headerTitle.copy(color = colors.ink),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
+                            else -> {
+                                HomeTopSegmentedToggle(
+                                    options = listOf("Unread", "Read"),
+                                    selectedIndex = if (feedFilter == FeedFilter.UNSEEN) 0 else 1,
+                                    useEqualWeights = useEqualToggleWeights,
+                                    onSelect = { idx ->
+                                        onSelectFeedFilter(
+                                            if (idx == 0) FeedFilter.UNSEEN else FeedFilter.SEEN,
+                                        )
+                                    },
+                                )
+                            }
+                        }
                     }
 
                     HomeTab.LATER -> {
@@ -238,6 +290,101 @@ internal fun HomeTopHeaderBar(
         },
         rightContent = {
             if (isTabConfigured) {
+                if (selectedTab == HomeTab.FEED) {
+                    when {
+                        isShowingFeedDirectory -> {
+                            EInkIconButton(
+                                contentDescription = if (feedHideReadFeeds) {
+                                    "Showing unread feeds only, tap to show all feeds"
+                                } else {
+                                    "Hide read feeds"
+                                },
+                                onClick = onToggleFeedHideReadFeeds,
+                                filled = feedHideReadFeeds,
+                                buttonSize = 32.dp,
+                                modifier = Modifier.size(32.dp),
+                            ) { fgColor ->
+                                UnreadDotGlyph(
+                                    filled = feedHideReadFeeds,
+                                    color = fgColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            if (feedCapabilities.supportsFeedManagement) {
+                                EInkIconButton(
+                                    contentDescription = "Add feed or folder",
+                                    onClick = onOpenAddFeedOrFolder,
+                                    buttonSize = 32.dp,
+                                    modifier = Modifier.size(32.dp),
+                                ) { fgColor ->
+                                    PlusGlyph(
+                                        color = fgColor,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        isInsidePushedFeedList -> {
+                            val showingRead = feedFilter == FeedFilter.SEEN
+                            EInkIconButton(
+                                contentDescription = if (showingRead) {
+                                    "Showing Read, tap for Unread"
+                                } else {
+                                    "Showing Unread, tap for Read"
+                                },
+                                onClick = {
+                                    onSelectFeedFilter(
+                                        if (showingRead) FeedFilter.UNSEEN else FeedFilter.SEEN,
+                                    )
+                                },
+                                filled = showingRead,
+                                buttonSize = 32.dp,
+                                modifier = Modifier.size(32.dp),
+                            ) { fgColor ->
+                                if (showingRead) {
+                                    CheckmarkGlyph(
+                                        color = fgColor,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                } else {
+                                    UnreadDotGlyph(
+                                        filled = true,
+                                        color = fgColor,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                            EInkIconButton(
+                                contentDescription = "Feed sort and reading options",
+                                onClick = { onSetFeedSortSheetVisible(!showFeedSortSheet) },
+                                filled = showFeedSortSheet,
+                                buttonSize = 32.dp,
+                                modifier = Modifier.size(32.dp),
+                            ) { fgColor ->
+                                SortArrowsGlyph(
+                                    color = fgColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+
+                        else -> {
+                            EInkIconButton(
+                                contentDescription = "Feed sort and reading options",
+                                onClick = { onSetFeedSortSheetVisible(!showFeedSortSheet) },
+                                filled = showFeedSortSheet,
+                                buttonSize = 32.dp,
+                                modifier = Modifier.size(32.dp),
+                            ) { fgColor ->
+                                SortArrowsGlyph(
+                                    color = fgColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
                 if (selectedTab == HomeTab.BOOKS && !isInsideSeriesStack) {
                     EInkIconButton(
                         contentDescription = "Sort and view options",
@@ -265,7 +412,7 @@ internal fun HomeTopHeaderBar(
                             fontFeatureSettings = "tnum",
                         ),
                     )
-                } else if (nonEInkMode && selectedTab == HomeTab.FEED) {
+                } else if (nonEInkMode && selectedTab == HomeTab.FEED && !isShowingFeedDirectory) {
                     val (counterLabel, counterDescription) = EInkFormatters.formatFeedItemCounter(
                         feedFilter = feedFilter,
                         feedUnseenArticles = feedUnseenArticles,
@@ -296,16 +443,18 @@ internal fun HomeTopHeaderBar(
                     }
                 }
             }
-            EInkIconButton(
-                contentDescription = "Settings",
-                onClick = onOpenSettings,
-                buttonSize = 32.dp,
-                modifier = Modifier.size(32.dp),
-            ) { fgColor ->
-                SettingsGearGlyph(
-                    color = fgColor,
-                    modifier = Modifier.size(17.dp),
-                )
+            if (!(isTabConfigured && isInsidePushedFeedList)) {
+                EInkIconButton(
+                    contentDescription = "Settings",
+                    onClick = onOpenSettings,
+                    buttonSize = 32.dp,
+                    modifier = Modifier.size(32.dp),
+                ) { fgColor ->
+                    SettingsGearGlyph(
+                        color = fgColor,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
             }
         },
     )

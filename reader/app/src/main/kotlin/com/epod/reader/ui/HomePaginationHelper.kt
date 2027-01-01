@@ -1,10 +1,13 @@
 package com.epod.reader.ui
 
 import com.epod.reader.data.BookViewMode
+import com.epod.reader.data.FeedDirectoryOrganizer
+import com.epod.reader.data.FeedSortOrder
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 
 enum class HomeSlice {
+    FEED_DIRECTORY,
     FEED_UNSEEN,
     FEED_SEEN,
     LATER,
@@ -42,6 +45,8 @@ data class HomeScrollPosition(
 internal object HomePaginationHelper {
     const val ARTICLES_PER_PAGE = 4
     const val MIN_ARTICLES_PER_PAGE = 3
+    const val FEED_DIRECTORY_ROWS_PER_PAGE = 8
+    const val MIN_FEED_DIRECTORY_ROWS_PER_PAGE = 5
     const val BOOKS_PER_PAGE = 4
     const val BOOKS_LIST_PER_PAGE = 6
 
@@ -57,9 +62,10 @@ internal object HomePaginationHelper {
         page.coerceIn(0, homePageCount(itemCount, pageSize) - 1)
 
     fun activeSlice(state: ReaderUiState): HomeSlice = when (state.selectedTab) {
-        HomeTab.FEED -> when (state.feedFilter) {
-            FeedFilter.UNSEEN -> HomeSlice.FEED_UNSEEN
-            FeedFilter.SEEN -> HomeSlice.FEED_SEEN
+        HomeTab.FEED -> when {
+            state.isShowingFeedDirectory -> HomeSlice.FEED_DIRECTORY
+            state.feedFilter == FeedFilter.UNSEEN -> HomeSlice.FEED_UNSEEN
+            else -> HomeSlice.FEED_SEEN
         }
         HomeTab.LATER -> when (state.articleFilter) {
             ArticleFilter.LATER -> HomeSlice.LATER
@@ -69,6 +75,7 @@ internal object HomePaginationHelper {
     }
 
     fun currentPage(state: ReaderUiState, slice: HomeSlice = activeSlice(state)): Int = when (slice) {
+        HomeSlice.FEED_DIRECTORY -> state.feedDirectoryPage
         HomeSlice.FEED_UNSEEN -> state.feedUnseenPage
         HomeSlice.FEED_SEEN -> state.feedSeenPage
         HomeSlice.LATER -> state.laterPage
@@ -78,6 +85,7 @@ internal object HomePaginationHelper {
     }
 
     fun itemCount(state: ReaderUiState, slice: HomeSlice = activeSlice(state)): Int = when (slice) {
+        HomeSlice.FEED_DIRECTORY -> state.feedDirectoryRows.size
         HomeSlice.FEED_UNSEEN -> state.feedUnseenArticles.size
         HomeSlice.FEED_SEEN -> state.feedSeenArticles.size
         HomeSlice.LATER -> state.laterArticles.size
@@ -91,6 +99,7 @@ internal object HomePaginationHelper {
         articlesPerPage: Int = ARTICLES_PER_PAGE,
         bookViewMode: BookViewMode = BookViewMode.GRID,
     ): Int = when (slice) {
+        HomeSlice.FEED_DIRECTORY -> FEED_DIRECTORY_ROWS_PER_PAGE
         HomeSlice.FEED_UNSEEN,
         HomeSlice.FEED_SEEN,
         HomeSlice.LATER,
@@ -100,6 +109,7 @@ internal object HomePaginationHelper {
     }
 
     fun pageSize(state: ReaderUiState, slice: HomeSlice): Int = when (slice) {
+        HomeSlice.FEED_DIRECTORY -> state.feedDirectoryRowsPerPage.coerceAtLeast(MIN_FEED_DIRECTORY_ROWS_PER_PAGE)
         HomeSlice.FEED_UNSEEN,
         HomeSlice.FEED_SEEN,
         -> state.feedArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
@@ -116,6 +126,7 @@ internal object HomePaginationHelper {
             pageSize = pageSize(state, slice),
         )
         return when (slice) {
+            HomeSlice.FEED_DIRECTORY -> state.copy(feedDirectoryPage = clamped)
             HomeSlice.FEED_UNSEEN -> state.copy(feedUnseenPage = clamped)
             HomeSlice.FEED_SEEN -> state.copy(feedSeenPage = clamped)
             HomeSlice.LATER -> state.copy(laterPage = clamped)
@@ -136,11 +147,14 @@ internal object HomePaginationHelper {
         laterCount: Int,
         archiveCount: Int,
         booksCount: Int = state.organizedBooks.size,
+        feedDirectoryCount: Int = state.feedDirectoryRows.size,
     ): ReaderUiState {
+        val feedDirPageSize = state.feedDirectoryRowsPerPage.coerceAtLeast(MIN_FEED_DIRECTORY_ROWS_PER_PAGE)
         val feedPageSize = state.feedArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
         val laterPageSize = state.laterArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
         val booksPageSize = booksPageSize(state.bookViewMode)
         return state.copy(
+            feedDirectoryPage = clampPage(state.feedDirectoryPage, feedDirectoryCount, feedDirPageSize),
             feedUnseenPage = clampPage(state.feedUnseenPage, feedUnseenCount, feedPageSize),
             feedSeenPage = clampPage(state.feedSeenPage, feedSeenCount, feedPageSize),
             laterPage = clampPage(state.laterPage, laterCount, laterPageSize),
@@ -232,14 +246,14 @@ internal object HomePaginationHelper {
     fun partitionFeedArticles(
         feedDocs: List<ReaderDocumentEntity>,
         sessionSeenIds: Set<String>,
+        sortOrder: FeedSortOrder = FeedSortOrder.OLDEST_FIRST,
     ): Pair<List<ReaderDocumentEntity>, List<ReaderDocumentEntity>> {
-        val feedUnseen = feedDocs.filter { !it.isSeen || it.id in sessionSeenIds }
+        val feedUnseen = feedDocs
+            .filter { !it.isSeen || it.id in sessionSeenIds }
+            .sortedWith(FeedDirectoryOrganizer.unreadComparator(sortOrder))
         val feedSeen = feedDocs
             .filter { it.isSeen }
-            .sortedWith(
-                compareByDescending<ReaderDocumentEntity> { it.feedPublishedAtMs }
-                    .thenBy { it.id },
-            )
+            .sortedWith(FeedDirectoryOrganizer.readComparator(sortOrder))
         return feedUnseen to feedSeen
     }
 

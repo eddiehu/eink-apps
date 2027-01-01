@@ -6,6 +6,7 @@ import com.epod.reader.backends.auth.AccountStore
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.FeedDirectoryOrganizer
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.SyncCoordinator
@@ -90,7 +91,7 @@ internal class HomeArticleMutationDelegate(
         if (!currentlySeen) {
             val sessionSeen = feedSeenController.markSingleArticleSeen(currentDoc.id)
             uiState.update { it.copy(sessionSeenIds = sessionSeen) }
-            showHomeToast("Marked seen", ReaderViewModel.HOME_TOAST_DURATION_MS)
+            showHomeToast("Marked read", ReaderViewModel.HOME_TOAST_DURATION_MS)
         } else {
             val sessionSeen = feedSeenController.markSingleArticleUnseen(
                 docId = currentDoc.id,
@@ -104,7 +105,7 @@ internal class HomeArticleMutationDelegate(
                     }
                 } else {
                     (cur.feedUnseenArticles + unseenCopy)
-                        .sortedWith(compareBy<ReaderDocumentEntity> { it.feedPublishedAtMs }.thenBy { it.id })
+                        .sortedWith(FeedDirectoryOrganizer.unreadComparator(cur.feedSortOrder))
                 }
                 val updatedSeen = cur.feedSeenArticles.filterNot { it.id == currentDoc.id }
                 val feedPageSize = cur.feedArticlesPerPage.coerceAtLeast(HomePaginationHelper.MIN_ARTICLES_PER_PAGE)
@@ -116,7 +117,7 @@ internal class HomeArticleMutationDelegate(
                     feedSeenPage = HomePaginationHelper.clampPage(cur.feedSeenPage, updatedSeen.size, feedPageSize),
                 )
             }
-            showHomeToast("Marked unseen", ReaderViewModel.HOME_TOAST_DURATION_MS)
+            showHomeToast("Marked unread", ReaderViewModel.HOME_TOAST_DURATION_MS)
         }
     }
 

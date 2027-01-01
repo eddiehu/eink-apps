@@ -1,0 +1,403 @@
+package com.epod.reader.ui
+
+import com.epod.eink.system.NetworkState
+import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.AuthSpec
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.BackendDescriptor
+import com.epod.reader.backends.model.DiscoveredFeed
+import com.epod.reader.backends.model.FeedDirectorySnapshot
+import com.epod.reader.backends.model.NormalizedFeed
+import com.epod.reader.backends.model.NormalizedFeedFolder
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.SubscribeFeedResult
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.FeedDestination
+import com.epod.reader.data.FeedDirectoryRow
+import com.epod.reader.data.FeedFolderEntity
+import com.epod.reader.data.FeedFolderMembershipEntity
+import com.epod.reader.data.FeedSortOrder
+import com.epod.reader.data.FeedSubscriptionEntity
+import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.testutil.FakeBackendProvider
+import com.epod.reader.testutil.FakeBackendRegistry
+import com.epod.reader.testutil.FakeFeedBackend
+import com.epod.reader.testutil.InMemoryAccountStore
+import com.epod.reader.testutil.InMemoryAppPreferences
+import com.epod.reader.testutil.InMemoryFeedDirectoryDao
+import com.epod.reader.testutil.testMinifluxDescriptor
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ReaderViewModelFeedDirectoryTest : ReaderViewModelTestBase() {
+
+    private val rssFeedCaps = BackendCapabilities(
+        supportsFeedDirectory = true,
+        supportsFeedFolders = true,
+        supportsMultipleFoldersPerFeed = false,
+        supportsStandaloneFolderCreation = true,
+        supportsFeedManagement = true,
+    )
+
+    private fun minifluxAccount(id: String = "mf_1") = AccountRecord(
+        id = AccountId(id),
+        provider = ProviderType.MINIFLUX,
+        displayLabel = "alice",
+        serverHost = "miniflux.example",
+        credentials = AuthCredentials.MinifluxAuth("https://miniflux.example", "alice", "tok"),
+    )
+
+    private fun createRssHarness(
+        feedBackend: FakeFeedBackend = FakeFeedBackend(capabilities = rssFeedCaps),
+        initialDocs: List<ReaderDocumentEntity> = emptyList(),
+        folders: List<FeedFolderEntity> = emptyList(),
+        subs: List<FeedSubscriptionEntity> = emptyList(),
+        memberships: List<FeedFolderMembershipEntity> = emptyList(),
+        preferences: InMemoryAppPreferences = InMemoryAppPreferences(),
+        networkOnline: Boolean = true,
+    ): Harness {
+        val acc = minifluxAccount()
+        val store = InMemoryAccountStore(
+            AccountStoreSnapshot(
+                legacyMigrationDone = true,
+                accounts = listOf(acc),
+                tabBindings = mapOf(TabSlot.FEED to acc.id),
+            ),
+        )
+        val descriptor = testMinifluxDescriptor(capabilities = rssFeedCaps)
+        val registry = FakeBackendRegistry(
+            providers = listOf(
+                FakeBackendProvider(
+                    descriptor = descriptor,
+                    feed = feedBackend,
+                ),
+            ),
+        )
+        return createHarness(
+            accountStore = store,
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            initialDocs = initialDocs,
+            feedDirectoryDaoOverride = InMemoryFeedDirectoryDao(
+                initialFolders = folders,
+                initialSubscriptions = subs,
+                initialMemberships = memberships,
+            ),
+            preferences = preferences,
+            networkOnline = networkOnline,
+        )
+    }
+
+    private fun feedDoc(
+        id: String,
+        feedId: String,
+        isSeen: Boolean = false,
+        publishedAtMs: Long = 1_000L,
+    ) = ReaderDocumentEntity(
+        id = id,
+        tabSlot = TabSlot.FEED.name,
+        providerId = ProviderType.MINIFLUX.id,
+        accountId = "mf_1",
+        remoteId = id,
+        kind = DocumentKinds.ARTICLE,
+        location = DocumentLocations.FEED,
+        title = "Article $id",
+        sourceName = "Feed $feedId",
+        isSeen = isSeen,
+        feedPublishedAtMs = publishedAtMs,
+        feedId = feedId,
+    )
+
+    @Test
+    fun lastUsedViewPersistsAcrossRestarts_andFallsBackOnlyAfterDirectoryLoadsIfDeleted() = runTest(testDispatcher) {
+        val folders = listOf(FeedFolderEntity("mf_1", "cat_1", "Tech"))
+        val subs = listOf(
+            FeedSubscriptionEntity("mf_1", "f1", title = "Blog One"),
+            FeedSubscriptionEntity("mf_1", "f2", title = "Blog Two"),
+        )
+        val memberships = listOf(FeedFolderMembershipEntity("mf_1", "cat_1", "f1"))
+        val docs = listOf(
+            feedDoc("a1", "f1", isSeen = false, publishedAtMs = 1_000L),
+            feedDoc("a2", "f1", isSeen = true, publishedAtMs = 2_000L),
+            feedDoc("a3", "f2", isSeen = false, publishedAtMs = 3_000L),
+        )
+        val prefs = InMemoryAppPreferences()
+
+        // 1. Open Folder(cat_1) -> defaults to Unread, switch to Read -> both persisted
+        val h1 = createRssHarness(initialDocs = docs, folders = folders, subs = subs, memberships = memberships, preferences = prefs)
+        advanceUntilIdle()
+        assertEquals(FeedDestination.Directory, h1.viewModel.uiState.value.feedDestination)
+
+        h1.viewModel.openFeedDestination(FeedDestination.Folder("cat_1"))
+        runCurrent()
+        assertEquals(FeedDestination.Folder("cat_1"), h1.viewModel.uiState.value.feedDestination)
+        assertEquals(FeedFilter.UNSEEN, h1.viewModel.uiState.value.feedFilter)
+        assertEquals(listOf("a1"), h1.viewModel.uiState.value.feedUnseenArticles.map { it.id })
+
+        h1.viewModel.selectFeedFilter(FeedFilter.SEEN)
+        runCurrent()
+        assertEquals(FeedDestination.Folder("cat_1"), prefs.feedDestinationFlow.value)
+        assertTrue(prefs.feedShowReadFlow.value)
+
+        // 2. Recreate ViewModel with same prefs & DB: restores Folder(cat_1) + SEEN
+        val h2 = createRssHarness(initialDocs = docs, folders = folders, subs = subs, memberships = memberships, preferences = prefs)
+        // Before DB flows emit (cold-start race check), destination must NOT have been wiped to Directory
+        assertEquals(FeedDestination.Folder("cat_1"), h2.viewModel.uiState.value.feedDestination)
+        assertFalse(h2.viewModel.uiState.value.feedDirectoryLoaded)
+        advanceUntilIdle()
+        assertTrue(h2.viewModel.uiState.value.feedDirectoryLoaded)
+        assertEquals(FeedDestination.Folder("cat_1"), h2.viewModel.uiState.value.feedDestination)
+        assertEquals(FeedFilter.SEEN, h2.viewModel.uiState.value.feedFilter)
+        assertEquals(listOf("a2"), h2.viewModel.uiState.value.feedSeenArticles.map { it.id })
+
+        // 3. Recreate ViewModel when cat_1 was deleted remotely: falls back to Directory after load
+        val h3 = createRssHarness(initialDocs = docs, folders = emptyList(), subs = subs, memberships = emptyList(), preferences = prefs)
+        assertEquals(FeedDestination.Folder("cat_1"), h3.viewModel.uiState.value.feedDestination)
+        advanceUntilIdle()
+        assertEquals(FeedDestination.Directory, h3.viewModel.uiState.value.feedDestination)
+        assertEquals(FeedDestination.Directory, prefs.feedDestinationFlow.value)
+    }
+
+    @Test
+    fun sortOrderFlipsUnreadAndReadOppositely_andAutoMarkReadToggleGatesFlipScrollAndSwipeEnd() = runTest(testDispatcher) {
+        val docs = (1..6).map { i ->
+            feedDoc("u$i", "f1", isSeen = false, publishedAtMs = i * 1_000L)
+        } + listOf(
+            feedDoc("r1", "f1", isSeen = true, publishedAtMs = 100L),
+            feedDoc("r2", "f1", isSeen = true, publishedAtMs = 200L),
+        )
+        val subs = listOf(FeedSubscriptionEntity("mf_1", "f1", title = "Blog One"))
+        val prefs = InMemoryAppPreferences()
+        val harness = createRssHarness(initialDocs = docs, subs = subs, preferences = prefs)
+        advanceUntilIdle()
+
+        harness.viewModel.openFeedDestination(FeedDestination.All)
+        runCurrent()
+        // Default OLDEST_FIRST: unread oldest first, read newest first
+        assertEquals(listOf("u1", "u2", "u3", "u4", "u5", "u6"), harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
+        assertEquals(listOf("r2", "r1"), harness.viewModel.uiState.value.feedSeenArticles.map { it.id })
+
+        // Switch to NEWEST_FIRST: unread newest first, read oldest first
+        harness.viewModel.selectFeedSortOrder(FeedSortOrder.NEWEST_FIRST)
+        runCurrent()
+        assertEquals(listOf("u6", "u5", "u4", "u3", "u2", "u1"), harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
+        assertEquals(listOf("r1", "r2"), harness.viewModel.uiState.value.feedSeenArticles.map { it.id })
+        assertEquals(FeedSortOrder.NEWEST_FIRST, prefs.feedSortOrderFlow.value)
+
+        // Disable auto-mark-read: page flip, scroll auto-mark, and swipe-past-end must NOT mark articles read
+        harness.viewModel.setFeedAutoMarkRead(false)
+        runCurrent()
+        assertFalse(prefs.feedAutoMarkReadFlow.value)
+
+        harness.viewModel.setFeedUnseenPage(1)
+        runCurrent()
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+
+        harness.viewModel.advancePastFinalFeedUnseenPage()
+        runCurrent()
+        assertEquals(6, harness.viewModel.uiState.value.feedUnseenArticles.size)
+
+        harness.viewModel.setNonEInkMode(true)
+        harness.viewModel.markFeedArticlesSeenOnScroll(listOf("u6", "u5"))
+        runCurrent()
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+
+        // Explicit Mark All Read still works even when autoMarkRead is OFF
+        harness.viewModel.markAllFeedUnseenSeen()
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.feedUnseenArticles.isEmpty())
+    }
+
+    @Test
+    fun scopedDirectoryMarkRead_marksOnlyTargetScopeAndPreservesOtherFeeds() = runTest(testDispatcher) {
+        val folders = listOf(FeedFolderEntity("mf_1", "cat_1", "Tech"))
+        val subs = listOf(
+            FeedSubscriptionEntity("mf_1", "f1", title = "Blog One"),
+            FeedSubscriptionEntity("mf_1", "f2", title = "Blog Two"),
+        )
+        val memberships = listOf(FeedFolderMembershipEntity("mf_1", "cat_1", "f1"))
+        val docs = listOf(
+            feedDoc("d1", "f1", isSeen = false),
+            feedDoc("d2", "f2", isSeen = false),
+        )
+        val harness = createRssHarness(initialDocs = docs, folders = folders, subs = subs, memberships = memberships)
+        advanceUntilIdle()
+
+        harness.viewModel.requestMarkDirectoryScopeRead(
+            FeedMarkReadConfirmTarget.Folder(
+                folderId = "cat_1",
+                title = "Tech",
+                unreadCount = 1,
+            ),
+        )
+        assertNotNull(harness.viewModel.uiState.value.feedMarkReadConfirm)
+
+        harness.viewModel.confirmMarkDirectoryScopeRead()
+        advanceUntilIdle()
+        assertNull(harness.viewModel.uiState.value.feedMarkReadConfirm)
+        assertTrue(harness.documentDao.getById("d1")!!.isSeen)
+        assertFalse(harness.documentDao.getById("d2")!!.isSeen)
+        val allRow = harness.viewModel.uiState.value.feedDirectoryRows.first() as FeedDirectoryRow.AllRow
+        assertEquals(1, allRow.unreadCount)
+    }
+
+    @Test
+    fun onlineOnlyFeedManagement_handlesDiscoverySubscribeUnsubscribeCleanupAndOfflineGuard() = runTest(testDispatcher) {
+        val subs = listOf(FeedSubscriptionEntity("mf_1", "f1", title = "Blog One", feedUrl = "https://one.example/rss"))
+        val docs = listOf(feedDoc("d1", "f1", isSeen = false))
+        val feedBackend = FakeFeedBackend(capabilities = rssFeedCaps)
+        feedBackend.subscribeFeedHandler = { url, _, _ ->
+            if (url == "https://site.example") {
+                SubscribeFeedResult.MultipleChoices(
+                    listOf(
+                        DiscoveredFeed("https://site.example/rss.xml", "Site RSS"),
+                        DiscoveredFeed("https://site.example/atom.xml", "Site Atom"),
+                    ),
+                )
+            } else {
+                SubscribeFeedResult.Subscribed(
+                    feed = NormalizedFeed("f_new", title = "Site RSS", feedUrl = url),
+                    directorySnapshot = FeedDirectorySnapshot(
+                        feeds = listOf(
+                            NormalizedFeed("f1", title = "Blog One", feedUrl = "https://one.example/rss"),
+                            NormalizedFeed("f_new", title = "Site RSS", feedUrl = url),
+                        ),
+                    ),
+                )
+            }
+        }
+        feedBackend.unsubscribeFeedHandler = { _, _ ->
+            FeedDirectorySnapshot(
+                feeds = listOf(NormalizedFeed("f_new", title = "Site RSS", feedUrl = "https://site.example/rss.xml")),
+            )
+        }
+
+        val harness = createRssHarness(feedBackend = feedBackend, initialDocs = docs, subs = subs)
+        advanceUntilIdle()
+
+        // 1. Offline guard blocks opening management sheet with toast
+        harness.networkMonitor.setState(isConnected = false, isUnmeteredWifi = false)
+        runCurrent()
+        harness.viewModel.openAddFeedOrFolderEntry()
+        assertNull(harness.viewModel.uiState.value.feedManageSheet)
+        assertTrue(harness.viewModel.uiState.value.homeToastMessage.orEmpty().contains("internet", ignoreCase = true))
+
+        // 2. Online discovery -> MultipleChoices -> pick candidate -> Subscribed
+        harness.networkMonitor.setState(isConnected = true, isUnmeteredWifi = true)
+        runCurrent()
+        harness.viewModel.openAddFeedSheet()
+        harness.viewModel.updateManageSheet { sheet ->
+            (sheet as FeedManageSheetState.AddFeed).copy(urlDraft = "https://site.example")
+        }
+        harness.viewModel.submitAddFeed()
+        advanceUntilIdle()
+        val afterDiscover = harness.viewModel.uiState.value.feedManageSheet as FeedManageSheetState.AddFeed
+        assertEquals(2, afterDiscover.discoveredChoices.size)
+
+        harness.viewModel.submitAddFeed(overrideUrl = "https://site.example/rss.xml")
+        advanceUntilIdle()
+        assertNull(harness.viewModel.uiState.value.feedManageSheet)
+        assertTrue(harness.feedDirectoryDao.getSubscriptions("mf_1").any { it.feedId == "f_new" })
+
+        // 3. Unsubscribe deletes local docs for f1 and updates directory
+        harness.viewModel.openEditFeedSheet(subs.single())
+        harness.viewModel.submitUnsubscribeFeed()
+        advanceUntilIdle()
+        assertNull(harness.documentDao.getById("d1"))
+        assertFalse(harness.feedDirectoryDao.getSubscriptions("mf_1").any { it.feedId == "f1" })
+    }
+
+    @Test
+    fun readwiseFeedBackend_staysFlatWithoutDirectory_andSupportsSortAndAutoMarkRead() = runTest(testDispatcher) {
+        val docs = listOf(
+            ReaderDocumentEntity(
+                id = "rw_1",
+                tabSlot = TabSlot.FEED.name,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Older",
+                isSeen = false,
+                feedPublishedAtMs = 1_000L,
+            ),
+            ReaderDocumentEntity(
+                id = "rw_2",
+                tabSlot = TabSlot.FEED.name,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Newer",
+                isSeen = false,
+                feedPublishedAtMs = 2_000L,
+            ),
+        )
+        val harness = createHarness(initialDocs = docs)
+        advanceUntilIdle()
+
+        assertFalse(harness.viewModel.uiState.value.feedCapabilities.supportsFeedDirectory)
+        assertTrue(harness.viewModel.uiState.value.feedDirectoryRows.isEmpty())
+        assertEquals(listOf("rw_1", "rw_2"), harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
+
+        harness.viewModel.selectFeedSortOrder(FeedSortOrder.NEWEST_FIRST)
+        runCurrent()
+        assertEquals(listOf("rw_2", "rw_1"), harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
+    }
+
+    @Test
+    fun optimisticMarkAllRead_keepsDirectoryCountZeroOnImmediateBack_andDisconnectClearsDirectoryAndNavState() = runTest(testDispatcher) {
+        val folders = listOf(FeedFolderEntity("mf_1", "cat_1", "Tech"))
+        val subs = listOf(FeedSubscriptionEntity("mf_1", "f1", title = "Blog One"))
+        val memberships = listOf(FeedFolderMembershipEntity("mf_1", "cat_1", "f1"))
+        val docs = listOf(feedDoc("d1", "f1", isSeen = false))
+        val prefs = InMemoryAppPreferences()
+        val harness = createRssHarness(
+            initialDocs = docs,
+            folders = folders,
+            subs = subs,
+            memberships = memberships,
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        // Open Feed(f1), mark all read optimistically, then immediately navigate back to Directory before Room commits
+        harness.viewModel.openFeedDestination(FeedDestination.Feed("f1"))
+        runCurrent()
+        harness.viewModel.markAllFeedUnseenSeen()
+        // Immediately navigate back BEFORE advancing IO/DB coroutines
+        harness.viewModel.navigateBackToFeedDirectory()
+        val allRowBeforeCommit = harness.viewModel.uiState.value.feedDirectoryRows.first() as FeedDirectoryRow.AllRow
+        assertEquals(0, allRowBeforeCommit.unreadCount)
+        advanceUntilIdle()
+
+        // Deleting sole Miniflux folder containing feeds is blocked with an error message
+        harness.viewModel.openEditFolderSheet(folders.single(), feedCount = 1)
+        harness.viewModel.submitDeleteFolder()
+        val sheetAfterBlockedDelete = harness.viewModel.uiState.value.feedManageSheet as FeedManageSheetState.EditFolder
+        assertNotNull(sheetAfterBlockedDelete.errorMessage)
+
+        // Disconnect Feed tab clears directory tables and persisted nav state
+        prefs.setFeedDestination(FeedDestination.Feed("f1"))
+        prefs.setFeedShowRead(true)
+        prefs.setFeedExpandedFolderIds(setOf("cat_1"))
+        harness.viewModel.disconnectTab(TabSlot.FEED)
+        advanceUntilIdle()
+        assertTrue(harness.feedDirectoryDao.getFolders("mf_1").isEmpty())
+        assertTrue(harness.feedDirectoryDao.getSubscriptions("mf_1").isEmpty())
+        assertTrue(harness.feedDirectoryDao.getMemberships("mf_1").isEmpty())
+        assertEquals(FeedDestination.Directory, prefs.feedDestinationFlow.value)
+        assertFalse(prefs.feedShowReadFlow.value)
+        assertTrue(prefs.feedExpandedFolderIdsFlow.value.isEmpty())
+    }
+}

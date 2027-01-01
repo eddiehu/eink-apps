@@ -11,14 +11,18 @@ import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BackendSyncResult
 import com.epod.reader.backends.model.BulkMutationOutcome
+import com.epod.reader.backends.model.FeedDirectorySnapshot
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.NormalizedFeed
+import com.epod.reader.backends.model.NormalizedFeedFolder
 import com.epod.reader.backends.model.RemotePageBatch
+import com.epod.reader.backends.model.SubscribeFeedResult
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import java.util.Locale
 import kotlinx.serialization.encodeToString
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal class GReaderBackend(
     private val apiClient: GReaderApiClient,
@@ -96,6 +100,61 @@ internal class GReaderBackend(
             remoteIds: List<String>,
         ): List<NormalizedDocument> =
             this@GReaderBackend.fetchArticlesHtmlByIds(account = account, remoteIds = remoteIds)
+
+        override suspend fun fetchFeedDirectory(
+            account: AccountRecord,
+        ): FeedDirectorySnapshot =
+            this@GReaderBackend.fetchFeedDirectory(account = account)
+
+        override suspend fun subscribeFeed(
+            account: AccountRecord,
+            feedUrl: String,
+            folderIds: List<String>,
+            newFolderTitles: List<String>,
+        ): SubscribeFeedResult =
+            this@GReaderBackend.subscribeFeed(
+                account = account,
+                feedUrl = feedUrl,
+                folderIds = folderIds,
+                newFolderTitles = newFolderTitles,
+            )
+
+        override suspend fun unsubscribeFeed(
+            account: AccountRecord,
+            feedId: String,
+            subscriptionId: String?,
+        ): FeedDirectorySnapshot =
+            this@GReaderBackend.unsubscribeFeed(account = account, feedId = feedId)
+
+        override suspend fun updateFeed(
+            account: AccountRecord,
+            feedId: String,
+            subscriptionId: String?,
+            newTitle: String?,
+            targetFolderIds: List<String>?,
+            newFolderTitles: List<String>,
+        ): FeedDirectorySnapshot =
+            this@GReaderBackend.updateFeed(
+                account = account,
+                feedId = feedId,
+                newTitle = newTitle,
+                targetFolderIds = targetFolderIds,
+                newFolderTitles = newFolderTitles,
+            )
+
+        override suspend fun renameFolder(
+            account: AccountRecord,
+            folderId: String,
+            newTitle: String,
+        ): FeedDirectorySnapshot =
+            this@GReaderBackend.renameFolder(account = account, folderId = folderId, newTitle = newTitle)
+
+        override suspend fun deleteFolder(
+            account: AccountRecord,
+            folderId: String,
+            moveFeedsToFolderId: String?,
+        ): FeedDirectorySnapshot =
+            this@GReaderBackend.deleteFolder(account = account, folderId = folderId)
     }
 
     suspend fun syncFeed(
@@ -111,7 +170,7 @@ internal class GReaderBackend(
         val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
         val baseServerUrl = (account.credentials as? AuthCredentials.GReaderAuth)?.serverBaseUrl
 
-        val subsById = fetchSubscriptionsMap(account, baseServerUrl)
+        val (subsById, directorySnapshot) = fetchSubscriptionsAndDirectory(account, baseServerUrl)
 
         val unreadStream = apiClient.fetchItemIds(
             account = account,
@@ -272,6 +331,7 @@ internal class GReaderBackend(
             syncWatermarkIsoOrMs = if (feedTruncated) syncState?.lastSyncWatermark else watermarkIso,
             authoritativeUnreadRemoteIds = if (!unreadStream.truncated) unreadIds else null,
             authoritativeStarredRemoteIds = if (!starredStream.truncated) starredIds else null,
+            feedDirectory = directorySnapshot,
         )
     }
 
@@ -423,24 +483,213 @@ internal class GReaderBackend(
             unreadIdsComplete = false,
         ).takeIf { !it.htmlContent.isNullOrBlank() }
 
+    suspend fun fetchFeedDirectory(account: AccountRecord): FeedDirectorySnapshot {
+        val baseServerUrl = (account.credentials as? AuthCredentials.GReaderAuth)?.serverBaseUrl
+        return fetchSubscriptionsAndDirectory(account, baseServerUrl).second
+    }
+
+    suspend fun subscribeFeed(
+        account: AccountRecord,
+        feedUrl: String,
+        folderIds: List<String> = emptyList(),
+        newFolderTitles: List<String> = emptyList(),
+    ): SubscribeFeedResult {
+        val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(feedUrl)
+            ?.takeIf { candidate ->
+                candidate.toHttpUrlOrNull()?.host?.isNotBlank() == true &&
+                    runCatching { java.net.URI(candidate).host }.getOrNull()?.isNotBlank() == true
+            }
+            ?: throw BackendException.PermanentProtocol(400, "Enter a valid http(s) feed URL.")
+        val quickAdd = apiClient.quickAddSubscription(account, cleanUrl)
+        if (!quickAdd.error.isNullOrBlank()) {
+            throw BackendException.PermanentProtocol(400, quickAdd.error.trim())
+        }
+        val streamId = quickAdd.streamId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (quickAdd.numResults > 0) "feed/$cleanUrl" else {
+                throw BackendException.PermanentProtocol(404, "No feed found at that URL.")
+            }
+        val desiredCategories = buildGReaderCategoryIds(folderIds, newFolderTitles)
+        for (catId in desiredCategories) {
+            apiClient.editSubscription(
+                account = account,
+                action = "edit",
+                streamId = streamId,
+                addCategory = catId,
+            )
+        }
+        val snapshot = fetchFeedDirectory(account)
+        val feed = snapshot.feeds.firstOrNull { it.feedId == streamId }
+            ?: NormalizedFeed(
+                feedId = streamId,
+                title = PlainTextSanitizer.sanitizeSourceName(quickAdd.streamName).ifBlank { cleanUrl },
+                feedUrl = cleanUrl,
+                folderIds = desiredCategories,
+            )
+        return SubscribeFeedResult.Subscribed(feed = feed, directorySnapshot = snapshot)
+    }
+
+    suspend fun unsubscribeFeed(
+        account: AccountRecord,
+        feedId: String,
+    ): FeedDirectorySnapshot {
+        val cleanStreamId = feedId.trim()
+        if (cleanStreamId.isEmpty()) {
+            throw BackendException.PermanentProtocol(400, "Invalid Google Reader feed ID.")
+        }
+        apiClient.editSubscription(
+            account = account,
+            action = "unsubscribe",
+            streamId = cleanStreamId,
+        )
+        return fetchFeedDirectory(account)
+    }
+
+    suspend fun updateFeed(
+        account: AccountRecord,
+        feedId: String,
+        newTitle: String? = null,
+        targetFolderIds: List<String>? = null,
+        newFolderTitles: List<String> = emptyList(),
+    ): FeedDirectorySnapshot {
+        val cleanStreamId = feedId.trim()
+        if (cleanStreamId.isEmpty()) {
+            throw BackendException.PermanentProtocol(400, "Invalid Google Reader feed ID.")
+        }
+        val cleanTitle = newTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val currentSnapshot = if (targetFolderIds != null || newFolderTitles.isNotEmpty()) {
+            fetchFeedDirectory(account)
+        } else {
+            null
+        }
+        val currentFeed = currentSnapshot?.feeds?.firstOrNull { it.feedId == cleanStreamId }
+        val currentFolders = currentFeed?.folderIds?.toSet().orEmpty()
+        val desiredFolders = if (targetFolderIds != null || newFolderTitles.isNotEmpty()) {
+            buildGReaderCategoryIds(targetFolderIds.orEmpty(), newFolderTitles).toCollection(LinkedHashSet())
+        } else {
+            null
+        }
+        val toAdd = desiredFolders?.filter { it !in currentFolders }.orEmpty()
+        val toRemove = desiredFolders?.let { desired -> currentFolders.filter { it !in desired } }.orEmpty()
+
+        if (toAdd.isEmpty() && toRemove.isEmpty()) {
+            if (cleanTitle != null) {
+                apiClient.editSubscription(
+                    account = account,
+                    action = "edit",
+                    streamId = cleanStreamId,
+                    title = cleanTitle,
+                )
+            }
+        } else {
+            val effectiveTitle = cleanTitle ?: currentFeed?.title
+            val maxOps = maxOf(toAdd.size, toRemove.size)
+            for (i in 0 until maxOps) {
+                apiClient.editSubscription(
+                    account = account,
+                    action = "edit",
+                    streamId = cleanStreamId,
+                    title = if (i == 0) effectiveTitle else null,
+                    addCategory = toAdd.getOrNull(i),
+                    removeCategory = toRemove.getOrNull(i),
+                )
+            }
+        }
+        return fetchFeedDirectory(account)
+    }
+
+    suspend fun renameFolder(
+        account: AccountRecord,
+        folderId: String,
+        newTitle: String,
+    ): FeedDirectorySnapshot {
+        val oldId = folderId.trim()
+        val cleanNew = newTitle.trim()
+        if (oldId.isEmpty() || cleanNew.isEmpty()) {
+            throw BackendException.PermanentProtocol(400, "Folder name cannot be empty.")
+        }
+        val labelIdx = oldId.indexOf("/label/")
+        val prefix = if (labelIdx >= 0) oldId.substring(0, labelIdx) else "user/-"
+        val destId = "$prefix/label/$cleanNew"
+        if (oldId != destId) {
+            apiClient.renameTag(account = account, oldStreamId = oldId, newStreamId = destId)
+        }
+        return fetchFeedDirectory(account)
+    }
+
+    suspend fun deleteFolder(
+        account: AccountRecord,
+        folderId: String,
+    ): FeedDirectorySnapshot {
+        val cleanId = folderId.trim()
+        if (cleanId.isEmpty()) {
+            throw BackendException.PermanentProtocol(400, "Invalid folder ID.")
+        }
+        apiClient.disableTag(account = account, streamId = cleanId)
+        return fetchFeedDirectory(account)
+    }
+
+    private fun buildGReaderCategoryIds(
+        folderIds: List<String>,
+        newFolderTitles: List<String>,
+    ): List<String> {
+        val result = LinkedHashSet<String>()
+        for (id in folderIds) {
+            val clean = id.trim()
+            if (clean.isNotEmpty()) result.add(clean)
+        }
+        for (title in newFolderTitles) {
+            val clean = title.trim()
+            if (clean.isNotEmpty()) {
+                result.add("user/-/label/$clean")
+            }
+        }
+        return result.toList()
+    }
+
     private suspend fun fetchSubscriptionsMap(
         account: AccountRecord,
         baseServerUrl: String?,
-    ): Map<String, NormalizedFeed> {
+    ): Map<String, NormalizedFeed> =
+        fetchSubscriptionsAndDirectory(account, baseServerUrl).first
+
+    private suspend fun fetchSubscriptionsAndDirectory(
+        account: AccountRecord,
+        baseServerUrl: String?,
+    ): Pair<Map<String, NormalizedFeed>, FeedDirectorySnapshot> {
         val subs = apiClient.listSubscriptions(account)
         val map = LinkedHashMap<String, NormalizedFeed>(subs.size)
+        val foldersById = LinkedHashMap<String, NormalizedFeedFolder>()
+        val normalizedFeeds = ArrayList<NormalizedFeed>(subs.size)
         for (sub in subs) {
             val cleanTitle = PlainTextSanitizer.sanitizeSourceName(sub.title).ifEmpty { "Feed" }
+            val feedUrl = PlainTextSanitizer.sanitizeHttpUrl(sub.url)
             val homeUrl = PlainTextSanitizer.sanitizeHttpUrl(sub.htmlUrl)
             val iconUrl = resolveExternalHttpUrl(sub.iconUrl, baseServerUrl)
-            map[sub.id] = NormalizedFeed(
+            val feedFolderIds = LinkedHashSet<String>()
+            for (cat in sub.categories) {
+                val catId = cat.id.trim()
+                if (catId.isEmpty() || !catId.contains("/label/")) continue
+                val fallbackLabel = catId.substringAfterLast("/label/").trim()
+                val label = PlainTextSanitizer.sanitizeSourceName(cat.label ?: fallbackLabel)
+                    .ifBlank { fallbackLabel.ifBlank { "Folder" } }
+                feedFolderIds.add(catId)
+                foldersById.putIfAbsent(catId, NormalizedFeedFolder(folderId = catId, title = label))
+            }
+            val normalized = NormalizedFeed(
                 feedId = sub.id,
                 title = cleanTitle,
+                feedUrl = feedUrl,
                 homeUrl = homeUrl,
                 iconUrl = iconUrl,
+                folderIds = feedFolderIds.toList(),
             )
+            map[sub.id] = normalized
+            normalizedFeeds.add(normalized)
         }
-        return map
+        return map to FeedDirectorySnapshot(
+            folders = foldersById.values.toList(),
+            feeds = normalizedFeeds,
+        )
     }
 
     private fun mapItemToNormalized(
@@ -593,6 +842,11 @@ internal class GReaderBackend(
             supportsFavorites = true,
             supportsFavicons = true,
             supportsSaveUrl = false,
+            supportsFeedDirectory = true,
+            supportsFeedFolders = true,
+            supportsMultipleFoldersPerFeed = true,
+            supportsStandaloneFolderCreation = false,
+            supportsFeedManagement = true,
         )
     }
 }

@@ -44,6 +44,13 @@ import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.FaviconBitmap
 import com.epod.reader.data.FaviconCacheRepository
+import com.epod.reader.data.FeedDestination
+import com.epod.reader.data.FeedDirectoryDao
+import com.epod.reader.data.FeedDirectoryOrganizer
+import com.epod.reader.data.FeedFolderEntity
+import com.epod.reader.data.FeedFolderMembershipEntity
+import com.epod.reader.data.FeedSortOrder
+import com.epod.reader.data.FeedSubscriptionEntity
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.OutboxDao
@@ -121,6 +128,7 @@ class ReaderViewModel(
     private val faviconCacheRepository: FaviconCacheRepository? = null,
     private val xrayCredentialStoreProvider: (() -> AndroidXRayCredentialStore?)? = null,
     private val xrayIndexRepositoryProvider: (() -> XRayIndexRepository?)? = null,
+    private val feedDirectoryDao: FeedDirectoryDao? = null,
 ) : ViewModel() {
 
     private val feedSeenController = FeedSeenController(
@@ -190,6 +198,12 @@ class ReaderViewModel(
                 route = AppRoute.Home,
                 tabStatusBySlot = syncCoordinator.tabStatusFlow.value,
                 selectedTab = initialTab,
+                feedFilter = if (preferences.feedShowReadFlow.value) FeedFilter.SEEN else FeedFilter.UNSEEN,
+                feedDestination = preferences.feedDestinationFlow.value,
+                feedSortOrder = preferences.feedSortOrderFlow.value,
+                feedAutoMarkRead = preferences.feedAutoMarkReadFlow.value,
+                feedHideReadFeeds = preferences.feedHideReadFeedsFlow.value,
+                feedExpandedFolderIds = preferences.feedExpandedFolderIdsFlow.value,
             bookShelfFilter = preferences.bookShelfFilterFlow.value,
             bookSortOption = preferences.bookSortOptionFlow.value,
             bookViewMode = preferences.bookViewModeFlow.value,
@@ -340,6 +354,20 @@ class ReaderViewModel(
         )
     }
 
+    private val homeFeedDirectoryHelper: HomeFeedDirectoryHelper by lazy {
+        HomeFeedDirectoryHelper(
+            scope = viewModelScope,
+            preferences = preferences,
+            syncCoordinator = syncCoordinator,
+            feedSeenController = feedSeenController,
+            uiState = _uiState,
+            resetHomeScrollPosition = homeScrollStore::reset,
+            clearFeedSessionSeenAndFlush = ::clearFeedSessionSeenAndFlush,
+            showHomeToast = ::showHomeToast,
+            isNetworkOnline = { networkMonitor?.isOnline ?: syncCoordinator.isOnline },
+        )
+    }
+
     private val hardwareKeyAndBackHandler: ReaderHardwareKeyAndBackHandler by lazy {
         ReaderHardwareKeyAndBackHandler(
             uiState = _uiState,
@@ -348,6 +376,7 @@ class ReaderViewModel(
             sessionController = sessionController,
             documentOpenHelper = { documentOpenHelper },
             homeBooksStateHelper = { homeBooksStateHelper },
+            homeFeedDirectoryHelper = { homeFeedDirectoryHelper },
             stepActiveHomePage = ::stepActiveHomePage,
         )
     }
@@ -413,7 +442,12 @@ class ReaderViewModel(
         viewModelScope.launch {
             accountStore.stateFlow.collect { snapshot ->
                 _uiState.update { cur ->
-                    applyAccountSnapshotToState(cur, snapshot)
+                    val next = applyAccountSnapshotToState(cur, snapshot)
+                    if (cur.feedCapabilities.supportsFeedDirectory != next.feedCapabilities.supportsFeedDirectory) {
+                        homeFeedDirectoryHelper.recomputeFeedProjection(next)
+                    } else {
+                        next
+                    }
                 }
             }
         }
@@ -583,11 +617,25 @@ class ReaderViewModel(
         } else {
             "Accounts (${snapshot.accounts.size})"
         }
+        val initialDirectoryRows = when {
+            !feedCaps.supportsFeedDirectory -> emptyList()
+            state.feedDirectoryRows.isNotEmpty() -> state.feedDirectoryRows
+            else -> FeedDirectoryOrganizer.buildRows(
+                folders = state.feedFolders,
+                subscriptions = state.feedSubscriptions,
+                memberships = state.feedFolderMemberships,
+                feedDocs = state.allFeedArticles,
+                sessionSeenIds = state.sessionSeenIds,
+                expandedFolderIds = state.feedExpandedFolderIds,
+                hideReadFeeds = state.feedHideReadFeeds,
+            )
+        }
         val next = state.copy(
             accountSnapshot = snapshot,
             feedCapabilities = feedCaps,
             laterCapabilities = laterCaps,
             booksCapabilities = booksCaps,
+            feedDirectoryRows = initialDirectoryRows,
             accountsButtonLabel = label,
         )
         val adjusted = if (next.activeDoc == null) {
@@ -632,6 +680,44 @@ class ReaderViewModel(
                                 isSyncing = syncing,
                             )
                         }
+                    }
+                }
+        }
+        viewModelScope.launch {
+            if (feedDirectoryDao == null) return@launch
+            _uiState
+                .map { state ->
+                    if (state.route.isDocumentSessionRoute()) {
+                        null
+                    } else {
+                        state.accountSnapshot.tabBindings[TabSlot.FEED]?.value
+                    }
+                }
+                .distinctUntilChanged()
+                .flatMapLatest { feedAccountId ->
+                    if (feedAccountId == null) {
+                        emptyFlow()
+                    } else {
+                        combine(
+                            feedDirectoryDao.observeFolders(feedAccountId).distinctUntilChanged(),
+                            feedDirectoryDao.observeSubscriptions(feedAccountId).distinctUntilChanged(),
+                            feedDirectoryDao.observeMemberships(feedAccountId).distinctUntilChanged(),
+                        ) { folders, subscriptions, memberships ->
+                            Triple(folders, subscriptions, memberships)
+                        }.flowOn(defaultDispatcher)
+                    }
+                }
+                .collect { (folders, subscriptions, memberships) ->
+                    _uiState.update { cur ->
+                        if (cur.route.isDocumentSessionRoute()) return@update cur
+                        homeFeedDirectoryHelper.recomputeFeedProjection(
+                            cur.copy(
+                                feedFolders = folders,
+                                feedSubscriptions = subscriptions,
+                                feedFolderMemberships = memberships,
+                                feedDirectoryLoaded = true,
+                            ),
+                        )
                     }
                 }
         }
@@ -827,10 +913,13 @@ class ReaderViewModel(
                 .withResolvedReaderModes()
         }
 
-        val nextFeedUnseen = cur.feedUnseenArticles.filterNot { it.id == latestDoc.id }.toMutableList()
-        val nextFeedSeen = cur.feedSeenArticles.filterNot { it.id == latestDoc.id }.toMutableList()
         val nextLater = cur.laterArticles.filterNot { it.id == latestDoc.id }.toMutableList()
         val nextArchive = cur.archiveArticles.filterNot { it.id == latestDoc.id }.toMutableList()
+        val updatedAllFeed = if (latestDoc.tabSlot == TabSlot.FEED.name && latestDoc.location == DocumentLocations.FEED) {
+            cur.allFeedArticles.filterNot { it.id == latestDoc.id } + latestDoc
+        } else {
+            cur.allFeedArticles.filterNot { it.id == latestDoc.id }
+        }
 
         when {
             latestDoc.tabSlot == TabSlot.LATER.name && latestDoc.location == DocumentLocations.LATER -> {
@@ -847,21 +936,6 @@ class ReaderViewModel(
                         .thenBy { it.id },
                 )
             }
-            latestDoc.tabSlot == TabSlot.FEED.name && latestDoc.location == DocumentLocations.FEED -> {
-                if (!latestDoc.isSeen || latestDoc.id in cur.sessionSeenIds) {
-                    nextFeedUnseen.add(latestDoc)
-                    nextFeedUnseen.sortWith(
-                        compareBy<ReaderDocumentEntity> { it.feedPublishedAtMs }
-                            .thenBy { it.id },
-                    )
-                } else {
-                    nextFeedSeen.add(latestDoc)
-                    nextFeedSeen.sortWith(
-                        compareByDescending<ReaderDocumentEntity> { it.feedPublishedAtMs }
-                            .thenBy { it.id },
-                    )
-                }
-            }
         }
 
         val nextContinueLater = HomePaginationHelper.resolveContinueReadingLaterArticle(
@@ -869,15 +943,22 @@ class ReaderViewModel(
             lastReadLaterArticleId = cur.lastReadLaterArticleId,
         )
         val orderedLater = HomePaginationHelper.orderLaterArticles(nextLater, nextContinueLater)
+        val baseUpdated = cur.copy(
+            activeDoc = updatedActiveDoc,
+            laterArticles = orderedLater,
+            archiveArticles = nextArchive,
+            continueReadingLaterArticle = nextContinueLater,
+        )
+        val withFeedUpdated = if (updatedAllFeed != cur.allFeedArticles) {
+            homeFeedDirectoryHelper.recomputeFeedProjection(
+                state = baseUpdated,
+                allFeedDocs = updatedAllFeed,
+            )
+        } else {
+            baseUpdated
+        }
         return documentOpenHelper.withFeedAutoFullTextFlags(
-            state = cur.copy(
-                activeDoc = updatedActiveDoc,
-                feedUnseenArticles = nextFeedUnseen,
-                feedSeenArticles = nextFeedSeen,
-                laterArticles = orderedLater,
-                archiveArticles = nextArchive,
-                continueReadingLaterArticle = nextContinueLater,
-            ).withResolvedReaderModes(),
+            state = withFeedUpdated.withResolvedReaderModes(),
             doc = updatedActiveDoc,
         )
     }
@@ -904,17 +985,18 @@ class ReaderViewModel(
         val orderedLater = HomePaginationHelper.orderLaterArticles(effectiveLater, nextContinueLater)
         val laterUnchanged = orderedLater == cur.laterArticles &&
             nextContinueLater == cur.continueReadingLaterArticle
-        val updated = cur.copy(
-            feedUnseenArticles = resolvedFeed.feedUnseen,
-            feedSeenArticles = resolvedFeed.feedSeen,
+        val updated = homeFeedDirectoryHelper.recomputeFeedProjection(
+            state = cur.copy(
+                laterArticles = if (laterUnchanged) cur.laterArticles else orderedLater,
+                archiveArticles = effectiveArchive,
+                books = if (booksUnchanged) cur.books else effectiveBooks,
+                continueReadingLaterArticle = if (laterUnchanged) cur.continueReadingLaterArticle else nextContinueLater,
+                activeDownloads = snap.downloads,
+                isSyncing = snap.syncing,
+                activeDoc = updatedActiveDoc,
+            ),
+            allFeedDocs = snap.feedPartition.feedDocs,
             sessionSeenIds = resolvedFeed.effectiveSessionSeen,
-            laterArticles = if (laterUnchanged) cur.laterArticles else orderedLater,
-            archiveArticles = effectiveArchive,
-            books = if (booksUnchanged) cur.books else effectiveBooks,
-            continueReadingLaterArticle = if (laterUnchanged) cur.continueReadingLaterArticle else nextContinueLater,
-            activeDownloads = snap.downloads,
-            isSyncing = snap.syncing,
-            activeDoc = updatedActiveDoc,
         )
         val withOrganized = if (booksUnchanged) {
             updated.withResolvedReaderModes()
@@ -923,11 +1005,12 @@ class ReaderViewModel(
         }
         val paginatedClamped = HomePaginationHelper.clampAllPages(
             state = withOrganized,
-            feedUnseenCount = resolvedFeed.feedUnseen.size,
-            feedSeenCount = resolvedFeed.feedSeen.size,
+            feedUnseenCount = withOrganized.feedUnseenArticles.size,
+            feedSeenCount = withOrganized.feedSeenArticles.size,
             laterCount = orderedLater.size,
             archiveCount = effectiveArchive.size,
             booksCount = withOrganized.organizedBooks.size,
+            feedDirectoryCount = withOrganized.feedDirectoryRows.size,
         )
         return if (updatedActiveDoc != null) {
             documentOpenHelper.withFeedAutoFullTextFlags(paginatedClamped, doc = updatedActiveDoc)
@@ -1181,6 +1264,20 @@ class ReaderViewModel(
 
     private fun clearTabFieldsFromUiState(state: ReaderUiState, tab: TabSlot): ReaderUiState = when (tab) {
         TabSlot.FEED -> state.copy(
+            feedFilter = FeedFilter.UNSEEN,
+            feedDestination = FeedDestination.Directory,
+            feedDirectoryLoaded = false,
+            feedDirectoryPage = 0,
+            feedDirectoryScrollResetGeneration = homeScrollStore.getGeneration(HomeSlice.FEED_DIRECTORY),
+            feedExpandedFolderIds = emptySet(),
+            showFeedSortSheet = false,
+            feedMarkReadConfirm = null,
+            feedManageSheet = null,
+            feedFolders = emptyList(),
+            feedSubscriptions = emptyList(),
+            feedFolderMemberships = emptyList(),
+            feedDirectoryRows = emptyList(),
+            allFeedArticles = emptyList(),
             feedUnseenPage = 0,
             feedSeenPage = 0,
             feedUnseenScrollResetGeneration = homeScrollStore.getGeneration(HomeSlice.FEED_UNSEEN),
@@ -1226,8 +1323,64 @@ class ReaderViewModel(
         if (prevFilter != filter) {
             clearFeedSessionSeenAndFlush()
         }
+        preferences.setFeedShowRead(filter == FeedFilter.SEEN)
         _uiState.update { it.copy(feedFilter = filter) }
     }
+
+    fun openFeedDestination(destination: FeedDestination, defaultToUnread: Boolean = true) =
+        homeFeedDirectoryHelper.openFeedDestination(destination, defaultToUnread)
+
+    fun navigateBackToFeedDirectory() = homeFeedDirectoryHelper.navigateBackToFeedDirectory()
+
+    fun toggleFolderExpanded(folderId: String) = homeFeedDirectoryHelper.toggleFolderExpanded(folderId)
+
+    fun toggleFeedHideReadFeeds() = homeFeedDirectoryHelper.toggleFeedHideReadFeeds()
+
+    fun selectFeedSortOrder(sortOrder: FeedSortOrder) = homeFeedDirectoryHelper.selectFeedSortOrder(sortOrder)
+
+    fun setFeedAutoMarkRead(enabled: Boolean) = homeFeedDirectoryHelper.setFeedAutoMarkRead(enabled)
+
+    fun setShowFeedSortSheet(visible: Boolean) = homeFeedDirectoryHelper.setShowFeedSortSheet(visible)
+
+    fun setFeedDirectoryPage(page: Int) = setHomeSlicePage(HomeSlice.FEED_DIRECTORY, page)
+
+    fun setFeedDirectoryRowsPerPage(rowsPerPage: Int) =
+        homeFeedDirectoryHelper.setFeedDirectoryRowsPerPage(rowsPerPage)
+
+    fun requestMarkDirectoryScopeRead(target: FeedMarkReadConfirmTarget) =
+        homeFeedDirectoryHelper.requestMarkDirectoryScopeRead(target)
+
+    fun dismissMarkDirectoryScopeRead() = homeFeedDirectoryHelper.dismissMarkDirectoryScopeRead()
+
+    fun confirmMarkDirectoryScopeRead() = homeFeedDirectoryHelper.confirmMarkDirectoryScopeRead()
+
+    fun openAddFeedOrFolderEntry() = homeFeedDirectoryHelper.openAddFeedOrFolderEntry()
+
+    fun openAddFeedSheet() = homeFeedDirectoryHelper.openAddFeedSheet()
+
+    fun openCreateFolderSheet() = homeFeedDirectoryHelper.openCreateFolderSheet()
+
+    fun openEditFeedSheet(feed: FeedSubscriptionEntity) = homeFeedDirectoryHelper.openEditFeedSheet(feed)
+
+    fun openEditFolderSheet(folder: FeedFolderEntity, feedCount: Int) =
+        homeFeedDirectoryHelper.openEditFolderSheet(folder, feedCount)
+
+    fun dismissManageSheet() = homeFeedDirectoryHelper.dismissManageSheet()
+
+    fun updateManageSheet(transform: (FeedManageSheetState) -> FeedManageSheetState) =
+        homeFeedDirectoryHelper.updateManageSheet(transform)
+
+    fun submitAddFeed(overrideUrl: String? = null) = homeFeedDirectoryHelper.submitAddFeed(overrideUrl)
+
+    fun submitCreateFolder() = homeFeedDirectoryHelper.submitCreateFolder()
+
+    fun submitEditFeed() = homeFeedDirectoryHelper.submitEditFeed()
+
+    fun submitUnsubscribeFeed() = homeFeedDirectoryHelper.submitUnsubscribeFeed()
+
+    fun submitRenameFolder() = homeFeedDirectoryHelper.submitRenameFolder()
+
+    fun submitDeleteFolder() = homeFeedDirectoryHelper.submitDeleteFolder()
 
     fun selectArticleFilter(filter: ArticleFilter) {
         _uiState.update { it.copy(articleFilter = filter) }
@@ -1302,6 +1455,7 @@ class ReaderViewModel(
             prevPage = state.feedUnseenPage,
             targetPage = targetPage,
             feedPageSize = feedPageSize,
+            markSeenOnFlip = state.feedAutoMarkRead,
         )
         _uiState.update {
             it.copy(
@@ -1328,12 +1482,13 @@ class ReaderViewModel(
 
     fun advancePastFinalFeedUnseenPage() {
         val state = _uiState.value
-        if (state.feedUnseenArticles.isEmpty()) return
+        if (!state.feedAutoMarkRead || state.feedUnseenArticles.isEmpty()) return
         clearFeedUnseenAndMarkIds(HomePaginationHelper.finalFeedUnseenPageIds(state))
     }
 
     fun markFeedArticlesSeenOnScroll(docIds: List<String>) {
         val state = _uiState.value
+        if (!state.feedAutoMarkRead) return
         val updatedSessionSeen = feedSeenController.markArticlesSeenOnScroll(
             nonEInkMode = state.nonEInkMode,
             feedUnseenArticles = state.feedUnseenArticles,
@@ -1360,18 +1515,36 @@ class ReaderViewModel(
             prevFeedUnseenPage = prevState.feedUnseenPage,
             onOptimisticClear = { remainingUnseen ->
                 val nextGen = homeScrollStore.reset(HomeSlice.FEED_UNSEEN)
-                _uiState.update {
-                    it.copy(
+                _uiState.update { cur ->
+                    val updatedDirectoryRows = if (cur.feedCapabilities.supportsFeedDirectory) {
+                        val suppressed = feedSeenController.suppressedFeedUnseenIds
+                        val effectiveDocs = cur.allFeedArticles.map { doc ->
+                            if (doc.id in suppressed && !doc.isSeen) doc.copy(isSeen = true) else doc
+                        }
+                        FeedDirectoryOrganizer.buildRows(
+                            folders = cur.feedFolders,
+                            subscriptions = cur.feedSubscriptions,
+                            memberships = cur.feedFolderMemberships,
+                            feedDocs = effectiveDocs,
+                            sessionSeenIds = emptySet(),
+                            expandedFolderIds = cur.feedExpandedFolderIds,
+                            hideReadFeeds = cur.feedHideReadFeeds,
+                        )
+                    } else {
+                        cur.feedDirectoryRows
+                    }
+                    cur.copy(
                         feedUnseenArticles = remainingUnseen,
                         feedUnseenPage = 0,
                         sessionSeenIds = emptySet(),
                         feedUnseenScrollResetGeneration = nextGen,
+                        feedDirectoryRows = updatedDirectoryRows,
                     )
                 }
             },
             onRollback = { prevFeedUnseen, prevFeedUnseenPage, restoredSessionSeen, optimisticRemaining ->
                 _uiState.update { cur ->
-                    if (cur.feedUnseenArticles.isEmpty() || cur.feedUnseenArticles == optimisticRemaining) {
+                    val base = if (cur.feedUnseenArticles.isEmpty() || cur.feedUnseenArticles == optimisticRemaining) {
                         cur.copy(
                             feedUnseenArticles = prevFeedUnseen,
                             feedUnseenPage = prevFeedUnseenPage,
@@ -1379,6 +1552,21 @@ class ReaderViewModel(
                         )
                     } else {
                         cur.copy(sessionSeenIds = restoredSessionSeen)
+                    }
+                    if (base.feedCapabilities.supportsFeedDirectory) {
+                        base.copy(
+                            feedDirectoryRows = FeedDirectoryOrganizer.buildRows(
+                                folders = base.feedFolders,
+                                subscriptions = base.feedSubscriptions,
+                                memberships = base.feedFolderMemberships,
+                                feedDocs = base.allFeedArticles,
+                                sessionSeenIds = restoredSessionSeen,
+                                expandedFolderIds = base.feedExpandedFolderIds,
+                                hideReadFeeds = base.feedHideReadFeeds,
+                            ),
+                        )
+                    } else {
+                        base
                     }
                 }
             },
@@ -2293,6 +2481,23 @@ class ReaderViewModel(
     suspend fun loadFaviconsForPage(docs: List<ReaderDocumentEntity>): Map<String, FaviconBitmap?> =
         faviconCacheRepository?.loadFaviconsForPage(docs) ?: emptyMap()
 
+    fun peekCachedSubscriptionFavicon(subscription: FeedSubscriptionEntity): FaviconBitmap? {
+        val providerId = _uiState.value.boundAccountFor(TabSlot.FEED)?.provider?.id.orEmpty()
+        return faviconCacheRepository?.peekCachedBitmapForSubscription(subscription, providerId)
+    }
+
+    suspend fun loadSubscriptionFaviconBitmap(subscription: FeedSubscriptionEntity): FaviconBitmap? {
+        val providerId = _uiState.value.boundAccountFor(TabSlot.FEED)?.provider?.id.orEmpty()
+        return faviconCacheRepository?.getOrLoadFaviconForSubscription(subscription, providerId)
+    }
+
+    suspend fun loadSubscriptionFaviconsForPage(
+        subscriptions: List<FeedSubscriptionEntity>,
+    ): Map<String, FaviconBitmap?> {
+        val providerId = _uiState.value.boundAccountFor(TabSlot.FEED)?.provider?.id.orEmpty()
+        return faviconCacheRepository?.loadFaviconsForSubscriptions(subscriptions, providerId) ?: emptyMap()
+    }
+
     fun peekLocalFileBitmap(filePath: String): Bitmap? =
         artworkRepository.peekLocalFileBitmap(filePath)
 
@@ -2450,6 +2655,7 @@ class ReaderViewModel(
                 faviconCacheRepository = container.faviconCacheRepository,
                 xrayCredentialStoreProvider = { container.xrayCredentialStore },
                 xrayIndexRepositoryProvider = { container.xrayIndexRepository },
+                feedDirectoryDao = container.feedDirectoryDao,
             ) as T
         }
 

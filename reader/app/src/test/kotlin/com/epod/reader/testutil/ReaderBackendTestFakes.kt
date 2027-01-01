@@ -40,16 +40,20 @@ import com.epod.reader.backends.model.BackendSyncResult
 import com.epod.reader.backends.model.BookSessionRecord
 import com.epod.reader.backends.model.BulkMutationOutcome
 import com.epod.reader.backends.model.ExtractedArticleContent
+import com.epod.reader.backends.model.FeedDirectorySnapshot
 import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedBook
 import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.NormalizedDocument
+import com.epod.reader.backends.model.NormalizedFeed
+import com.epod.reader.backends.model.NormalizedFeedFolder
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.RemotePageBatch
 import com.epod.reader.backends.model.RemoteProgressState
 import com.epod.reader.backends.model.SaveUrlMetadata
 import com.epod.reader.backends.model.SavedRemoteDoc
+import com.epod.reader.backends.model.SubscribeFeedResult
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.data.AppPreferences
@@ -845,6 +849,13 @@ open class FakeFeedBackend(
     var onSyncFeedHook: (suspend (AccountRecord, TabSyncState?, Boolean, Long) -> Unit)? = null,
     var onLoadMoreFeedHook: (suspend (TabSyncState, Int) -> Unit)? = null,
     var onFetchDocumentHook: (suspend (String) -> Unit)? = null,
+    var feedDirectorySnapshot: FeedDirectorySnapshot? = null,
+    var subscribeFeedHandler: (suspend (String, List<String>, List<String>) -> SubscribeFeedResult)? = null,
+    var unsubscribeFeedHandler: (suspend (String, String?) -> FeedDirectorySnapshot?)? = null,
+    var updateFeedHandler: (suspend (String, String?, String?, List<String>?, List<String>) -> FeedDirectorySnapshot?)? = null,
+    var createFolderHandler: (suspend (String) -> NormalizedFeedFolder)? = null,
+    var renameFolderHandler: (suspend (String, String) -> FeedDirectorySnapshot?)? = null,
+    var deleteFolderHandler: (suspend (String, String?) -> FeedDirectorySnapshot?)? = null,
 ) : FeedBackend {
     data class FeedSyncCall(
         val accountId: AccountId,
@@ -927,7 +938,70 @@ open class FakeFeedBackend(
             historyInitialized = (updatedAfterMs <= 0L),
             historyExhausted = (updatedAfterMs <= 0L && batch.nextCursor == null),
             syncWatermarkIsoOrMs = nextSyncWatermark,
+            feedDirectory = feedDirectorySnapshot,
         )
+    }
+
+    override suspend fun fetchFeedDirectory(account: AccountRecord): FeedDirectorySnapshot? {
+        failSyncException?.let { throw it }
+        return feedDirectorySnapshot
+    }
+
+    override suspend fun subscribeFeed(
+        account: AccountRecord,
+        feedUrl: String,
+        folderIds: List<String>,
+        newFolderTitles: List<String>,
+    ): SubscribeFeedResult {
+        subscribeFeedHandler?.let { return it(feedUrl, folderIds, newFolderTitles) }
+        return super.subscribeFeed(account, feedUrl, folderIds, newFolderTitles)
+    }
+
+    override suspend fun unsubscribeFeed(
+        account: AccountRecord,
+        feedId: String,
+        subscriptionId: String?,
+    ): FeedDirectorySnapshot? {
+        unsubscribeFeedHandler?.let { return it(feedId, subscriptionId) }
+        return super.unsubscribeFeed(account, feedId, subscriptionId)
+    }
+
+    override suspend fun updateFeed(
+        account: AccountRecord,
+        feedId: String,
+        subscriptionId: String?,
+        newTitle: String?,
+        targetFolderIds: List<String>?,
+        newFolderTitles: List<String>,
+    ): FeedDirectorySnapshot? {
+        updateFeedHandler?.let { return it(feedId, subscriptionId, newTitle, targetFolderIds, newFolderTitles) }
+        return super.updateFeed(account, feedId, subscriptionId, newTitle, targetFolderIds, newFolderTitles)
+    }
+
+    override suspend fun createFolder(
+        account: AccountRecord,
+        title: String,
+    ): NormalizedFeedFolder {
+        createFolderHandler?.let { return it(title) }
+        return super.createFolder(account, title)
+    }
+
+    override suspend fun renameFolder(
+        account: AccountRecord,
+        folderId: String,
+        newTitle: String,
+    ): FeedDirectorySnapshot? {
+        renameFolderHandler?.let { return it(folderId, newTitle) }
+        return super.renameFolder(account, folderId, newTitle)
+    }
+
+    override suspend fun deleteFolder(
+        account: AccountRecord,
+        folderId: String,
+        moveFeedsToFolderId: String?,
+    ): FeedDirectorySnapshot? {
+        deleteFolderHandler?.let { return it(folderId, moveFeedsToFolderId) }
+        return super.deleteFolder(account, folderId, moveFeedsToFolderId)
     }
 
     override suspend fun loadMoreFeedHistory(

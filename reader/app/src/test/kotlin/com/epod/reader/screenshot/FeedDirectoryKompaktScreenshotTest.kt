@@ -1,0 +1,243 @@
+package com.epod.reader.screenshot
+
+import android.app.Application
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.onRoot
+import com.epod.eink.test.createKompaktComposeRule
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.LightColorTheme
+import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.FeedDestination
+import com.epod.reader.data.FeedDirectoryOrganizer
+import com.epod.reader.data.FeedFolderEntity
+import com.epod.reader.data.FeedFolderMembershipEntity
+import com.epod.reader.data.FeedSortOrder
+import com.epod.reader.data.FeedSubscriptionEntity
+import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.ui.ArticleFilter
+import com.epod.reader.ui.FeedFilter
+import com.epod.reader.ui.HomeTab
+import com.epod.reader.ui.screens.HomeScreen
+import com.github.takahirom.roborazzi.captureRoboImage
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
+class FeedDirectoryKompaktScreenshotTest {
+
+    @get:Rule
+    val composeRule = createKompaktComposeRule(prewarmFonts = true, fixedLocaleUtc = true)
+
+    private val minifluxCaps = BackendCapabilities(
+        supportsFeedDirectory = true,
+        supportsFeedFolders = true,
+        supportsMultipleFoldersPerFeed = false,
+        supportsStandaloneFolderCreation = true,
+        supportsFeedManagement = true,
+    )
+
+    private val account = AccountRecord(
+        id = AccountId("mf_shot"),
+        provider = ProviderType.MINIFLUX,
+        displayLabel = "alice",
+        credentials = AuthCredentials.MinifluxAuth("https://miniflux.example", "alice", "tok"),
+    )
+
+    private val accountSnapshot = AccountStoreSnapshot(
+        legacyMigrationDone = true,
+        accounts = listOf(account),
+        tabBindings = mapOf(TabSlot.FEED to account.id),
+    )
+
+    private val folders = listOf(
+        FeedFolderEntity("mf_shot", "cat_eng", "Engineering"),
+        FeedFolderEntity("mf_shot", "cat_news", "News"),
+    )
+
+    private val subs = listOf(
+        FeedSubscriptionEntity("mf_shot", "f1", title = "Dan Luu", siteUrl = "https://danluu.com"),
+        FeedSubscriptionEntity("mf_shot", "f2", title = "Stratechery", siteUrl = "https://stratechery.com"),
+        FeedSubscriptionEntity("mf_shot", "f3", title = "Daring Fireball", siteUrl = "https://daringfireball.net"),
+        FeedSubscriptionEntity("mf_shot", "f4", title = "Marginal Revolution", siteUrl = "https://marginalrevolution.com"),
+    )
+
+    private val memberships = listOf(
+        FeedFolderMembershipEntity("mf_shot", "cat_eng", "f1"),
+        FeedFolderMembershipEntity("mf_shot", "cat_eng", "f2"),
+        FeedFolderMembershipEntity("mf_shot", "cat_news", "f4"),
+    )
+
+    private val sampleDocs = listOf(
+        ReaderDocumentEntity(
+            id = "d1",
+            tabSlot = TabSlot.FEED.name,
+            providerId = ProviderType.MINIFLUX.id,
+            accountId = "mf_shot",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Why Local-First Software Keeps Winning on E-Ink",
+            sourceName = "Dan Luu",
+            summary = "Latency budgets, offline durability, and predictable paging.",
+            readingMinutes = 8,
+            feedPublishedAtMs = 1_796_385_000_000L,
+            feedId = "f1",
+            isSeen = false,
+        ),
+        ReaderDocumentEntity(
+            id = "d2",
+            tabSlot = TabSlot.FEED.name,
+            providerId = ProviderType.MINIFLUX.id,
+            accountId = "mf_shot",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Aggregators and Independent RSS Feeds",
+            sourceName = "Stratechery",
+            summary = "Revisiting direct distribution for long-form analysis.",
+            readingMinutes = 11,
+            feedPublishedAtMs = 1_796_384_000_000L,
+            feedId = "f2",
+            isSeen = false,
+        ),
+        ReaderDocumentEntity(
+            id = "d3",
+            tabSlot = TabSlot.FEED.name,
+            providerId = ProviderType.MINIFLUX.id,
+            accountId = "mf_shot",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Compact E-Ink Hardware Notes",
+            sourceName = "Daring Fireball",
+            summary = "Small displays reward tight information hierarchy.",
+            readingMinutes = 4,
+            feedPublishedAtMs = 1_796_383_000_000L,
+            feedId = "f3",
+            isSeen = false,
+        ),
+    )
+
+    private val directoryRows = FeedDirectoryOrganizer.buildRows(
+        folders = folders,
+        subscriptions = subs,
+        memberships = memberships,
+        feedDocs = sampleDocs,
+        expandedFolderIds = setOf("cat_eng"),
+        hideReadFeeds = false,
+    )
+
+    private fun captureFullScreen(content: @Composable () -> Unit) {
+        composeRule.setContent(content)
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Composable
+    private fun SampleFeedHome(
+        destination: FeedDestination = FeedDestination.Directory,
+        nonEInkMode: Boolean = false,
+        showSortSheet: Boolean = false,
+    ) {
+        HomeScreen(
+            selectedTab = HomeTab.FEED,
+            feedFilter = FeedFilter.UNSEEN,
+            articleFilter = ArticleFilter.LATER,
+            feedUnseenArticles = sampleDocs,
+            feedSeenArticles = emptyList(),
+            feedCapabilities = minifluxCaps,
+            feedDestination = destination,
+            feedDirectoryRows = directoryRows,
+            feedSortOrder = FeedSortOrder.OLDEST_FIRST,
+            feedAutoMarkRead = true,
+            feedHideReadFeeds = false,
+            feedFolders = folders,
+            activeFeedDestinationTitle = when (destination) {
+                FeedDestination.Directory -> "Feeds"
+                FeedDestination.All -> "All"
+                is FeedDestination.Folder -> "Engineering"
+                is FeedDestination.Feed -> "Daring Fireball"
+            },
+            showFeedSortSheet = showSortSheet,
+            laterArticles = emptyList(),
+            archiveArticles = emptyList(),
+            books = emptyList(),
+            laterPage = 0,
+            archivePage = 0,
+            booksPage = 0,
+            nonEInkMode = nonEInkMode,
+            activeDownloads = emptySet(),
+            accountSnapshot = accountSnapshot,
+            onSelectTab = {},
+            onSelectArticleFilter = {},
+            onLaterPageChange = {},
+            onArchivePageChange = {},
+            onBooksPageChange = {},
+            onResetPageToZero = {},
+            onSyncNow = {},
+            onOpenSettings = {},
+            onOpenDocument = {},
+            peekCachedCover = { null },
+            loadCoverBitmap = { null },
+            nowMsProvider = { 1_796_385_600_000L },
+        )
+    }
+
+    @Test
+    fun feedDirectory_einkDay() = captureFullScreen {
+        EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+            SampleFeedHome(destination = FeedDestination.Directory)
+        }
+    }
+
+    @Test
+    fun feedDirectory_140Scale_einkDay() = captureFullScreen {
+        EInkTheme(nightModeSetting = NightModeSetting.OFF, uiFontScalePercent = 140) {
+            SampleFeedHome(destination = FeedDestination.Directory)
+        }
+    }
+
+    @Test
+    fun feedDirectory_nonEInkTonal() = captureFullScreen {
+        EInkTheme(
+            nightModeSetting = NightModeSetting.OFF,
+            nonEInkMode = true,
+            lightColorTheme = LightColorTheme.SEPIA,
+        ) {
+            SampleFeedHome(destination = FeedDestination.Directory, nonEInkMode = true)
+        }
+    }
+
+    @Test
+    fun feedPushedFolderList_einkDay() = captureFullScreen {
+        EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+            SampleFeedHome(destination = FeedDestination.Folder("cat_eng"))
+        }
+    }
+
+    @Test
+    fun feedPushedFolderList_140Scale_einkDay() = captureFullScreen {
+        EInkTheme(nightModeSetting = NightModeSetting.OFF, uiFontScalePercent = 140) {
+            SampleFeedHome(destination = FeedDestination.Folder("cat_eng"))
+        }
+    }
+
+    @Test
+    fun feedSortAndOptionsSheet_einkDay() = captureFullScreen {
+        EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+            SampleFeedHome(destination = FeedDestination.Folder("cat_eng"), showSortSheet = true)
+        }
+    }
+}

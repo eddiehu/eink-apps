@@ -85,6 +85,7 @@ import com.epod.reader.testutil.FakeLaterBackend
 import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.InMemoryAppPreferences
+import com.epod.reader.testutil.InMemoryFeedDirectoryDao
 import com.epod.reader.testutil.InMemoryOutboxDao
 import com.epod.reader.testutil.InMemoryReaderDocumentDao
 import com.epod.reader.testutil.KOMPAKT_TEST_VIEWPORTS
@@ -166,6 +167,7 @@ abstract class ReaderViewModelTestBase {
         val assetDownloader: FakeAssetDownloader,
         val documentDao: InMemoryReaderDocumentDao,
         val outboxDao: InMemoryOutboxDao,
+        val feedDirectoryDao: InMemoryFeedDirectoryDao = InMemoryFeedDirectoryDao(),
         val preferences: InMemoryAppPreferences,
         val downloadManager: ContentDownloadManager,
         val networkMonitor: FakeNetworkMonitor,
@@ -193,6 +195,7 @@ abstract class ReaderViewModelTestBase {
         customFontStore: CustomFontStore? = null,
         faviconCacheRepository: FaviconCacheRepository? = null,
         documentDaoOverride: InMemoryReaderDocumentDao? = null,
+        feedDirectoryDaoOverride: InMemoryFeedDirectoryDao? = null,
         xrayCredentialStoreProvider: (() -> AndroidXRayCredentialStore?)? = null,
         xrayIndexRepositoryProvider: (() -> XRayIndexRepository?)? = null,
         ioDispatcher: CoroutineDispatcher = testDispatcher,
@@ -219,6 +222,7 @@ abstract class ReaderViewModelTestBase {
             accountStore = accountStore,
             documentDao = documentDaoOverride ?: InMemoryReaderDocumentDao(normalizedInitialDocs),
             outboxDao = InMemoryOutboxDao(),
+            feedDirectoryDao = feedDirectoryDaoOverride ?: InMemoryFeedDirectoryDao(),
             preferences = preferences,
             networkMonitor = FakeNetworkMonitor(
                 NetworkState(isConnected = networkOnline, isUnmeteredWifi = networkOnline),
@@ -253,6 +257,7 @@ abstract class ReaderViewModelTestBase {
             assetDownloader = assetDownloader,
             documentDao = syncHarness.documentDao,
             outboxDao = syncHarness.outboxDao,
+            feedDirectoryDao = syncHarness.feedDirectoryDao,
             preferences = preferences,
             downloadManager = syncHarness.downloadManager,
             networkMonitor = syncHarness.networkMonitor,
@@ -295,6 +300,7 @@ internal fun TestSyncHarness.createReaderViewModel(
     isCoreReadyFlow = isCoreReadyFlow,
     xrayCredentialStoreProvider = xrayCredentialStoreProvider,
     xrayIndexRepositoryProvider = xrayIndexRepositoryProvider,
+    feedDirectoryDao = feedDirectoryDao,
 )
 
 internal class ProgressiveGateDispatcher(

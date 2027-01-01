@@ -20,6 +20,7 @@ import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.DiscoveredFeed
 import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
@@ -27,6 +28,13 @@ import com.epod.reader.data.BookLibraryItem
 import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
 import com.epod.reader.data.BookViewMode
+import com.epod.reader.data.FeedDestination
+import com.epod.reader.data.FeedDirectoryOrganizer
+import com.epod.reader.data.FeedDirectoryRow
+import com.epod.reader.data.FeedFolderEntity
+import com.epod.reader.data.FeedFolderMembershipEntity
+import com.epod.reader.data.FeedSortOrder
+import com.epod.reader.data.FeedSubscriptionEntity
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
@@ -97,6 +105,68 @@ fun HomeTab.toTabSlot(): TabSlot = when (this) {
 enum class FeedFilter {
     UNSEEN,
     SEEN,
+}
+
+sealed interface FeedMarkReadConfirmTarget {
+    val title: String
+    val unreadCount: Int
+
+    data class Folder(
+        val folderId: String,
+        override val title: String,
+        override val unreadCount: Int,
+    ) : FeedMarkReadConfirmTarget
+
+    data class Feed(
+        val feedId: String,
+        override val title: String,
+        override val unreadCount: Int,
+    ) : FeedMarkReadConfirmTarget
+}
+
+sealed interface FeedManageSheetState {
+    val isSubmitting: Boolean
+    val errorMessage: String?
+
+    data object AddMenu : FeedManageSheetState {
+        override val isSubmitting: Boolean = false
+        override val errorMessage: String? = null
+    }
+
+    data class AddFeed(
+        val urlDraft: String = "",
+        val selectedFolderIds: Set<String> = emptySet(),
+        val newFolderDraft: String = "",
+        val discoveredChoices: List<DiscoveredFeed> = emptyList(),
+        override val isSubmitting: Boolean = false,
+        override val errorMessage: String? = null,
+    ) : FeedManageSheetState
+
+    data class CreateFolder(
+        val titleDraft: String = "",
+        override val isSubmitting: Boolean = false,
+        override val errorMessage: String? = null,
+    ) : FeedManageSheetState
+
+    data class EditFeed(
+        val feed: FeedSubscriptionEntity,
+        val titleDraft: String,
+        val selectedFolderIds: Set<String>,
+        val newFolderDraft: String = "",
+        val confirmUnsubscribe: Boolean = false,
+        override val isSubmitting: Boolean = false,
+        override val errorMessage: String? = null,
+    ) : FeedManageSheetState
+
+    data class EditFolder(
+        val folder: FeedFolderEntity,
+        val titleDraft: String,
+        val feedCount: Int,
+        val moveTargetFolderId: String? = null,
+        val confirmDelete: Boolean = false,
+        override val isSubmitting: Boolean = false,
+        override val errorMessage: String? = null,
+    ) : FeedManageSheetState
 }
 
 enum class ArticleFilter {
@@ -285,6 +355,23 @@ data class ReaderUiState(
     val selectedTab: HomeTab = HomeTab.FEED,
     val feedFilter: FeedFilter = FeedFilter.UNSEEN,
     val articleFilter: ArticleFilter = ArticleFilter.LATER,
+    val feedDestination: FeedDestination = FeedDestination.Directory,
+    val feedDirectoryLoaded: Boolean = false,
+    val feedDirectoryPage: Int = 0,
+    val feedDirectoryRowsPerPage: Int = HomePaginationHelper.FEED_DIRECTORY_ROWS_PER_PAGE,
+    val feedDirectoryScrollResetGeneration: Int = 0,
+    val feedSortOrder: FeedSortOrder = FeedSortOrder.OLDEST_FIRST,
+    val feedAutoMarkRead: Boolean = true,
+    val feedHideReadFeeds: Boolean = false,
+    val feedExpandedFolderIds: Set<String> = emptySet(),
+    val showFeedSortSheet: Boolean = false,
+    val feedMarkReadConfirm: FeedMarkReadConfirmTarget? = null,
+    val feedManageSheet: FeedManageSheetState? = null,
+    val feedFolders: List<FeedFolderEntity> = emptyList(),
+    val feedSubscriptions: List<FeedSubscriptionEntity> = emptyList(),
+    val feedFolderMemberships: List<FeedFolderMembershipEntity> = emptyList(),
+    val feedDirectoryRows: List<FeedDirectoryRow> = emptyList(),
+    val allFeedArticles: List<ReaderDocumentEntity> = emptyList(),
     val feedUnseenPage: Int = 0,
     val feedSeenPage: Int = 0,
     val feedUnseenScrollResetGeneration: Int = 0,
@@ -426,6 +513,26 @@ data class ReaderUiState(
         TabSlot.LATER -> laterCapabilities
         TabSlot.BOOKS -> booksCapabilities
     }
+
+    val effectiveFeedDestination: FeedDestination
+        get() = if (feedCapabilities.supportsFeedDirectory) feedDestination else FeedDestination.All
+
+    val isShowingFeedDirectory: Boolean
+        get() = selectedTab == HomeTab.FEED &&
+            feedCapabilities.supportsFeedDirectory &&
+            feedDestination is FeedDestination.Directory
+
+    val isInsidePushedFeedList: Boolean
+        get() = selectedTab == HomeTab.FEED &&
+            feedCapabilities.supportsFeedDirectory &&
+            feedDestination !is FeedDestination.Directory
+
+    val activeFeedDestinationTitle: String
+        get() = FeedDirectoryOrganizer.resolveDestinationTitle(
+            destination = effectiveFeedDestination,
+            folders = feedFolders,
+            subscriptions = feedSubscriptions,
+        )
 
     val isEffectiveReaderPaginated: Boolean
         get() = !nonEInkMode || readerPaginationEnabled

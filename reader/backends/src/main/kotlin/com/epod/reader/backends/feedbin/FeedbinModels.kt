@@ -30,6 +30,46 @@ internal data class FeedbinIconDto(
 )
 
 @Serializable
+internal data class FeedbinTaggingDto(
+    val id: Long,
+    @SerialName("feed_id") val feedId: Long,
+    val name: String,
+)
+
+@Serializable
+internal data class FeedbinDiscoveredFeedDto(
+    @SerialName("feed_url") val feedUrl: String,
+    val title: String? = null,
+)
+
+@Serializable
+internal data class FeedbinCreateSubscriptionRequest(
+    @SerialName("feed_url") val feedUrl: String,
+)
+
+@Serializable
+internal data class FeedbinUpdateSubscriptionRequest(
+    val title: String,
+)
+
+@Serializable
+internal data class FeedbinCreateTaggingRequest(
+    @SerialName("feed_id") val feedId: Long,
+    val name: String,
+)
+
+@Serializable
+internal data class FeedbinRenameTagRequest(
+    @SerialName("old_name") val oldName: String,
+    @SerialName("new_name") val newName: String,
+)
+
+@Serializable
+internal data class FeedbinDeleteTagRequest(
+    val name: String,
+)
+
+@Serializable
 internal data class FeedbinEntryDto(
     val id: Long,
     @SerialName("feed_id") val feedId: Long,

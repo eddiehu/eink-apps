@@ -19,8 +19,11 @@ import com.epod.reader.backends.common.SharedJson
         XRayEntityDeltaRow::class,
         XRayAliasMergeRow::class,
         ReadingSessionHistoryEntity::class,
+        FeedFolderEntity::class,
+        FeedSubscriptionEntity::class,
+        FeedFolderMembershipEntity::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
@@ -28,6 +31,7 @@ abstract class ReaderDatabase : RoomDatabase() {
     abstract fun outboxDao(): OutboxDao
     abstract fun xrayDao(): XRayDao
     abstract fun readingSessionHistoryDao(): ReadingSessionHistoryDao
+    abstract fun feedDirectoryDao(): FeedDirectoryDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -330,6 +334,49 @@ abstract class ReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `feed_folders` (
+                        `accountId` TEXT NOT NULL,
+                        `folderId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        PRIMARY KEY(`accountId`, `folderId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `feed_subscriptions` (
+                        `accountId` TEXT NOT NULL,
+                        `feedId` TEXT NOT NULL,
+                        `subscriptionId` TEXT,
+                        `title` TEXT NOT NULL,
+                        `feedUrl` TEXT,
+                        `siteUrl` TEXT,
+                        `iconUrl` TEXT,
+                        PRIMARY KEY(`accountId`, `feedId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `feed_folder_memberships` (
+                        `accountId` TEXT NOT NULL,
+                        `folderId` TEXT NOT NULL,
+                        `feedId` TEXT NOT NULL,
+                        PRIMARY KEY(`accountId`, `folderId`, `feedId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_feed_folder_memberships_accountId_feedId` " +
+                        "ON `feed_folder_memberships` (`accountId`, `feedId`)",
+                )
+            }
+        }
+
         fun build(context: Context): ReaderDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
@@ -349,6 +396,7 @@ abstract class ReaderDatabase : RoomDatabase() {
                     MIGRATION_10_11,
                     MIGRATION_11_12,
                     MIGRATION_12_13,
+                    MIGRATION_13_14,
                 )
                 .fallbackToDestructiveMigration()
                 .build()

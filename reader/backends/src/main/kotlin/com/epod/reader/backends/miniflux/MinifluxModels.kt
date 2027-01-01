@@ -10,6 +10,14 @@ internal data class MinifluxUserDto(
 )
 
 @Serializable
+internal data class MinifluxCategoryDto(
+    val id: Long = 0L,
+    val title: String = "",
+    @SerialName("hide_globally")
+    val hideGlobally: Boolean = false,
+)
+
+@Serializable
 internal data class MinifluxFeedDto(
     val id: Long = 0L,
     val title: String = "",
@@ -18,6 +26,47 @@ internal data class MinifluxFeedDto(
     @SerialName("feed_url")
     val feedUrl: String? = null,
     val crawler: Boolean = false,
+    @SerialName("hide_globally")
+    val hideGlobally: Boolean = false,
+    val category: MinifluxCategoryDto? = null,
+)
+
+@Serializable
+internal data class MinifluxDiscoverRequest(
+    val url: String,
+)
+
+@Serializable
+internal data class MinifluxDiscoverResultDto(
+    val url: String = "",
+    val title: String = "",
+    val type: String = "",
+)
+
+@Serializable
+internal data class MinifluxCreateFeedRequest(
+    @SerialName("feed_url")
+    val feedUrl: String,
+    @SerialName("category_id")
+    val categoryId: Long? = null,
+)
+
+@Serializable
+internal data class MinifluxCreateFeedResponseDto(
+    @SerialName("feed_id")
+    val feedId: Long = 0L,
+)
+
+@Serializable
+internal data class MinifluxUpdateFeedMetadataRequest(
+    val title: String? = null,
+    @SerialName("category_id")
+    val categoryId: Long? = null,
+)
+
+@Serializable
+internal data class MinifluxCategoryTitleRequest(
+    val title: String,
 )
 
 @Serializable

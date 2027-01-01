@@ -98,6 +98,28 @@ object FaviconKeyResolver {
         )
     }
 
+    fun resolveForSubscription(
+        subscription: FeedSubscriptionEntity,
+        providerId: String,
+    ): FaviconSpec = resolve(subscription.toSyntheticFaviconDoc(providerId))
+
+    fun FeedSubscriptionEntity.toSyntheticFaviconDoc(providerId: String): ReaderDocumentEntity =
+        ReaderDocumentEntity(
+            id = "sub:$accountId:$feedId",
+            tabSlot = com.epod.reader.backends.model.TabSlot.FEED.name,
+            providerId = providerId,
+            accountId = accountId,
+            remoteId = feedId,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = title,
+            sourceName = title,
+            sourceUrl = siteUrl ?: feedUrl,
+            feedId = feedId,
+            feedHomeUrl = siteUrl ?: feedUrl,
+            sourceIconUrl = iconUrl,
+        )
+
     fun resolveMonogram(doc: ReaderDocumentEntity): FaviconMonogram {
         if (doc.kind != DocumentKinds.ARTICLE) return FaviconMonogram(letter = null)
         val sourceTrimmed = doc.sourceName.trim()
@@ -118,11 +140,22 @@ object FaviconKeyResolver {
         return FaviconMonogram(letter = letter)
     }
 
-    fun extractAllActiveSafeStems(docs: Iterable<ReaderDocumentEntity>): Set<String> {
+    fun extractAllActiveSafeStems(
+        docs: Iterable<ReaderDocumentEntity>,
+        subscriptions: Iterable<FeedSubscriptionEntity> = emptyList(),
+        providerIdByAccountId: Map<String, String> = emptyMap(),
+    ): Set<String> {
         val stems = HashSet<String>()
         for (doc in docs) {
             if (doc.kind != DocumentKinds.ARTICLE) continue
             val spec = resolve(doc)
+            for (cacheKey in spec.orderedCacheKeys) {
+                stems.add(SafeKey.toSafeFileStem(cacheKey))
+            }
+        }
+        for (sub in subscriptions) {
+            val providerId = providerIdByAccountId[sub.accountId].orEmpty()
+            val spec = resolveForSubscription(sub, providerId)
             for (cacheKey in spec.orderedCacheKeys) {
                 stems.add(SafeKey.toSafeFileStem(cacheKey))
             }

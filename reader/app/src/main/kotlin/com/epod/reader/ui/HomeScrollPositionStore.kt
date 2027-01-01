@@ -50,7 +50,7 @@ internal class HomeScrollPositionStore {
 
     fun clearForTabDisconnect(tab: TabSlot) {
         val slices = when (tab) {
-            TabSlot.FEED -> listOf(HomeSlice.FEED_UNSEEN, HomeSlice.FEED_SEEN)
+            TabSlot.FEED -> listOf(HomeSlice.FEED_DIRECTORY, HomeSlice.FEED_UNSEEN, HomeSlice.FEED_SEEN)
             TabSlot.LATER -> listOf(HomeSlice.LATER, HomeSlice.ARCHIVE)
             TabSlot.BOOKS -> listOf(HomeSlice.BOOKS, HomeSlice.BOOKS_SERIES)
         }

@@ -207,6 +207,15 @@ interface ReaderDocumentDao {
     @Query("SELECT id FROM reader_documents WHERE tabSlot = :tabSlot")
     suspend fun getIdsByTab(tabSlot: String): List<String>
 
+    @Query("SELECT id FROM reader_documents WHERE tabSlot = 'FEED' AND accountId = :accountId AND feedId = :feedId")
+    suspend fun getFeedDocIdsByFeedId(accountId: String, feedId: String): List<String>
+
+    @Query("DELETE FROM reader_documents WHERE tabSlot = 'FEED' AND accountId = :accountId AND feedId = :feedId")
+    suspend fun deleteFeedDocsByFeedId(accountId: String, feedId: String)
+
+    @Query("UPDATE reader_documents SET sourceName = :sourceName WHERE tabSlot = 'FEED' AND accountId = :accountId AND feedId = :feedId")
+    suspend fun updateFeedSourceName(accountId: String, feedId: String, sourceName: String)
+
     @VisibleForTesting
     @Query("SELECT EXISTS(SELECT 1 FROM reader_documents LIMIT 1)")
     suspend fun hasAnyDocuments(): Boolean

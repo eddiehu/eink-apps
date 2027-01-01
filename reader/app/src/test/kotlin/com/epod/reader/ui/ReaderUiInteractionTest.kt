@@ -382,14 +382,14 @@ class ReaderUiInteractionTest {
 
         val fetchButton = composeRule.onNodeWithContentDescription("Fetch full article")
         val favoriteButton = composeRule.onNodeWithContentDescription("Add to favorites")
-        val unseenButton = composeRule.onNodeWithContentDescription("Mark unseen")
+        val unseenButton = composeRule.onNodeWithContentDescription("Mark unread")
 
         fetchButton.assertIsDisplayed().assertIsEnabled()
         composeRule.onNodeWithText("Fetch full article").assertIsDisplayed()
         favoriteButton.assertIsDisplayed()
         unseenButton.assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithText("Favorite").fetchSemanticsNodes().size)
-        assertEquals(0, composeRule.onAllNodesWithText("Unseen").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("Unread").fetchSemanticsNodes().size)
 
         val fetchBounds = fetchButton.getUnclippedBoundsInRoot()
         val favoriteBounds = favoriteButton.getUnclippedBoundsInRoot()
@@ -420,9 +420,9 @@ class ReaderUiInteractionTest {
         isFetching = false
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Favorite").assertIsDisplayed()
-        composeRule.onNodeWithText("Unseen").assertIsDisplayed()
+        composeRule.onNodeWithText("Unread").assertIsDisplayed()
         val labeledFavBounds = composeRule.onNodeWithText("Favorite").getUnclippedBoundsInRoot()
-        val labeledUnseenBounds = composeRule.onNodeWithText("Unseen").getUnclippedBoundsInRoot()
+        val labeledUnseenBounds = composeRule.onNodeWithText("Unread").getUnclippedBoundsInRoot()
         assertTrue("Expected Favorite left of Unseen", labeledFavBounds.right <= labeledUnseenBounds.left)
         assertTrue(
             "Expected Favorite and Unseen on a single row",

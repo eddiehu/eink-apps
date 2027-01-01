@@ -237,6 +237,7 @@ class MinifluxPublicShareTest {
 
         // Full sync populates share_code for entry 1, ignores invalid share_code on entry 2
         server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"title":"Feed A","crawler":true}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """{"total":2,"entries":[
@@ -248,7 +249,7 @@ class MinifluxPublicShareTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"total":0,"entries":[]}"""))
         val fullRes = backend.syncFeed(account, syncState = null, forceFullSync = true, feedWindowCutoffMs = 1_757_408_000_000L)
-        repeat(4) { server.takeRequest() }
+        repeat(5) { server.takeRequest() }
 
         assertEquals("${baseUrl()}/share/codeOne", backend.cachedPublicShareLink(account, "1"))
         assertNull(backend.cachedPublicShareLink(account, "2"))
@@ -256,6 +257,7 @@ class MinifluxPublicShareTest {
 
         // Incremental sync updates entry 3, clears entry 1 via blank share_code, removes entry 4 via status=removed
         server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"title":"Feed A","crawler":true}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """{"total":3,"entries":[
@@ -272,7 +274,7 @@ class MinifluxPublicShareTest {
             providerExtrasJson = fullRes.updatedExtrasJson!!,
         )
         backend.syncFeed(account, syncState = incState, forceFullSync = false, feedWindowCutoffMs = 1_757_408_000_000L)
-        repeat(3) { server.takeRequest() }
+        repeat(4) { server.takeRequest() }
 
         assertNull(backend.cachedPublicShareLink(account, "1"))
         assertEquals("${baseUrl()}/share/codeThree", backend.cachedPublicShareLink(account, "3"))

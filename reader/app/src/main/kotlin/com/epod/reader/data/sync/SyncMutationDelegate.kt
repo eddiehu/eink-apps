@@ -75,6 +75,7 @@ internal class SyncMutationDelegate(
     private val onOutboxEmpty: (() -> Unit)? = null,
     private val onBooksDisconnected: (suspend () -> Unit)? = null,
     private val onBookPurged: (suspend (String) -> Unit)? = null,
+    private val feedDirectoryDao: FeedDirectoryDao? = null,
 ) {
     suspend fun flushOutboxForTab(
         tab: TabSlot,
@@ -1344,6 +1345,10 @@ internal class SyncMutationDelegate(
                         documentDao.deleteByTab(tab.name)
                         outboxDao.deleteByTab(tab.name)
                         tabSyncStateStore.clear(tab)
+                        if (tab == TabSlot.FEED) {
+                            feedDirectoryDao?.clearAll()
+                            preferences.clearFeedNavigationState()
+                        }
                         if (tab == TabSlot.LATER) {
                             preferences.setLastReadLaterArticleId(null)
                         }
@@ -1388,6 +1393,8 @@ internal class SyncMutationDelegate(
                         pruneOrphanedFaviconsSnapshot(
                             faviconCacheRepository = faviconCacheRepository,
                             outboxDbMutex = outboxDbMutex,
+                            loadActiveSubscriptions = { feedDirectoryDao?.getAllSubscriptions().orEmpty() },
+                            providerIdByAccountId = accountStore.accountsFlow.value.associate { it.id.value to it.provider.id },
                         ) {
                             documentDao.getAll()
                         }
@@ -1430,6 +1437,8 @@ internal class SyncMutationDelegate(
             pruneOrphanedFaviconsSnapshot(
                 faviconCacheRepository = faviconCacheRepository,
                 outboxDbMutex = outboxDbMutex,
+                loadActiveSubscriptions = { feedDirectoryDao?.getAllSubscriptions().orEmpty() },
+                providerIdByAccountId = accountStore.stateFlow.value.accounts.associate { it.id.value to it.provider.id },
             ) {
                 documentDao.getAll()
             }

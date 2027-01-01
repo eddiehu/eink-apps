@@ -1,6 +1,8 @@
 package com.epod.reader.ui
 
 import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.FeedDirectoryOrganizer
+import com.epod.reader.data.FeedSortOrder
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.SyncCoordinator
 import kotlinx.coroutines.CancellationException
@@ -70,8 +72,10 @@ internal class FeedSeenController(
         rawUnseen: List<ReaderDocumentEntity>,
         rawSeen: List<ReaderDocumentEntity>,
         sessionSeen: Set<String>,
+        sortOrder: FeedSortOrder = FeedSortOrder.OLDEST_FIRST,
+        allFeedDocs: List<ReaderDocumentEntity> = feedDocs,
     ): ResolvedFeedSlices {
-        pruneConfirmedPendingUnseen(feedDocs)
+        pruneConfirmedPendingUnseen(allFeedDocs)
         val pendingUnseen = _pendingUnseenIds.value
         val unseenWithPending = if (pendingUnseen.isEmpty()) {
             rawUnseen
@@ -83,7 +87,7 @@ internal class FeedSeenController(
             } else {
                 (rawUnseen + missingPending)
                     .map { if (it.id in pendingUnseen && it.isSeen) it.copy(isSeen = false) else it }
-                    .sortedWith(compareBy<ReaderDocumentEntity> { it.feedPublishedAtMs }.thenBy { it.id })
+                    .sortedWith(FeedDirectoryOrganizer.unreadComparator(sortOrder))
             }
         }
         val suppressedIds = suppressedFeedUnseenIds
@@ -98,7 +102,7 @@ internal class FeedSeenController(
             rawSeen.filterNot { it.id in pendingUnseen }
         }
         if (suppressedIds.isNotEmpty() &&
-            feedDocs.none { it.id in suppressedIds && !it.isSeen }
+            allFeedDocs.none { it.id in suppressedIds && !it.isSeen }
         ) {
             suppressedFeedUnseenIds = emptySet()
         }
@@ -135,13 +139,14 @@ internal class FeedSeenController(
         prevPage: Int,
         targetPage: Int,
         feedPageSize: Int,
+        markSeenOnFlip: Boolean = true,
     ): Pair<Int, Set<String>> {
         val clampedTarget = HomePaginationHelper.clampPage(targetPage, items.size, feedPageSize)
         val pageIds = HomePaginationHelper.feedUnseenPageIdsToMark(
             items = items,
             prevPage = prevPage,
             targetPage = clampedTarget,
-            markSeenOnFlip = true,
+            markSeenOnFlip = markSeenOnFlip,
             pageSize = feedPageSize,
         )
         if (pageIds.isNotEmpty()) {

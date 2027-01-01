@@ -31,6 +31,7 @@ import com.epod.reader.data.AndroidXRayCredentialStore
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.FaviconCacheRepository
+import com.epod.reader.data.FeedDirectoryDao
 import com.epod.reader.data.FeedSyncScheduler
 import com.epod.reader.data.GeminiXRayLlmClient
 import com.epod.reader.data.HomeTabKey
@@ -95,6 +96,7 @@ class AppContainer(context: Context) {
     val database: ReaderDatabase by lazy { ReaderDatabase.build(appContext) }
     val documentDao: ReaderDocumentDao by lazy { database.documentDao() }
     val outboxDao: OutboxDao by lazy { database.outboxDao() }
+    val feedDirectoryDao: FeedDirectoryDao by lazy { database.feedDirectoryDao() }
     val xrayDao: XRayDao by lazy { database.xrayDao() }
     val readingSessionHistoryDao: ReadingSessionHistoryDao by lazy { database.readingSessionHistoryDao() }
 
@@ -252,6 +254,7 @@ class AppContainer(context: Context) {
             tabSyncStateStore = appPreferences,
             documentDao = documentDao,
             outboxDao = outboxDao,
+            feedDirectoryDao = feedDirectoryDao,
             downloadManager = contentDownloadManager,
             artworkRepository = artworkRepository,
             preferences = appPreferences,

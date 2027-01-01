@@ -24,6 +24,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -113,6 +115,252 @@ internal class MinifluxApiClient(
                 decodeJsonOrThrow("Miniflux /v1/feeds") {
                     SharedJson.json.decodeFromString(ListSerializer(MinifluxFeedDto.serializer()), body)
                 }
+            }
+        }
+    }
+
+    suspend fun fetchCategories(account: AccountRecord): List<MinifluxCategoryDto> = withContext(ioDispatcher) {
+        val (baseHttpUrl, token) = requireBaseUrlAndToken(account)
+        val url = "${baseHttpUrl.toString().trimEnd('/')}/v1/categories".toHttpUrl()
+        executeLowLevelRequest(
+            key = rateLimitKeyFor(account, baseHttpUrl),
+            expectedOrigin = baseHttpUrl,
+            attachLocalProbeTag = false,
+            buildRequest = { buildAuthorizedGet(url, baseHttpUrl, token) },
+        ) { response ->
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "Miniflux /v1/categories",
+                maxBytes = maxJsonResponseBytes,
+                maxErrorBytes = DEFAULT_MAX_ERROR_BODY_BYTES,
+                errorMapper = ::mapStandardHttpError,
+            )
+            if (body.isBlank()) {
+                emptyList()
+            } else {
+                decodeJsonOrThrow("Miniflux /v1/categories") {
+                    SharedJson.json.decodeFromString(ListSerializer(MinifluxCategoryDto.serializer()), body)
+                }
+            }
+        }
+    }
+
+    suspend fun discoverFeeds(
+        account: AccountRecord,
+        targetUrl: String,
+    ): List<MinifluxDiscoverResultDto> = withContext(ioDispatcher) {
+        val (baseHttpUrl, token) = requireBaseUrlAndToken(account)
+        val url = "${baseHttpUrl.toString().trimEnd('/')}/v1/discover".toHttpUrl()
+        val payloadJson = SharedJson.json.encodeToString(
+            MinifluxDiscoverRequest.serializer(),
+            MinifluxDiscoverRequest(url = targetUrl),
+        )
+        executeLowLevelRequest(
+            key = rateLimitKeyFor(account, baseHttpUrl),
+            expectedOrigin = baseHttpUrl,
+            attachLocalProbeTag = false,
+            buildRequest = { buildAuthorizedPostJson(url, baseHttpUrl, token, payloadJson) },
+        ) { response ->
+            if (response.code == 404) {
+                return@executeLowLevelRequest emptyList()
+            }
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "Miniflux POST /v1/discover",
+                maxBytes = maxJsonResponseBytes,
+                maxErrorBytes = DEFAULT_MAX_ERROR_BODY_BYTES,
+                errorMapper = ::mapStandardHttpError,
+            )
+            if (body.isBlank()) {
+                emptyList()
+            } else {
+                decodeJsonOrThrow("Miniflux POST /v1/discover") {
+                    SharedJson.json.decodeFromString(ListSerializer(MinifluxDiscoverResultDto.serializer()), body)
+                }
+            }
+        }
+    }
+
+    suspend fun createFeed(
+        account: AccountRecord,
+        feedUrl: String,
+        categoryId: Long?,
+    ): Long = withContext(ioDispatcher) {
+        val (baseHttpUrl, token) = requireBaseUrlAndToken(account)
+        val url = "${baseHttpUrl.toString().trimEnd('/')}/v1/feeds".toHttpUrl()
+        val payloadJson = buildJsonObject {
+            put("feed_url", feedUrl)
+            if (categoryId != null && categoryId > 0L) {
+                put("category_id", categoryId)
+            }
+        }.toString()
+        executeLowLevelRequest(
+            key = rateLimitKeyFor(account, baseHttpUrl),
+            expectedOrigin = baseHttpUrl,
+            attachLocalProbeTag = false,
+            buildRequest = { buildAuthorizedPostJson(url, baseHttpUrl, token, payloadJson) },
+        ) { response ->
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "Miniflux POST /v1/feeds",
+                maxBytes = maxJsonResponseBytes,
+                maxErrorBytes = DEFAULT_MAX_ERROR_BODY_BYTES,
+                errorMapper = ::mapStandardHttpError,
+            )
+            if (body.isBlank()) {
+                throw BackendException.PermanentProtocol(500, "Empty Miniflux POST /v1/feeds response")
+            }
+            val decoded = decodeJsonOrThrow("Miniflux POST /v1/feeds") {
+                SharedJson.json.decodeFromString(MinifluxCreateFeedResponseDto.serializer(), body)
+            }
+            if (decoded.feedId <= 0L) {
+                throw BackendException.PermanentProtocol(500, "Invalid feed_id returned by Miniflux")
+            }
+            decoded.feedId
+        }
+    }
+
+    suspend fun deleteFeed(
+        account: AccountRecord,
+        feedId: Long,
+    ) = withContext(ioDispatcher) {
+        val (baseHttpUrl, token) = requireBaseUrlAndToken(account)
+        val url = "${baseHttpUrl.toString().trimEnd('/')}/v1/feeds/$feedId".toHttpUrl()
+        executeLowLevelRequest(
+            key = rateLimitKeyFor(account, baseHttpUrl),
+            expectedOrigin = baseHttpUrl,
+            attachLocalProbeTag = false,
+            buildRequest = { buildAuthorizedDelete(url, baseHttpUrl, token) },
+        ) { response ->
+            if (!response.isSuccessful && response.code != 404) {
+                throwHttpError(
+                    response = response,
+                    opName = "Miniflux DELETE /v1/feeds/$feedId",
+                    maxErrorBytes = DEFAULT_MAX_ERROR_BODY_BYTES,
+                    errorMapper = ::mapStandardHttpError,
+                )
+            }
+        }
+    }
+
+    suspend fun updateFeedMetadata(
+        account: AccountRecord,
+        feedId: Long,
+        title: String? = null,
+        categoryId: Long? = null,
+    ): MinifluxFeedDto = withContext(ioDispatcher) {
+        val (baseHttpUrl, token) = requireBaseUrlAndToken(account)
+        val url = "${baseHttpUrl.toString().trimEnd('/')}/v1/feeds/$feedId".toHttpUrl()
+        val payloadJson = buildJsonObject {
+            if (title != null) put("title", title)
+            if (categoryId != null && categoryId > 0L) put("category_id", categoryId)
+        }.toString()
+        executeLowLevelRequest(
+            key = rateLimitKeyFor(account, baseHttpUrl),
+            expectedOrigin = baseHttpUrl,
+            attachLocalProbeTag = false,
+            buildRequest = { buildAuthorizedPut(url, baseHttpUrl, token, payloadJson) },
+        ) { response ->
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "Miniflux PUT /v1/feeds/$feedId",
+                maxBytes = maxJsonResponseBytes,
+                maxErrorBytes = DEFAULT_MAX_ERROR_BODY_BYTES,
+                errorMapper = ::mapStandardHttpError,
+            )
+            if (body.isBlank()) {
+                throw BackendException.PermanentProtocol(500, "Empty Miniflux PUT /v1/feeds/$feedId response")
+            }
+            decodeJsonOrThrow("Miniflux PUT /v1/feeds/$feedId") {
+                SharedJson.json.decodeFromString(MinifluxFeedDto.serializer(), body)
+            }
+        }
+    }
+
+    suspend fun createCategory(
+        account: AccountRecord,
+        title: String,
+    ): MinifluxCategoryDto = withContext(ioDispatcher) {
+        val (baseHttpUrl, token) = requireBaseUrlAndToken(account)
+        val url = "${baseHttpUrl.toString().trimEnd('/')}/v1/categories".toHttpUrl()
+        val payloadJson = SharedJson.json.encodeToString(
+            MinifluxCategoryTitleRequest.serializer(),
+            MinifluxCategoryTitleRequest(title = title),
+        )
+        executeLowLevelRequest(
+            key = rateLimitKeyFor(account, baseHttpUrl),
+            expectedOrigin = baseHttpUrl,
+            attachLocalProbeTag = false,
+            buildRequest = { buildAuthorizedPostJson(url, baseHttpUrl, token, payloadJson) },
+        ) { response ->
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "Miniflux POST /v1/categories",
+                maxBytes = maxJsonResponseBytes,
+                maxErrorBytes = DEFAULT_MAX_ERROR_BODY_BYTES,
+                errorMapper = ::mapStandardHttpError,
+            )
+            if (body.isBlank()) {
+                throw BackendException.PermanentProtocol(500, "Empty Miniflux POST /v1/categories response")
+            }
+            decodeJsonOrThrow("Miniflux POST /v1/categories") {
+                SharedJson.json.decodeFromString(MinifluxCategoryDto.serializer(), body)
+            }
+        }
+    }
+
+    suspend fun updateCategory(
+        account: AccountRecord,
+        categoryId: Long,
+        title: String,
+    ): MinifluxCategoryDto = withContext(ioDispatcher) {
+        val (baseHttpUrl, token) = requireBaseUrlAndToken(account)
+        val url = "${baseHttpUrl.toString().trimEnd('/')}/v1/categories/$categoryId".toHttpUrl()
+        val payloadJson = SharedJson.json.encodeToString(
+            MinifluxCategoryTitleRequest.serializer(),
+            MinifluxCategoryTitleRequest(title = title),
+        )
+        executeLowLevelRequest(
+            key = rateLimitKeyFor(account, baseHttpUrl),
+            expectedOrigin = baseHttpUrl,
+            attachLocalProbeTag = false,
+            buildRequest = { buildAuthorizedPut(url, baseHttpUrl, token, payloadJson) },
+        ) { response ->
+            val body = readResponseBodyOrThrow(
+                response = response,
+                opName = "Miniflux PUT /v1/categories/$categoryId",
+                maxBytes = maxJsonResponseBytes,
+                maxErrorBytes = DEFAULT_MAX_ERROR_BODY_BYTES,
+                errorMapper = ::mapStandardHttpError,
+            )
+            if (body.isBlank()) {
+                throw BackendException.PermanentProtocol(500, "Empty Miniflux PUT /v1/categories/$categoryId response")
+            }
+            decodeJsonOrThrow("Miniflux PUT /v1/categories/$categoryId") {
+                SharedJson.json.decodeFromString(MinifluxCategoryDto.serializer(), body)
+            }
+        }
+    }
+
+    suspend fun deleteCategory(
+        account: AccountRecord,
+        categoryId: Long,
+    ) = withContext(ioDispatcher) {
+        val (baseHttpUrl, token) = requireBaseUrlAndToken(account)
+        val url = "${baseHttpUrl.toString().trimEnd('/')}/v1/categories/$categoryId".toHttpUrl()
+        executeLowLevelRequest(
+            key = rateLimitKeyFor(account, baseHttpUrl),
+            expectedOrigin = baseHttpUrl,
+            attachLocalProbeTag = false,
+            buildRequest = { buildAuthorizedDelete(url, baseHttpUrl, token) },
+        ) { response ->
+            if (!response.isSuccessful && response.code != 404) {
+                throwHttpError(
+                    response = response,
+                    opName = "Miniflux DELETE /v1/categories/$categoryId",
+                    maxErrorBytes = DEFAULT_MAX_ERROR_BODY_BYTES,
+                    errorMapper = ::mapStandardHttpError,
+                )
             }
         }
     }
@@ -504,6 +752,18 @@ internal class MinifluxApiClient(
     ): Request = Request.Builder()
         .url(url)
         .post("".toRequestBody(null))
+        .apply { attachSameOriginAuth(this, url, baseOrigin, apiToken) }
+        .header("Accept", "application/json")
+        .build()
+
+    private fun buildAuthorizedPostJson(
+        url: HttpUrl,
+        baseOrigin: HttpUrl,
+        apiToken: String,
+        payloadJson: String,
+    ): Request = Request.Builder()
+        .url(url)
+        .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
         .apply { attachSameOriginAuth(this, url, baseOrigin, apiToken) }
         .header("Accept", "application/json")
         .build()

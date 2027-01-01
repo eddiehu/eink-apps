@@ -362,7 +362,7 @@ object EInkFormatters {
         FeedFilter.SEEN -> {
             val count = feedSeenArticles.size
             val noun = if (count == 1) "item" else "items"
-            "$count seen" to "$count seen feed $noun"
+            "$count read" to "$count read feed $noun"
         }
     }
 

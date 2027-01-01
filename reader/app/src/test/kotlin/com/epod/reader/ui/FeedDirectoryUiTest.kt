@@ -1,0 +1,261 @@
+package com.epod.reader.ui
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import com.epod.eink.test.createKompaktComposeRule
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.DiscoveredFeed
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.FeedDestination
+import com.epod.reader.data.FeedDirectoryOrganizer
+import com.epod.reader.data.FeedFolderEntity
+import com.epod.reader.data.FeedFolderMembershipEntity
+import com.epod.reader.data.FeedSortOrder
+import com.epod.reader.data.FeedSubscriptionEntity
+import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.ui.screens.HomeScreen
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
+class FeedDirectoryUiTest {
+
+    @get:Rule
+    val composeRule = createKompaktComposeRule()
+
+    private val minifluxCaps = BackendCapabilities(
+        supportsFeedDirectory = true,
+        supportsFeedFolders = true,
+        supportsMultipleFoldersPerFeed = false,
+        supportsStandaloneFolderCreation = true,
+        supportsFeedManagement = true,
+    )
+
+    private val account = AccountRecord(
+        id = AccountId("mf_ui"),
+        provider = ProviderType.MINIFLUX,
+        displayLabel = "alice",
+        credentials = AuthCredentials.MinifluxAuth("https://miniflux.example", "alice", "tok"),
+    )
+
+    private val accountSnapshot = AccountStoreSnapshot(
+        legacyMigrationDone = true,
+        accounts = listOf(account),
+        tabBindings = mapOf(TabSlot.FEED to account.id),
+    )
+
+    @Test
+    fun directory_splitTargetFolderToggleAndOpen_andPushedArticleListOmitsSettingsGear() {
+        val folder = FeedFolderEntity("mf_ui", "cat_1", "Tech")
+        val feedInFolder = FeedSubscriptionEntity("mf_ui", "f1", title = "Stratechery")
+        val rootFeed = FeedSubscriptionEntity("mf_ui", "f2", title = "Daring Fireball")
+        val docs = listOf(
+            ReaderDocumentEntity(
+                id = "a1",
+                tabSlot = TabSlot.FEED.name,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Tech Analysis",
+                sourceName = "Stratechery",
+                feedId = "f1",
+                isSeen = false,
+            ),
+            ReaderDocumentEntity(
+                id = "a2",
+                tabSlot = TabSlot.FEED.name,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Apple Notes",
+                sourceName = "Daring Fireball",
+                feedId = "f2",
+                isSeen = false,
+            ),
+        )
+
+        var destination by mutableStateOf<FeedDestination>(FeedDestination.Directory)
+        var expandedIds by mutableStateOf<Set<String>>(emptySet())
+        var hideRead by mutableStateOf(false)
+        var showSortSheet by mutableStateOf(false)
+        var sortOrder by mutableStateOf(FeedSortOrder.OLDEST_FIRST)
+        var autoMarkRead by mutableStateOf(true)
+        var addTapped = 0
+        var backTapped = 0
+
+        composeRule.setContent {
+            val rows = FeedDirectoryOrganizer.buildRows(
+                folders = listOf(folder),
+                subscriptions = listOf(feedInFolder, rootFeed),
+                memberships = listOf(FeedFolderMembershipEntity("mf_ui", "cat_1", "f1")),
+                feedDocs = docs,
+                expandedFolderIds = expandedIds,
+                hideReadFeeds = hideRead,
+            )
+            EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+                HomeScreen(
+                    selectedTab = HomeTab.FEED,
+                    feedFilter = FeedFilter.UNSEEN,
+                    articleFilter = ArticleFilter.LATER,
+                    feedUnseenArticles = docs,
+                    feedSeenArticles = emptyList(),
+                    feedCapabilities = minifluxCaps,
+                    feedDestination = destination,
+                    feedDirectoryRows = rows,
+                    feedSortOrder = sortOrder,
+                    feedAutoMarkRead = autoMarkRead,
+                    feedHideReadFeeds = hideRead,
+                    feedFolders = listOf(folder),
+                    activeFeedDestinationTitle = when (val d = destination) {
+                        FeedDestination.All -> "All"
+                        is FeedDestination.Folder -> "Tech"
+                        is FeedDestination.Feed -> "Daring Fireball"
+                        FeedDestination.Directory -> "Feeds"
+                    },
+                    showFeedSortSheet = showSortSheet,
+                    laterArticles = emptyList(),
+                    archiveArticles = emptyList(),
+                    books = emptyList(),
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = accountSnapshot,
+                    onSelectTab = {},
+                    onOpenFeedDestination = { destination = it },
+                    onNavigateBackToFeedDirectory = {
+                        backTapped++
+                        destination = FeedDestination.Directory
+                    },
+                    onToggleFeedFolderExpanded = { id ->
+                        expandedIds = if (id in expandedIds) expandedIds - id else expandedIds + id
+                    },
+                    onToggleFeedHideReadFeeds = { hideRead = !hideRead },
+                    onOpenAddFeedOrFolder = { addTapped++ },
+                    onSetFeedSortSheetVisible = { showSortSheet = it },
+                    onSelectFeedSortOrder = { sortOrder = it },
+                    onSetFeedAutoMarkRead = { autoMarkRead = it },
+                    onSelectArticleFilter = {},
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                    onBooksPageChange = {},
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                )
+            }
+        }
+
+        // Root directory shows "Feeds", "All", collapsed "Tech", root "Daring Fireball", and Settings gear
+        composeRule.onNodeWithText("Feeds").assertIsDisplayed()
+        composeRule.onNodeWithText("All").assertIsDisplayed()
+        composeRule.onNodeWithText("Tech").assertIsDisplayed()
+        composeRule.onNodeWithText("Daring Fireball").assertIsDisplayed()
+        composeRule.onNodeWithText("Stratechery").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Settings").assertIsDisplayed()
+
+        // Tapping folder chevron expands inline without opening folder
+        composeRule.onNodeWithContentDescription("Expand Tech").performClick()
+        composeRule.waitForIdle()
+        assertEquals(FeedDestination.Directory, destination)
+        composeRule.onNodeWithText("Stratechery").assertIsDisplayed()
+
+        // Tapping + button fires callback
+        composeRule.onNodeWithContentDescription("Add feed or folder").performClick()
+        assertEquals(1, addTapped)
+
+        // Tapping folder title opens Folder destination
+        composeRule.onNodeWithText("Tech").performClick()
+        composeRule.waitForIdle()
+        assertEquals(FeedDestination.Folder("cat_1"), destination)
+
+        // Pushed article list omits Settings gear, shows Back + Sort & options
+        composeRule.onNodeWithContentDescription("Settings").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Back to Feeds").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Feed sort and reading options").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("UNREAD SORT").assertIsDisplayed()
+        composeRule.onNodeWithText("Newest").performClick()
+        assertEquals(FeedSortOrder.NEWEST_FIRST, sortOrder)
+        composeRule.onNodeWithContentDescription("Auto-mark read").performClick()
+        assertEquals(false, autoMarkRead)
+
+        // Dismiss sheet and tap Back -> returns to Directory
+        showSortSheet = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Back to Feeds").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, backTapped)
+        assertEquals(FeedDestination.Directory, destination)
+    }
+
+    @Test
+    fun feedManageSheet_rendersDiscoveryChoicesAndCallbacks() {
+        val pickedUrls = mutableListOf<String?>()
+        val sheet = FeedManageSheetState.AddFeed(
+            urlDraft = "https://site.example",
+            discoveredChoices = listOf(
+                DiscoveredFeed("https://site.example/rss.xml", "Main RSS"),
+                DiscoveredFeed("https://site.example/atom.xml", "Atom Feed"),
+            ),
+        )
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+                HomeScreen(
+                    selectedTab = HomeTab.FEED,
+                    articleFilter = ArticleFilter.LATER,
+                    feedCapabilities = minifluxCaps,
+                    feedDestination = FeedDestination.Directory,
+                    feedManageSheet = sheet,
+                    laterArticles = emptyList(),
+                    archiveArticles = emptyList(),
+                    books = emptyList(),
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = accountSnapshot,
+                    onSelectTab = {},
+                    onSubmitAddFeed = { pickedUrls += it },
+                    onSelectArticleFilter = {},
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                    onBooksPageChange = {},
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Main RSS").assertIsDisplayed().performClick()
+        assertEquals(listOf("https://site.example/rss.xml"), pickedUrls)
+        assertTrue(pickedUrls.size == 1)
+    }
+}
