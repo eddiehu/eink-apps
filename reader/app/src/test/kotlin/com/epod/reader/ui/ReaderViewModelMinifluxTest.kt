@@ -1107,4 +1107,83 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         assertNull(harness.viewModel.uiState.value.shareSheetState)
         assertNull(harness.viewModel.uiState.value.pendingExternalShare)
     }
+
+    @Test
+    fun fetchFullArticleForActiveDoc_onAlreadyFullTextMinifluxDoc_supportsOfflineFailureAndRefetch() =
+        runTest(testDispatcher) {
+            val account = testMinifluxAccount()
+            val initialHtml = "<article><p>Initial crawler full text body.</p></article>"
+            val feedBackend = FakeFeedBackend(capabilities = testMinifluxFeedCapabilities())
+            val doc = createMinifluxFeedDoc(
+                account = account,
+                remoteId = "901",
+                feedId = "42",
+                isFullTextFetched = true,
+                htmlBody = initialHtml,
+            )
+            val registry = FakeBackendRegistry(
+                listOf(FakeBackendProvider(descriptor = testMinifluxDescriptor(feedBackend.capabilities), feed = feedBackend)),
+            )
+            val harness = createHarness(
+                accountStore = InMemoryAccountStore.singleAccount(account, TabSlot.FEED),
+                feedBackend = feedBackend,
+                backendRegistry = registry,
+                initialDocs = listOf(doc),
+                networkOnline = false,
+            )
+            advanceUntilIdle()
+
+            harness.viewModel.openDocument(doc)
+            advanceUntilIdle()
+
+            val caps = harness.viewModel.uiState.value.capabilitiesFor(TabSlot.FEED)
+            assertTrue(
+                com.epod.reader.ui.screens.shouldShowFetchFullArticle(
+                    harness.viewModel.uiState.value.activeDoc,
+                    caps,
+                ),
+            )
+
+            // 1. Offline -> keeps saved full-text copy and shows saved-article toast
+            harness.viewModel.fetchFullArticleForActiveDoc()
+            runCurrent()
+            assertEquals("Offline — showing saved article", harness.viewModel.uiState.value.readerToastMessage)
+            assertTrue(feedBackend.fetchFullArticleCalls.isEmpty())
+            assertEquals(initialHtml, java.io.File(doc.localContentPath!!).readText())
+            advanceUntilIdle()
+
+            // 2. Online failure -> keeps saved full-text copy and shows saved-copy toast
+            harness.networkMonitor.setState(isConnected = true)
+            feedBackend.failFetchIds.add("901")
+            harness.viewModel.fetchFullArticleForActiveDoc()
+            advanceTimeBy(100L)
+            runCurrent()
+            assertEquals(
+                "Full article unavailable — keeping saved copy",
+                harness.viewModel.uiState.value.readerToastMessage,
+            )
+            assertEquals(listOf("901" to null), feedBackend.fetchFullArticleCalls)
+            assertEquals(initialHtml, java.io.File(doc.localContentPath!!).readText())
+            advanceUntilIdle()
+
+            // 3. Online success -> re-fetches, overwrites disk HTML, and reloads Reader content
+            feedBackend.failFetchIds.remove("901")
+            val updatedHtml = "<article><p>Rewritten Miniflux full article body.</p></article>"
+            feedBackend.fullArticleById["901"] = ExtractedArticleContent(htmlContent = updatedHtml, wordCount = 5)
+            harness.viewModel.fetchFullArticleForActiveDoc()
+            advanceTimeBy(100L)
+            runCurrent()
+
+            val state = harness.viewModel.uiState.value
+            assertEquals("Full article loaded", state.readerToastMessage)
+            assertTrue(state.activeDoc!!.isFullTextFetched)
+            assertEquals(updatedHtml, java.io.File(state.activeDoc!!.localContentPath!!).readText())
+            assertEquals(listOf("901" to null, "901" to null), feedBackend.fetchFullArticleCalls)
+            assertTrue(
+                state.parsedDocument!!.blocks.any {
+                    it.toString().contains("Rewritten Miniflux full article body.")
+                },
+            )
+            advanceUntilIdle()
+        }
 }

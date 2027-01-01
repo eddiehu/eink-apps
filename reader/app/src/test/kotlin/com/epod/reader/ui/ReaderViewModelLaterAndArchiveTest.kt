@@ -870,8 +870,8 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         val afterFetch = harness.viewModel.uiState.value
         assertFalse(afterFetch.isFetchingFullArticle)
         assertTrue(afterFetch.activeDoc?.isFullTextFetched == true)
-        assertFalse(
-            "Button must hide after full text is fetched",
+        assertTrue(
+            "Button must stay available after full text is fetched so users can re-fetch",
             shouldShowFetchFullArticle(afterFetch.activeDoc, supportedCaps),
         )
         assertEquals("Full article loaded", afterFetch.readerToastMessage)
@@ -885,6 +885,37 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         assertTrue(
             "PageLayoutEngine cache must be evicted & re-paginated for fetched content",
             afterFetch.paginatedDocument !== initialPaginated,
+        )
+        advanceUntilIdle()
+        assertNull(harness.viewModel.uiState.value.readerToastMessage)
+
+        // 3. Re-fetching an already-full-text article replaces local content and repaginates
+        feedBackend.fullArticleById["art_feed_full"] = ExtractedArticleContent(
+            htmlContent = "<article><p>Re-fetched rewritten article body.</p></article>",
+            wordCount = 5,
+        )
+        harness.viewModel.fetchFullArticleForActiveDoc()
+        advanceTimeBy(100L)
+        runCurrent()
+        val afterRefetch = harness.viewModel.uiState.value
+        assertFalse(afterRefetch.isFetchingFullArticle)
+        assertTrue(afterRefetch.activeDoc?.isFullTextFetched == true)
+        assertTrue(shouldShowFetchFullArticle(afterRefetch.activeDoc, supportedCaps))
+        assertEquals("Full article loaded", afterRefetch.readerToastMessage)
+        assertEquals(
+            listOf("art_feed_full" to null, "art_feed_full" to null),
+            feedBackend.fetchFullArticleCalls,
+        )
+        val refetchedBodyText = afterRefetch.parsedDocument?.blocks?.joinToString("\n") {
+            (it as? com.epod.reader.engine.DocBlock.Paragraph)?.text?.plainText.orEmpty()
+        }.orEmpty()
+        assertTrue(
+            "Expected re-fetched content in parsedDocument, got: $refetchedBodyText",
+            "Re-fetched rewritten article body" in refetchedBodyText,
+        )
+        assertTrue(
+            "PageLayoutEngine cache must be evicted & re-paginated on re-fetch",
+            afterRefetch.paginatedDocument !== afterFetch.paginatedDocument,
         )
         advanceUntilIdle()
         assertNull(harness.viewModel.uiState.value.readerToastMessage)

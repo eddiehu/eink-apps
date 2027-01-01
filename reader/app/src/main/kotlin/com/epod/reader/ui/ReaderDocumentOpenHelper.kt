@@ -2154,8 +2154,15 @@ internal class ReaderDocumentOpenHelper(
     fun fetchFullArticleForActiveDoc() {
         val doc = uiState.value.activeDoc ?: return
         if (doc.isBook || uiState.value.isFetchingFullArticle) return
+        val isExcerpt = doc.isFeed && !doc.isFullTextFetched
         if (!isNetworkOnline()) {
-            showReaderToast("Offline — showing saved feed excerpt")
+            showReaderToast(
+                if (isExcerpt) {
+                    "Offline — showing saved feed excerpt"
+                } else {
+                    "Offline — showing saved article"
+                },
+            )
             return
         }
         fetchFullArticleJob?.cancel()
@@ -2222,10 +2229,22 @@ internal class ReaderDocumentOpenHelper(
                         repaginateLastViewportIfOpen()
                         showReaderToast("Full article loaded")
                     } else if (uiState.value.activeDoc?.id == doc.id) {
-                        showReaderToast("Full article unavailable — keeping feed copy")
+                        showReaderToast(
+                            if (isExcerpt) {
+                                "Full article unavailable — keeping feed copy"
+                            } else {
+                                "Full article unavailable — keeping saved copy"
+                            },
+                        )
                     }
                 } else if (uiState.value.activeDoc?.id == doc.id) {
-                    showReaderToast("Full article unavailable — keeping feed copy")
+                    showReaderToast(
+                        if (isExcerpt) {
+                            "Full article unavailable — keeping feed copy"
+                        } else {
+                            "Full article unavailable — keeping saved copy"
+                        },
+                    )
                 }
             } finally {
                 uiState.update { it.copy(isFetchingFullArticle = false) }

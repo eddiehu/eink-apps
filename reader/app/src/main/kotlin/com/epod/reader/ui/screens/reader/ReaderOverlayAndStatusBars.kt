@@ -376,8 +376,7 @@ internal fun shouldShowFetchFullArticle(
     capabilities: BackendCapabilities,
 ): Boolean = doc != null &&
     !doc.isBook &&
-    capabilities.supportsManualFullTextFetch &&
-    !doc.isFullTextFetched
+    capabilities.supportsManualFullTextFetch
 
 internal fun resolveShareableArticleUrl(
     doc: ReaderDocumentEntity?,
