@@ -6,6 +6,7 @@ import com.epod.reader.backends.auth.AccountExtrasReader
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.common.validateFeedSubscribeUrl
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
@@ -1510,15 +1511,14 @@ internal class MinifluxBackend(
         folderIds: List<String> = emptyList(),
         newFolderTitles: List<String> = emptyList(),
     ): SubscribeFeedResult {
-        val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(feedUrl)
-            ?.takeIf { it.toHttpUrlOrNull()?.host?.isNotBlank() == true }
+        val cleanUrl = validateFeedSubscribeUrl(feedUrl)
             ?: throw BackendException.PermanentProtocol(400, "Enter a valid http(s) feed URL.")
 
         val discovered = runCatching { apiClient.discoverFeeds(account, cleanUrl) }
             .onFailure { if (it is CancellationException || it is BackendException.Unauthorized) throw it }
             .getOrDefault(emptyList())
             .mapNotNull { item ->
-                val url = PlainTextSanitizer.sanitizeHttpUrl(item.url) ?: return@mapNotNull null
+                val url = validateFeedSubscribeUrl(item.url) ?: return@mapNotNull null
                 val title = PlainTextSanitizer.sanitizeSourceName(item.title).ifBlank { url }
                 DiscoveredFeed(feedUrl = url, title = title)
             }

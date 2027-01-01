@@ -495,4 +495,84 @@ class FeedDirectoryAndManagementBackendTest {
         )
         assertTrue(mfFeedSync.feedDirectory == null)
     }
+
+    @Test
+    fun `subscribeFeed rejects hostless slash-collapsed URLs across all backends and filters malformed discovery candidates`() = runTest {
+        val mfBackend = createMinifluxProvider(callFactory = okHttp, accountExtrasStore = extrasStore).feedBackend()!!
+        val fbBackend = createFeedbinProvider(callFactory = okHttp, accountExtrasStore = extrasStore, baseUrl = baseUrl()).feedBackend()!!
+        val grBackend = createGReaderProvider(
+            callFactory = okHttp,
+            credentialsUpdater = AccountCredentialsUpdater { _, _, _ -> true },
+        ).feedBackend()!!
+
+        val mfAccount = minifluxAccount()
+        val fbAccount = feedbinAccount()
+        val grAccount = greaderAccount()
+
+        // 1. All three backends reject hostless slash-collapsed URLs before hitting network
+        var networkCalls = 0
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                networkCalls++
+                return MockResponse().setResponseCode(500)
+            }
+        }
+        val malformedUrls = listOf("https:///path", "https:////example.com")
+        for (badUrl in malformedUrls) {
+            for ((label, call) in listOf(
+                "Miniflux" to suspend { mfBackend.subscribeFeed(mfAccount, badUrl) },
+                "Feedbin" to suspend { fbBackend.subscribeFeed(fbAccount, badUrl) },
+                "GReader" to suspend { grBackend.subscribeFeed(grAccount, badUrl) },
+            )) {
+                val err = runCatching { call() }.exceptionOrNull()
+                assertTrue(
+                    "Expected PermanentProtocol(400) for $label on $badUrl, got $err",
+                    err is BackendException.PermanentProtocol && err.statusCode == 400,
+                )
+            }
+        }
+        assertEquals(0, networkCalls)
+
+        // 2. Miniflux discovery filters out malformed candidates (https:///path, https:////example.com)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path == "/v1/discover" && request.method == "POST" -> MockResponse().setBody(
+                    """
+                    [
+                      {"url":"https:///path","title":"Bad Slash","type":"rss"},
+                      {"url":"https:////example.com","title":"Bad Quad Slash","type":"rss"},
+                      {"url":"https://good.example/rss.xml","title":"Good RSS","type":"rss"},
+                      {"url":"https://good.example/atom.xml","title":"Good Atom","type":"atom"}
+                    ]
+                    """.trimIndent(),
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val mfMulti = mfBackend.subscribeFeed(mfAccount, "https://good.example") as SubscribeFeedResult.MultipleChoices
+        assertEquals(
+            listOf("https://good.example/rss.xml", "https://good.example/atom.xml"),
+            mfMulti.candidates.map { it.feedUrl },
+        )
+
+        // 3. Feedbin 300 Multiple Choices filters out malformed candidates
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path == "/v2/subscriptions.json" && request.method == "POST" -> MockResponse()
+                    .setResponseCode(300)
+                    .setBody(
+                        """
+                        [
+                          {"feed_url":"https:///path","title":"Bad Slash"},
+                          {"feed_url":"https:////example.com","title":"Bad Quad Slash"},
+                          {"feed_url":"https://good.example/rss","title":"Valid Feed"}
+                        ]
+                        """.trimIndent(),
+                    )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val fbMulti = fbBackend.subscribeFeed(fbAccount, "https://good.example") as SubscribeFeedResult.MultipleChoices
+        assertEquals(listOf("https://good.example/rss"), fbMulti.candidates.map { it.feedUrl })
+    }
 }

@@ -1,5 +1,6 @@
 package com.epod.reader.ui
 
+import com.epod.reader.backends.common.validateFeedSubscribeUrl
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.FeedDestination
 import com.epod.reader.data.FeedDirectoryOrganizer
@@ -270,9 +271,31 @@ internal class HomeFeedDirectoryHelper(
             destination = destination,
             memberships = state.feedFolderMemberships,
         )
-        val idsToMark = scopedDocs.filter { !it.isSeen }.map { it.id }
+        val pendingUnseen = feedSeenController.pendingUnseenIdsFlow.value
+        val suppressedIds = feedSeenController.suppressedFeedUnseenIds
+        val idsToMark = scopedDocs
+            .filter { (!it.isSeen && it.id !in suppressedIds) || it.id in pendingUnseen }
+            .map { it.id }
         if (idsToMark.isEmpty()) return
-        feedSeenController.launchFeedSeenWrite(idsToMark, flushImmediately = true)
+        feedSeenController.suppressAndMarkDirectoryScopeRead(
+            idsToMark = idsToMark,
+            onOptimisticSuppress = {
+                uiState.update { cur ->
+                    recomputeFeedProjection(
+                        state = cur,
+                        sessionSeenIds = feedSeenController.sessionSeenIdsFlow.value,
+                    )
+                }
+            },
+            onRollback = {
+                uiState.update { cur ->
+                    recomputeFeedProjection(
+                        state = cur,
+                        sessionSeenIds = feedSeenController.sessionSeenIdsFlow.value,
+                    )
+                }
+            },
+        )
         showHomeToast("Marked read", ReaderViewModel.HOME_TOAST_DURATION_MS)
     }
 
@@ -386,12 +409,12 @@ internal class HomeFeedDirectoryHelper(
             }
             return
         }
-        val normalizedUrl = if (rawUrl.startsWith("http://", ignoreCase = true) ||
-            rawUrl.startsWith("https://", ignoreCase = true)
-        ) {
-            rawUrl
-        } else {
-            "https://$rawUrl"
+        val normalizedUrl = normalizeAddFeedUrl(rawUrl)
+        if (normalizedUrl == null) {
+            updateManageSheet {
+                (it as? FeedManageSheetState.AddFeed)?.copy(errorMessage = "Enter a valid http(s) feed URL.") ?: it
+            }
+            return
         }
         val newFolderTitles = sheet.newFolderDraft.trim().takeIf { it.isNotEmpty() }?.let(::listOf).orEmpty()
         val folderIds = sheet.selectedFolderIds.toList()
@@ -620,6 +643,29 @@ internal class HomeFeedDirectoryHelper(
             FeedManagementActionResult.Unsupported -> setManageError("Not supported by this service.")
             is FeedManagementActionResult.Failed -> setManageError(result.message)
         }
+    }
+
+    private fun normalizeAddFeedUrl(rawUrl: String): String? {
+        if (rawUrl.isBlank() || rawUrl.any { it.isWhitespace() }) return null
+        val candidate = when {
+            rawUrl.startsWith("http://", ignoreCase = true) ||
+                rawUrl.startsWith("https://", ignoreCase = true) -> rawUrl
+            rawUrl.contains("://") -> return null
+            rawUrl.startsWith("//") -> "https:$rawUrl"
+            rawUrl.startsWith("/") -> return null
+            else -> {
+                val colonIdx = rawUrl.indexOf(':')
+                val slashIdx = rawUrl.indexOf('/')
+                if (colonIdx > 0 && (slashIdx < 0 || colonIdx < slashIdx)) {
+                    val afterColon = rawUrl.substring(colonIdx + 1, if (slashIdx < 0) rawUrl.length else slashIdx)
+                    if (afterColon.isEmpty() || !afterColon.all { it.isDigit() }) {
+                        return null
+                    }
+                }
+                "https://$rawUrl"
+            }
+        }
+        return validateFeedSubscribeUrl(candidate)
     }
 
     private fun setManageError(message: String) {

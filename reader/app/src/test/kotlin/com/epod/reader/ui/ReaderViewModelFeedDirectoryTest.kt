@@ -8,6 +8,7 @@ import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendDescriptor
+import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.DiscoveredFeed
 import com.epod.reader.backends.model.FeedDirectorySnapshot
 import com.epod.reader.backends.model.NormalizedFeed
@@ -399,5 +400,173 @@ class ReaderViewModelFeedDirectoryTest : ReaderViewModelTestBase() {
         assertEquals(FeedDestination.Directory, prefs.feedDestinationFlow.value)
         assertFalse(prefs.feedShowReadFlow.value)
         assertTrue(prefs.feedExpandedFolderIdsFlow.value.isEmpty())
+    }
+
+    @Test
+    fun submitAddFeed_rejectsNonHttpAndMalformedUrlsWithoutCallingBackend() = runTest(testDispatcher) {
+        var backendCalls = 0
+        val receivedUrls = mutableListOf<String>()
+        val feedBackend = FakeFeedBackend(capabilities = rssFeedCaps).apply {
+            subscribeFeedHandler = { url, _, _ ->
+                backendCalls++
+                receivedUrls += url
+                SubscribeFeedResult.Subscribed(
+                    feed = NormalizedFeed("f_new", title = "Example", feedUrl = url),
+                    directorySnapshot = FeedDirectorySnapshot(
+                        feeds = listOf(NormalizedFeed("f_new", title = "Example", feedUrl = url)),
+                    ),
+                )
+            }
+        }
+        val harness = createRssHarness(feedBackend = feedBackend)
+        advanceUntilIdle()
+
+        harness.viewModel.openAddFeedSheet()
+        for (badInput in listOf("ftp://example.com/rss", "https:///path", "https:////example.com", "///example.com/rss")) {
+            harness.viewModel.updateManageSheet { sheet ->
+                (sheet as FeedManageSheetState.AddFeed).copy(urlDraft = badInput, errorMessage = null)
+            }
+            harness.viewModel.submitAddFeed()
+            advanceUntilIdle()
+            val sheet = harness.viewModel.uiState.value.feedManageSheet as FeedManageSheetState.AddFeed
+            assertFalse("Sheet must not be submitting for $badInput", sheet.isSubmitting)
+            assertEquals("Enter a valid http(s) feed URL.", sheet.errorMessage)
+        }
+        assertEquals(0, backendCalls)
+
+        // Protocol-relative //example.com/rss normalizes cleanly to https://example.com/rss
+        harness.viewModel.updateManageSheet { sheet ->
+            (sheet as FeedManageSheetState.AddFeed).copy(urlDraft = "//example.com/rss", errorMessage = null)
+        }
+        harness.viewModel.submitAddFeed()
+        advanceUntilIdle()
+        assertEquals(listOf("https://example.com/rss"), receivedUrls)
+    }
+
+    @Test
+    fun feedManagement_mapsBackendNetworkExceptionToOfflineUiMessage() = runTest(testDispatcher) {
+        val folders = listOf(
+            FeedFolderEntity("mf_1", "cat_1", "Tech"),
+            FeedFolderEntity("mf_1", "cat_2", "News"),
+        )
+        val feedBackend = FakeFeedBackend(capabilities = rssFeedCaps).apply {
+            subscribeFeedHandler = { _, _, _ ->
+                throw BackendException.Network("Simulated socket timeout")
+            }
+            deleteFolderHandler = { _, _ ->
+                throw BackendException.Network("Simulated DNS failure")
+            }
+        }
+        val harness = createRssHarness(feedBackend = feedBackend, folders = folders)
+        advanceUntilIdle()
+
+        // 1. subscribeFeed BackendException.Network -> offline UI message
+        harness.viewModel.openAddFeedSheet()
+        harness.viewModel.updateManageSheet { sheet ->
+            (sheet as FeedManageSheetState.AddFeed).copy(urlDraft = "https://site.example/rss")
+        }
+        harness.viewModel.submitAddFeed()
+        advanceUntilIdle()
+        val addSheet = harness.viewModel.uiState.value.feedManageSheet as FeedManageSheetState.AddFeed
+        assertFalse(addSheet.isSubmitting)
+        assertTrue(
+            "Expected offline message, got: ${addSheet.errorMessage}",
+            addSheet.errorMessage.orEmpty().contains("Offline", ignoreCase = true),
+        )
+        assertFalse(addSheet.errorMessage.orEmpty().contains("Simulated socket timeout"))
+
+        // 2. deleteFolder BackendException.Network -> offline UI message
+        harness.viewModel.dismissManageSheet()
+        harness.viewModel.openEditFolderSheet(folders[0], feedCount = 0)
+        harness.viewModel.submitDeleteFolder()
+        advanceUntilIdle()
+        val editFolderSheet = harness.viewModel.uiState.value.feedManageSheet as FeedManageSheetState.EditFolder
+        assertFalse(editFolderSheet.isSubmitting)
+        assertTrue(
+            "Expected offline message, got: ${editFolderSheet.errorMessage}",
+            editFolderSheet.errorMessage.orEmpty().contains("Offline", ignoreCase = true),
+        )
+        assertFalse(editFolderSheet.errorMessage.orEmpty().contains("Simulated DNS failure"))
+    }
+
+    @Test
+    fun confirmMarkDirectoryScopeRead_optimisticallyUpdatesBadgesIncludesPendingUnseenAndUnionsConsecutiveScopes() = runTest(testDispatcher) {
+        val folders = listOf(
+            FeedFolderEntity("mf_1", "cat_1", "Tech"),
+            FeedFolderEntity("mf_1", "cat_2", "Design"),
+        )
+        val subs = listOf(
+            FeedSubscriptionEntity("mf_1", "f1", title = "Blog One"),
+            FeedSubscriptionEntity("mf_1", "f2", title = "Blog Two"),
+            FeedSubscriptionEntity("mf_1", "f3", title = "Blog Three"),
+        )
+        val memberships = listOf(
+            FeedFolderMembershipEntity("mf_1", "cat_1", "f1"),
+            FeedFolderMembershipEntity("mf_1", "cat_2", "f2"),
+        )
+        val docs = listOf(
+            feedDoc("d1", "f1", isSeen = false, publishedAtMs = 1_000L),
+            feedDoc("d2", "f2", isSeen = false, publishedAtMs = 2_000L),
+            feedDoc("d3", "f3", isSeen = true, publishedAtMs = 3_000L),
+        )
+        val harness = createRssHarness(
+            initialDocs = docs,
+            folders = folders,
+            subs = subs,
+            memberships = memberships,
+        )
+        advanceUntilIdle()
+
+        // Open Feed(f3), mark d3 unseen optimistically (enters pendingUnseenIds), and return to Directory before IO runs
+        harness.viewModel.openFeedDestination(FeedDestination.Feed("f3"))
+        runCurrent()
+        harness.viewModel.toggleFeedArticleSeen(docs[2])
+        harness.viewModel.navigateBackToFeedDirectory()
+        assertTrue(harness.documentDao.getById("d3")!!.isSeen) // DB write not yet run
+        val initialAll = harness.viewModel.uiState.value.feedDirectoryRows.first() as FeedDirectoryRow.AllRow
+        assertEquals(3, initialAll.unreadCount) // d1 + d2 + pending-unseen d3
+
+        // 1. Confirm mark-read on folder cat_1 BEFORE advancing IO coroutines
+        harness.viewModel.requestMarkDirectoryScopeRead(
+            FeedMarkReadConfirmTarget.Folder(folderId = "cat_1", title = "Tech", unreadCount = 1),
+        )
+        harness.viewModel.confirmMarkDirectoryScopeRead()
+        val rowsAfterFirst = harness.viewModel.uiState.value.feedDirectoryRows
+        val folder1AfterFirst = rowsAfterFirst.filterIsInstance<FeedDirectoryRow.FolderRow>().first { it.folder.folderId == "cat_1" }
+        val allAfterFirst = rowsAfterFirst.first() as FeedDirectoryRow.AllRow
+        assertEquals(0, folder1AfterFirst.unreadCount)
+        assertEquals(2, allAfterFirst.unreadCount) // d2 + pending-unseen d3 remain
+
+        // 2. Immediately confirm mark-read on folder cat_2 BEFORE advancing IO -> union preserves cat_1 suppression
+        harness.viewModel.requestMarkDirectoryScopeRead(
+            FeedMarkReadConfirmTarget.Folder(folderId = "cat_2", title = "Design", unreadCount = 1),
+        )
+        harness.viewModel.confirmMarkDirectoryScopeRead()
+        val rowsAfterSecond = harness.viewModel.uiState.value.feedDirectoryRows
+        val folder1AfterSecond = rowsAfterSecond.filterIsInstance<FeedDirectoryRow.FolderRow>().first { it.folder.folderId == "cat_1" }
+        val folder2AfterSecond = rowsAfterSecond.filterIsInstance<FeedDirectoryRow.FolderRow>().first { it.folder.folderId == "cat_2" }
+        val allAfterSecond = rowsAfterSecond.first() as FeedDirectoryRow.AllRow
+        assertEquals(0, folder1AfterSecond.unreadCount)
+        assertEquals(0, folder2AfterSecond.unreadCount)
+        assertEquals(1, allAfterSecond.unreadCount) // only pending-unseen d3 remains
+
+        // 3. Immediately confirm mark-read on feed f3 (whose only unread item d3 is in pendingUnseenIds)
+        harness.viewModel.requestMarkDirectoryScopeRead(
+            FeedMarkReadConfirmTarget.Feed(feedId = "f3", title = "Blog Three", unreadCount = 1),
+        )
+        harness.viewModel.confirmMarkDirectoryScopeRead()
+        val rowsAfterThird = harness.viewModel.uiState.value.feedDirectoryRows
+        val feed3AfterThird = rowsAfterThird.filterIsInstance<FeedDirectoryRow.FeedRow>().first { it.feed.feedId == "f3" }
+        val allAfterThird = rowsAfterThird.first() as FeedDirectoryRow.AllRow
+        assertEquals(0, feed3AfterThird.unreadCount)
+        assertEquals(0, allAfterThird.unreadCount)
+
+        // Advance IO: all three docs committed seen and badges remain 0
+        advanceUntilIdle()
+        assertTrue(harness.documentDao.getById("d1")!!.isSeen)
+        assertTrue(harness.documentDao.getById("d2")!!.isSeen)
+        assertTrue(harness.documentDao.getById("d3")!!.isSeen)
+        val finalAll = harness.viewModel.uiState.value.feedDirectoryRows.first() as FeedDirectoryRow.AllRow
+        assertEquals(0, finalAll.unreadCount)
     }
 }

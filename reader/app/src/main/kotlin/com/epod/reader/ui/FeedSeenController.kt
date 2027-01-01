@@ -42,8 +42,12 @@ internal class FeedSeenController(
     var suppressedFeedUnseenIds: Set<String> = emptySet()
         private set
 
+    @Volatile
+    private var lastObservedUnseenIds: Set<String> = emptySet()
+
     private val inFlightLock = Any()
     private val inFlightUnseenCounts = mutableMapOf<String, Int>()
+    private val inFlightSuppressedCounts = mutableMapOf<String, Int>()
     private var feedSeenFlushJob: Job? = null
     private var pendingFeedSeenWriteJob: Job? = null
 
@@ -66,6 +70,35 @@ internal class FeedSeenController(
 
     private fun isUnseenWriteInFlight(docId: String): Boolean =
         synchronized(inFlightLock) { (inFlightUnseenCounts[docId] ?: 0) > 0 }
+
+    private fun incrementInFlightSuppressed(docIds: Collection<String>) {
+        if (docIds.isEmpty()) return
+        synchronized(inFlightLock) {
+            for (docId in docIds) {
+                inFlightSuppressedCounts[docId] = (inFlightSuppressedCounts[docId] ?: 0) + 1
+            }
+        }
+    }
+
+    private fun decrementInFlightSuppressedAndGetReleasable(docIds: Collection<String>): Set<String> {
+        if (docIds.isEmpty()) return emptySet()
+        return synchronized(inFlightLock) {
+            val releasable = HashSet<String>(docIds.size)
+            for (docId in docIds) {
+                val next = (inFlightSuppressedCounts[docId] ?: 0) - 1
+                if (next <= 0) {
+                    inFlightSuppressedCounts.remove(docId)
+                    releasable.add(docId)
+                } else {
+                    inFlightSuppressedCounts[docId] = next
+                }
+            }
+            releasable
+        }
+    }
+
+    private fun isSuppressedWriteInFlight(docId: String): Boolean =
+        synchronized(inFlightLock) { (inFlightSuppressedCounts[docId] ?: 0) > 0 }
 
     fun resolveFeedSlices(
         feedDocs: List<ReaderDocumentEntity>,
@@ -101,10 +134,17 @@ internal class FeedSeenController(
         } else {
             rawSeen.filterNot { it.id in pendingUnseen }
         }
-        if (suppressedIds.isNotEmpty() &&
-            allFeedDocs.none { it.id in suppressedIds && !it.isSeen }
-        ) {
-            suppressedFeedUnseenIds = emptySet()
+        val currentUnseenIds = allFeedDocs.mapNotNullTo(HashSet()) { doc ->
+            if (!doc.isSeen) doc.id else null
+        }
+        lastObservedUnseenIds = currentUnseenIds
+        if (suppressedIds.isNotEmpty()) {
+            val confirmedIds = suppressedIds.filterTo(HashSet()) { id ->
+                !isSuppressedWriteInFlight(id) && id !in currentUnseenIds
+            }
+            if (confirmedIds.isNotEmpty()) {
+                suppressedFeedUnseenIds = suppressedFeedUnseenIds - confirmedIds
+            }
         }
         val effectiveSessionSeen = if (suppressedIds.isNotEmpty()) {
             sessionSeen - suppressedIds
@@ -264,6 +304,56 @@ internal class FeedSeenController(
         }
     }
 
+    fun suppressAndMarkDirectoryScopeRead(
+        idsToMark: List<String>,
+        onOptimisticSuppress: () -> Unit,
+        onRollback: () -> Unit,
+    ) {
+        val batchIds = idsToMark.toSet()
+        if (batchIds.isEmpty()) return
+        _pendingUnseenIds.update { it - batchIds }
+        _sessionSeenIds.update { it - batchIds }
+        incrementInFlightSuppressed(batchIds)
+        suppressedFeedUnseenIds = suppressedFeedUnseenIds + batchIds
+        onOptimisticSuppress()
+
+        val previousWriteJob = pendingFeedSeenWriteJob
+        val markJob = scope.launch {
+            var writeSucceeded = false
+            var failedNonCancel = false
+            try {
+                previousWriteJob?.join()
+                syncCoordinator.markArticlesSeen(idsToMark, flushImmediately = true)
+                writeSucceeded = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                failedNonCancel = true
+            } finally {
+                val releasable = decrementInFlightSuppressedAndGetReleasable(batchIds)
+                if (failedNonCancel) {
+                    if (releasable.isNotEmpty()) {
+                        suppressedFeedUnseenIds = suppressedFeedUnseenIds - releasable
+                    }
+                    onRollback()
+                } else if (writeSucceeded) {
+                    val alreadyConfirmed = releasable.filterTo(HashSet()) { it !in lastObservedUnseenIds }
+                    if (alreadyConfirmed.isNotEmpty()) {
+                        suppressedFeedUnseenIds = suppressedFeedUnseenIds - alreadyConfirmed
+                    }
+                } else if (releasable.isNotEmpty()) {
+                    suppressedFeedUnseenIds = suppressedFeedUnseenIds - releasable
+                }
+            }
+        }
+        pendingFeedSeenWriteJob = markJob
+        markJob.invokeOnCompletion {
+            if (pendingFeedSeenWriteJob === markJob) {
+                pendingFeedSeenWriteJob = null
+            }
+        }
+    }
+
     fun clearFeedUnseenAndMarkIds(
         idsToMark: List<String>,
         prevFeedUnseen: List<ReaderDocumentEntity>,
@@ -286,33 +376,53 @@ internal class FeedSeenController(
         }
         if (suppressedSet.isNotEmpty()) {
             _pendingUnseenIds.update { it - suppressedSet }
+            incrementInFlightSuppressed(suppressedSet)
+            suppressedFeedUnseenIds = suppressedFeedUnseenIds + suppressedSet
         }
-        suppressedFeedUnseenIds = suppressedSet
+        val allSuppressed = suppressedFeedUnseenIds
         val remainingUnseen = if (suppressedSet.isEmpty()) {
             emptyList()
         } else {
-            prevFeedUnseen.filterNot { it.id in suppressedSet }
+            prevFeedUnseen.filterNot { it.id in allSuppressed }
         }
         _sessionSeenIds.value = emptySet()
         onOptimisticClear(remainingUnseen)
 
         val previousWriteJob = pendingFeedSeenWriteJob
         val clearJob = scope.launch {
+            var writeSucceeded = false
+            var failedNonCancel = false
             try {
                 previousWriteJob?.join()
                 if (idsToMark.isNotEmpty()) {
                     syncCoordinator.markArticlesSeen(idsToMark, flushImmediately = false)
                 }
+                writeSucceeded = true
                 syncCoordinator.flushOutbox()
-                if (idsToMark.isEmpty()) {
-                    suppressedFeedUnseenIds = emptySet()
-                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                suppressedFeedUnseenIds = emptySet()
-                _sessionSeenIds.update { it + prevSessionSeen }
-                onRollback(prevFeedUnseen, prevFeedUnseenPage, _sessionSeenIds.value, remainingUnseen)
+                failedNonCancel = true
+            } finally {
+                val releasable = decrementInFlightSuppressedAndGetReleasable(suppressedSet)
+                if (failedNonCancel) {
+                    if (releasable.isNotEmpty()) {
+                        suppressedFeedUnseenIds = suppressedFeedUnseenIds - releasable
+                    }
+                    _sessionSeenIds.update { it + prevSessionSeen }
+                    onRollback(prevFeedUnseen, prevFeedUnseenPage, _sessionSeenIds.value, remainingUnseen)
+                } else if (writeSucceeded) {
+                    val toRelease = if (idsToMark.isEmpty()) {
+                        releasable
+                    } else {
+                        releasable.filterTo(HashSet()) { it !in lastObservedUnseenIds }
+                    }
+                    if (toRelease.isNotEmpty()) {
+                        suppressedFeedUnseenIds = suppressedFeedUnseenIds - toRelease
+                    }
+                } else if (releasable.isNotEmpty()) {
+                    suppressedFeedUnseenIds = suppressedFeedUnseenIds - releasable
+                }
             }
         }
         pendingFeedSeenWriteJob = clearJob
@@ -382,8 +492,10 @@ internal class FeedSeenController(
         pendingFeedSeenWriteJob = null
         synchronized(inFlightLock) {
             inFlightUnseenCounts.clear()
+            inFlightSuppressedCounts.clear()
         }
         suppressedFeedUnseenIds = emptySet()
+        lastObservedUnseenIds = emptySet()
         _pendingUnseenIds.value = emptySet()
         _sessionSeenIds.value = emptySet()
     }

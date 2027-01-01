@@ -8,6 +8,7 @@ import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.SyncCycleCache
+import com.epod.reader.backends.common.validateFeedSubscribeUrl
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendCapabilities
@@ -1095,7 +1096,7 @@ internal class FeedbinBackend(
         return when (result) {
             is FeedbinCreateSubscriptionResult.MultipleChoices -> {
                 val choices = result.choices.mapNotNull { choice ->
-                    val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(choice.feedUrl) ?: return@mapNotNull null
+                    val cleanUrl = validateFeedSubscribeUrl(choice.feedUrl) ?: return@mapNotNull null
                     val title = PlainTextSanitizer.sanitizeSourceName(choice.title).ifBlank { cleanUrl }
                     DiscoveredFeed(feedUrl = cleanUrl, title = title)
                 }.distinctBy { it.feedUrl }

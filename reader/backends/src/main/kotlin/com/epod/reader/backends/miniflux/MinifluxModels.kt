@@ -44,24 +44,9 @@ internal data class MinifluxDiscoverResultDto(
 )
 
 @Serializable
-internal data class MinifluxCreateFeedRequest(
-    @SerialName("feed_url")
-    val feedUrl: String,
-    @SerialName("category_id")
-    val categoryId: Long? = null,
-)
-
-@Serializable
 internal data class MinifluxCreateFeedResponseDto(
     @SerialName("feed_id")
     val feedId: Long = 0L,
-)
-
-@Serializable
-internal data class MinifluxUpdateFeedMetadataRequest(
-    val title: String? = null,
-    @SerialName("category_id")
-    val categoryId: Long? = null,
 )
 
 @Serializable

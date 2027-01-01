@@ -5,6 +5,7 @@ import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.resolveExternalHttpUrl
+import com.epod.reader.backends.common.validateFeedSubscribeUrl
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendCapabilities
@@ -22,7 +23,6 @@ import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import java.util.Locale
 import kotlinx.serialization.encodeToString
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal class GReaderBackend(
     private val apiClient: GReaderApiClient,
@@ -494,11 +494,7 @@ internal class GReaderBackend(
         folderIds: List<String> = emptyList(),
         newFolderTitles: List<String> = emptyList(),
     ): SubscribeFeedResult {
-        val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(feedUrl)
-            ?.takeIf { candidate ->
-                candidate.toHttpUrlOrNull()?.host?.isNotBlank() == true &&
-                    runCatching { java.net.URI(candidate).host }.getOrNull()?.isNotBlank() == true
-            }
+        val cleanUrl = validateFeedSubscribeUrl(feedUrl)
             ?: throw BackendException.PermanentProtocol(400, "Enter a valid http(s) feed URL.")
         val quickAdd = apiClient.quickAddSubscription(account, cleanUrl)
         if (!quickAdd.error.isNullOrBlank()) {

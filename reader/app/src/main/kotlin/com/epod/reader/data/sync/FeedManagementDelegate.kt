@@ -7,6 +7,7 @@ import com.epod.reader.backends.api.capabilitiesFor
 import com.epod.reader.backends.auth.AccountStore
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.DiscoveredFeed
 import com.epod.reader.backends.model.FeedDirectorySnapshot
@@ -64,6 +65,7 @@ internal class FeedManagementDelegate(
 ) {
     private data class ResolvedFeedContext(
         val account: AccountRecord,
+        val capabilities: BackendCapabilities,
         val feedBackend: FeedBackend,
         val startEpoch: Long,
     )
@@ -78,7 +80,44 @@ internal class FeedManagementDelegate(
         val feedBackend = runCatching {
             backendRegistry.providerFor(account.provider).feedBackend()
         }.getOrNull() ?: return null
-        return ResolvedFeedContext(account = account, feedBackend = feedBackend, startEpoch = startEpoch)
+        return ResolvedFeedContext(
+            account = account,
+            capabilities = caps,
+            feedBackend = feedBackend,
+            startEpoch = startEpoch,
+        )
+    }
+
+    private suspend fun <T> executeLockedAction(
+        offline: T,
+        unsupported: T,
+        unauthorized: T,
+        failed: (String) -> T,
+        defaultErrorMessage: String,
+        requireCapability: (BackendCapabilities) -> Boolean = { true },
+        block: suspend (ResolvedFeedContext) -> T,
+    ): T {
+        if (!networkMonitor.isOnline) return offline
+        return feedSyncMutex.withLock {
+            val ctx = resolveContext() ?: return@withLock unsupported
+            if (!requireCapability(ctx.capabilities)) return@withLock unsupported
+            try {
+                block(ctx)
+            } catch (err: CancellationException) {
+                throw err
+            } catch (_: BackendException.Unauthorized) {
+                markNeedsReauthIfCurrent(TabSlot.FEED, ctx.startEpoch, ctx.account)
+                unauthorized
+            } catch (_: BackendException.Network) {
+                offline
+            } catch (_: IOException) {
+                offline
+            } catch (err: BackendException) {
+                failed(err.message.ifBlank { defaultErrorMessage })
+            } catch (err: Throwable) {
+                failed(err.message?.ifBlank { defaultErrorMessage } ?: defaultErrorMessage)
+            }
+        }
     }
 
     suspend fun subscribeFeed(
@@ -86,44 +125,35 @@ internal class FeedManagementDelegate(
         folderIds: List<String> = emptyList(),
         newFolderTitles: List<String> = emptyList(),
     ): FeedSubscribeActionResult = withContext(ioDispatcher) {
-        if (!networkMonitor.isOnline) return@withContext FeedSubscribeActionResult.Offline
-        val result = feedSyncMutex.withLock {
-            val ctx = resolveContext() ?: return@withLock FeedSubscribeActionResult.Unsupported
-            try {
-                when (
-                    val outcome = ctx.feedBackend.subscribeFeed(
-                        account = ctx.account,
-                        feedUrl = feedUrl,
-                        folderIds = folderIds,
-                        newFolderTitles = newFolderTitles,
-                    )
-                ) {
-                    is SubscribeFeedResult.MultipleChoices -> {
-                        FeedSubscribeActionResult.MultipleChoices(outcome.candidates)
-                    }
-                    is SubscribeFeedResult.Subscribed -> {
-                        outboxDbMutex.withLock {
-                            if (isTabValid(TabSlot.FEED, ctx.startEpoch, ctx.account.id)) {
-                                val snapshot = outcome.directorySnapshot
-                                if (snapshot != null) {
-                                    persistFeedDirectorySnapshotLocked(feedDirectoryDao, ctx.account.id.value, snapshot)
-                                }
+        val result = executeLockedAction(
+            offline = FeedSubscribeActionResult.Offline,
+            unsupported = FeedSubscribeActionResult.Unsupported,
+            unauthorized = FeedSubscribeActionResult.Unauthorized,
+            failed = FeedSubscribeActionResult::Failed,
+            defaultErrorMessage = "Unable to subscribe to feed.",
+        ) { ctx ->
+            when (
+                val outcome = ctx.feedBackend.subscribeFeed(
+                    account = ctx.account,
+                    feedUrl = feedUrl,
+                    folderIds = folderIds,
+                    newFolderTitles = newFolderTitles,
+                )
+            ) {
+                is SubscribeFeedResult.MultipleChoices -> {
+                    FeedSubscribeActionResult.MultipleChoices(outcome.candidates)
+                }
+                is SubscribeFeedResult.Subscribed -> {
+                    outboxDbMutex.withLock {
+                        if (isTabValid(TabSlot.FEED, ctx.startEpoch, ctx.account.id)) {
+                            val snapshot = outcome.directorySnapshot
+                            if (snapshot != null) {
+                                persistFeedDirectorySnapshotLocked(feedDirectoryDao, ctx.account.id.value, snapshot)
                             }
                         }
-                        FeedSubscribeActionResult.Subscribed(outcome.feed)
                     }
+                    FeedSubscribeActionResult.Subscribed(outcome.feed)
                 }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (_: BackendException.Unauthorized) {
-                markNeedsReauthIfCurrent(TabSlot.FEED, ctx.startEpoch, ctx.account)
-                FeedSubscribeActionResult.Unauthorized
-            } catch (err: BackendException) {
-                FeedSubscribeActionResult.Failed(err.message.ifBlank { "Unable to subscribe to feed." })
-            } catch (_: IOException) {
-                FeedSubscribeActionResult.Offline
-            } catch (err: Throwable) {
-                FeedSubscribeActionResult.Failed(err.message ?: "Unable to subscribe to feed.")
             }
         }
         if (result is FeedSubscribeActionResult.Subscribed) {
@@ -136,45 +166,36 @@ internal class FeedManagementDelegate(
         feedId: String,
         subscriptionId: String? = null,
     ): FeedManagementActionResult = withContext(ioDispatcher) {
-        if (!networkMonitor.isOnline) return@withContext FeedManagementActionResult.Offline
         var deletedDocIds: List<String> = emptyList()
-        val result = feedSyncMutex.withLock {
-            val ctx = resolveContext() ?: return@withLock FeedManagementActionResult.Unsupported
-            try {
-                val snapshot = ctx.feedBackend.unsubscribeFeed(
-                    account = ctx.account,
-                    feedId = feedId,
-                    subscriptionId = subscriptionId,
-                )
-                deletedDocIds = outboxDbMutex.withLock {
-                    if (!isTabValid(TabSlot.FEED, ctx.startEpoch, ctx.account.id)) {
-                        return@withLock emptyList()
-                    }
-                    if (snapshot != null) {
-                        persistFeedDirectorySnapshotLocked(feedDirectoryDao, ctx.account.id.value, snapshot)
-                    }
-                    val docIds = documentDao.getFeedDocIdsByFeedId(ctx.account.id.value, feedId)
-                    if (docIds.isNotEmpty()) {
-                        documentDao.deleteFeedDocsByFeedId(ctx.account.id.value, feedId)
-                        for (docId in docIds) {
-                            outboxDao.deleteByDocId(docId)
-                        }
-                    }
-                    docIds
+        val result = executeLockedAction(
+            offline = FeedManagementActionResult.Offline,
+            unsupported = FeedManagementActionResult.Unsupported,
+            unauthorized = FeedManagementActionResult.Unauthorized,
+            failed = FeedManagementActionResult::Failed,
+            defaultErrorMessage = "Unable to unsubscribe.",
+        ) { ctx ->
+            val snapshot = ctx.feedBackend.unsubscribeFeed(
+                account = ctx.account,
+                feedId = feedId,
+                subscriptionId = subscriptionId,
+            )
+            deletedDocIds = outboxDbMutex.withLock {
+                if (!isTabValid(TabSlot.FEED, ctx.startEpoch, ctx.account.id)) {
+                    return@withLock emptyList()
                 }
-                FeedManagementActionResult.Success
-            } catch (err: CancellationException) {
-                throw err
-            } catch (_: BackendException.Unauthorized) {
-                markNeedsReauthIfCurrent(TabSlot.FEED, ctx.startEpoch, ctx.account)
-                FeedManagementActionResult.Unauthorized
-            } catch (err: BackendException) {
-                FeedManagementActionResult.Failed(err.message.ifBlank { "Unable to unsubscribe." })
-            } catch (_: IOException) {
-                FeedManagementActionResult.Offline
-            } catch (err: Throwable) {
-                FeedManagementActionResult.Failed(err.message ?: "Unable to unsubscribe.")
+                if (snapshot != null) {
+                    persistFeedDirectorySnapshotLocked(feedDirectoryDao, ctx.account.id.value, snapshot)
+                }
+                val docIds = documentDao.getFeedDocIdsByFeedId(ctx.account.id.value, feedId)
+                if (docIds.isNotEmpty()) {
+                    documentDao.deleteFeedDocsByFeedId(ctx.account.id.value, feedId)
+                    for (docId in docIds) {
+                        outboxDao.deleteByDocId(docId)
+                    }
+                }
+                docIds
             }
+            FeedManagementActionResult.Success
         }
         for (docId in deletedDocIds) {
             downloadManager.deleteDocumentLocalFilesIf(docId) {
@@ -191,79 +212,60 @@ internal class FeedManagementDelegate(
         targetFolderIds: List<String>? = null,
         newFolderTitles: List<String> = emptyList(),
     ): FeedManagementActionResult = withContext(ioDispatcher) {
-        if (!networkMonitor.isOnline) return@withContext FeedManagementActionResult.Offline
-        feedSyncMutex.withLock {
-            val ctx = resolveContext() ?: return@withLock FeedManagementActionResult.Unsupported
-            try {
-                val snapshot = ctx.feedBackend.updateFeed(
-                    account = ctx.account,
-                    feedId = feedId,
-                    subscriptionId = subscriptionId,
-                    newTitle = newTitle,
-                    targetFolderIds = targetFolderIds,
-                    newFolderTitles = newFolderTitles,
-                )
-                val cleanTitle = newTitle?.trim()?.takeIf { it.isNotEmpty() }
-                outboxDbMutex.withLock {
-                    if (isTabValid(TabSlot.FEED, ctx.startEpoch, ctx.account.id)) {
-                        if (snapshot != null) {
-                            persistFeedDirectorySnapshotLocked(feedDirectoryDao, ctx.account.id.value, snapshot)
-                        }
-                        if (cleanTitle != null) {
-                            documentDao.updateFeedSourceName(ctx.account.id.value, feedId, cleanTitle)
-                        }
+        executeLockedAction(
+            offline = FeedManagementActionResult.Offline,
+            unsupported = FeedManagementActionResult.Unsupported,
+            unauthorized = FeedManagementActionResult.Unauthorized,
+            failed = FeedManagementActionResult::Failed,
+            defaultErrorMessage = "Unable to update feed.",
+        ) { ctx ->
+            val snapshot = ctx.feedBackend.updateFeed(
+                account = ctx.account,
+                feedId = feedId,
+                subscriptionId = subscriptionId,
+                newTitle = newTitle,
+                targetFolderIds = targetFolderIds,
+                newFolderTitles = newFolderTitles,
+            )
+            val cleanTitle = newTitle?.trim()?.takeIf { it.isNotEmpty() }
+            outboxDbMutex.withLock {
+                if (isTabValid(TabSlot.FEED, ctx.startEpoch, ctx.account.id)) {
+                    if (snapshot != null) {
+                        persistFeedDirectorySnapshotLocked(feedDirectoryDao, ctx.account.id.value, snapshot)
+                    }
+                    if (cleanTitle != null) {
+                        documentDao.updateFeedSourceName(ctx.account.id.value, feedId, cleanTitle)
                     }
                 }
-                FeedManagementActionResult.Success
-            } catch (err: CancellationException) {
-                throw err
-            } catch (_: BackendException.Unauthorized) {
-                markNeedsReauthIfCurrent(TabSlot.FEED, ctx.startEpoch, ctx.account)
-                FeedManagementActionResult.Unauthorized
-            } catch (err: BackendException) {
-                FeedManagementActionResult.Failed(err.message.ifBlank { "Unable to update feed." })
-            } catch (_: IOException) {
-                FeedManagementActionResult.Offline
-            } catch (err: Throwable) {
-                FeedManagementActionResult.Failed(err.message ?: "Unable to update feed.")
             }
+            FeedManagementActionResult.Success
         }
     }
 
     suspend fun createFolder(title: String): FeedFolderCreateResult = withContext(ioDispatcher) {
-        if (!networkMonitor.isOnline) return@withContext FeedFolderCreateResult.Offline
-        feedSyncMutex.withLock {
-            val ctx = resolveContext() ?: return@withLock FeedFolderCreateResult.Unsupported
-            val caps = backendRegistry.capabilitiesFor(ctx.account, TabSlot.FEED)
-            if (!caps.supportsStandaloneFolderCreation) return@withLock FeedFolderCreateResult.Unsupported
-            try {
-                val created = ctx.feedBackend.createFolder(ctx.account, title)
-                outboxDbMutex.withLock {
-                    if (isTabValid(TabSlot.FEED, ctx.startEpoch, ctx.account.id)) {
-                        feedDirectoryDao?.upsertFolders(
-                            listOf(
-                                FeedFolderEntity(
-                                    accountId = ctx.account.id.value,
-                                    folderId = created.folderId,
-                                    title = created.title,
-                                ),
+        executeLockedAction(
+            offline = FeedFolderCreateResult.Offline,
+            unsupported = FeedFolderCreateResult.Unsupported,
+            unauthorized = FeedFolderCreateResult.Unauthorized,
+            failed = FeedFolderCreateResult::Failed,
+            defaultErrorMessage = "Unable to create folder.",
+            requireCapability = { it.supportsStandaloneFolderCreation },
+        ) { ctx ->
+            val created = ctx.feedBackend.createFolder(ctx.account, title)
+            outboxDbMutex.withLock {
+                if (isTabValid(TabSlot.FEED, ctx.startEpoch, ctx.account.id)) {
+                    feedDirectoryDao?.upsertFolders(
+                        listOf(
+                            FeedFolderEntity(
+                                accountId = ctx.account.id.value,
+                                folderId = created.folderId,
+                                title = created.title,
                             ),
-                        )
-                    }
+                        ),
+                    )
                 }
-                FeedFolderCreateResult.Created(created)
-            } catch (err: CancellationException) {
-                throw err
-            } catch (_: BackendException.Unauthorized) {
-                markNeedsReauthIfCurrent(TabSlot.FEED, ctx.startEpoch, ctx.account)
-                FeedFolderCreateResult.Unauthorized
-            } catch (err: BackendException) {
-                FeedFolderCreateResult.Failed(err.message.ifBlank { "Unable to create folder." })
-            } catch (_: IOException) {
-                FeedFolderCreateResult.Offline
-            } catch (err: Throwable) {
-                FeedFolderCreateResult.Failed(err.message ?: "Unable to create folder.")
             }
+            FeedFolderCreateResult.Created(created)
         }
     }
 
@@ -271,33 +273,24 @@ internal class FeedManagementDelegate(
         folderId: String,
         newTitle: String,
     ): FeedManagementActionResult = withContext(ioDispatcher) {
-        if (!networkMonitor.isOnline) return@withContext FeedManagementActionResult.Offline
-        feedSyncMutex.withLock {
-            val ctx = resolveContext() ?: return@withLock FeedManagementActionResult.Unsupported
-            try {
-                val snapshot = ctx.feedBackend.renameFolder(
-                    account = ctx.account,
-                    folderId = folderId,
-                    newTitle = newTitle,
-                )
-                outboxDbMutex.withLock {
-                    if (isTabValid(TabSlot.FEED, ctx.startEpoch, ctx.account.id) && snapshot != null) {
-                        persistFeedDirectorySnapshotLocked(feedDirectoryDao, ctx.account.id.value, snapshot)
-                    }
+        executeLockedAction(
+            offline = FeedManagementActionResult.Offline,
+            unsupported = FeedManagementActionResult.Unsupported,
+            unauthorized = FeedManagementActionResult.Unauthorized,
+            failed = FeedManagementActionResult::Failed,
+            defaultErrorMessage = "Unable to rename folder.",
+        ) { ctx ->
+            val snapshot = ctx.feedBackend.renameFolder(
+                account = ctx.account,
+                folderId = folderId,
+                newTitle = newTitle,
+            )
+            outboxDbMutex.withLock {
+                if (isTabValid(TabSlot.FEED, ctx.startEpoch, ctx.account.id) && snapshot != null) {
+                    persistFeedDirectorySnapshotLocked(feedDirectoryDao, ctx.account.id.value, snapshot)
                 }
-                FeedManagementActionResult.Success
-            } catch (err: CancellationException) {
-                throw err
-            } catch (_: BackendException.Unauthorized) {
-                markNeedsReauthIfCurrent(TabSlot.FEED, ctx.startEpoch, ctx.account)
-                FeedManagementActionResult.Unauthorized
-            } catch (err: BackendException) {
-                FeedManagementActionResult.Failed(err.message.ifBlank { "Unable to rename folder." })
-            } catch (_: IOException) {
-                FeedManagementActionResult.Offline
-            } catch (err: Throwable) {
-                FeedManagementActionResult.Failed(err.message ?: "Unable to rename folder.")
             }
+            FeedManagementActionResult.Success
         }
     }
 
@@ -305,33 +298,24 @@ internal class FeedManagementDelegate(
         folderId: String,
         moveFeedsToFolderId: String? = null,
     ): FeedManagementActionResult = withContext(ioDispatcher) {
-        if (!networkMonitor.isOnline) return@withContext FeedManagementActionResult.Offline
-        feedSyncMutex.withLock {
-            val ctx = resolveContext() ?: return@withLock FeedManagementActionResult.Unsupported
-            try {
-                val snapshot = ctx.feedBackend.deleteFolder(
-                    account = ctx.account,
-                    folderId = folderId,
-                    moveFeedsToFolderId = moveFeedsToFolderId,
-                )
-                outboxDbMutex.withLock {
-                    if (isTabValid(TabSlot.FEED, ctx.startEpoch, ctx.account.id) && snapshot != null) {
-                        persistFeedDirectorySnapshotLocked(feedDirectoryDao, ctx.account.id.value, snapshot)
-                    }
+        executeLockedAction(
+            offline = FeedManagementActionResult.Offline,
+            unsupported = FeedManagementActionResult.Unsupported,
+            unauthorized = FeedManagementActionResult.Unauthorized,
+            failed = FeedManagementActionResult::Failed,
+            defaultErrorMessage = "Unable to delete folder.",
+        ) { ctx ->
+            val snapshot = ctx.feedBackend.deleteFolder(
+                account = ctx.account,
+                folderId = folderId,
+                moveFeedsToFolderId = moveFeedsToFolderId,
+            )
+            outboxDbMutex.withLock {
+                if (isTabValid(TabSlot.FEED, ctx.startEpoch, ctx.account.id) && snapshot != null) {
+                    persistFeedDirectorySnapshotLocked(feedDirectoryDao, ctx.account.id.value, snapshot)
                 }
-                FeedManagementActionResult.Success
-            } catch (err: CancellationException) {
-                throw err
-            } catch (_: BackendException.Unauthorized) {
-                markNeedsReauthIfCurrent(TabSlot.FEED, ctx.startEpoch, ctx.account)
-                FeedManagementActionResult.Unauthorized
-            } catch (err: BackendException) {
-                FeedManagementActionResult.Failed(err.message.ifBlank { "Unable to delete folder." })
-            } catch (_: IOException) {
-                FeedManagementActionResult.Offline
-            } catch (err: Throwable) {
-                FeedManagementActionResult.Failed(err.message ?: "Unable to delete folder.")
             }
+            FeedManagementActionResult.Success
         }
     }
 }

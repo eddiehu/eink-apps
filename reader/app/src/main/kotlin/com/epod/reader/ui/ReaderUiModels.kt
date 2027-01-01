@@ -651,9 +651,8 @@ internal fun resolveFeedToLaterPlan(
 
 internal data class FeedPartitionSnapshot(
     val feedDocs: List<ReaderDocumentEntity>,
-    val feedUnseen: List<ReaderDocumentEntity>,
-    val feedSeen: List<ReaderDocumentEntity>,
     val sessionSeenIds: Set<String>,
+    val pendingUnseenIds: Set<String> = emptySet(),
 )
 
 internal data class LibrarySnapshot(

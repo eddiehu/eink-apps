@@ -272,8 +272,16 @@ class ReaderViewModel(
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
     val syncProgressFlow: StateFlow<SyncProgress> = syncCoordinator.syncProgressFlow
 
+    private data class AppliedFeedSnapshotKey(
+        val feedDocs: List<ReaderDocumentEntity>,
+        val sessionSeenIds: Set<String>,
+        val pendingUnseenIds: Set<String>,
+        val suppressedIds: Set<String>,
+    )
+
     @Volatile
     private var deferredLibrarySnapshot: LibrarySnapshot? = null
+    private var lastAppliedFeedSnapshotKey: AppliedFeedSnapshotKey? = null
     private val homeScrollStore = HomeScrollPositionStore()
     private var homeToastJob: Job? = null
     private var readerToastJob: Job? = null
@@ -739,22 +747,10 @@ class ReaderViewModel(
                             feedSeenController.sessionSeenIdsFlow,
                             feedSeenController.pendingUnseenIdsFlow,
                         ) { feedDocs, sessionSeen, pendingUnseen ->
-                            val effectiveFeedDocs = if (pendingUnseen.isEmpty()) {
-                                feedDocs
-                            } else {
-                                feedDocs.map { doc ->
-                                    if (doc.id in pendingUnseen && doc.isSeen) doc.copy(isSeen = false) else doc
-                                }
-                            }
-                            val (feedUnseen, feedSeen) = HomePaginationHelper.partitionFeedArticles(
-                                feedDocs = effectiveFeedDocs,
-                                sessionSeenIds = sessionSeen,
-                            )
                             FeedPartitionSnapshot(
                                 feedDocs = feedDocs,
-                                feedUnseen = feedUnseen,
-                                feedSeen = feedSeen,
                                 sessionSeenIds = sessionSeen,
+                                pendingUnseenIds = pendingUnseen,
                             )
                         }
                             .flowOn(defaultDispatcher)
@@ -782,12 +778,6 @@ class ReaderViewModel(
                         if (cur.route.isDocumentSessionRoute()) {
                             return@update cur
                         }
-                        val resolvedFeed = feedSeenController.resolveFeedSlices(
-                            feedDocs = snap.feedPartition.feedDocs,
-                            rawUnseen = snap.feedPartition.feedUnseen,
-                            rawSeen = snap.feedPartition.feedSeen,
-                            sessionSeen = snap.feedPartition.sessionSeenIds,
-                        )
                         val rawCandidateActiveDoc = cur.activeDoc?.let { active ->
                             snap.later.firstOrNull { it.id == active.id }
                                 ?: snap.feedPartition.feedDocs.firstOrNull { it.id == active.id }
@@ -805,7 +795,6 @@ class ReaderViewModel(
                                 downloads = cur.activeDownloads,
                                 syncing = cur.isSyncing,
                             ),
-                            resolvedFeed = resolvedFeed,
                             updatedActiveDoc = candidateActiveDoc,
                         )
                     }
@@ -966,12 +955,6 @@ class ReaderViewModel(
     private fun applyLibrarySnapshot(
         cur: ReaderUiState,
         snap: LibrarySnapshot,
-        resolvedFeed: ResolvedFeedSlices = feedSeenController.resolveFeedSlices(
-            feedDocs = snap.feedPartition.feedDocs,
-            rawUnseen = snap.feedPartition.feedUnseen,
-            rawSeen = snap.feedPartition.feedSeen,
-            sessionSeen = snap.feedPartition.sessionSeenIds,
-        ),
         updatedActiveDoc: ReaderDocumentEntity? = cur.activeDoc,
     ): ReaderUiState {
         val effectiveLater = favoriteMutationQueue.applyOverrides(snap.later)
@@ -985,33 +968,60 @@ class ReaderViewModel(
         val orderedLater = HomePaginationHelper.orderLaterArticles(effectiveLater, nextContinueLater)
         val laterUnchanged = orderedLater == cur.laterArticles &&
             nextContinueLater == cur.continueReadingLaterArticle
-        val updated = homeFeedDirectoryHelper.recomputeFeedProjection(
-            state = cur.copy(
-                laterArticles = if (laterUnchanged) cur.laterArticles else orderedLater,
-                archiveArticles = effectiveArchive,
-                books = if (booksUnchanged) cur.books else effectiveBooks,
-                continueReadingLaterArticle = if (laterUnchanged) cur.continueReadingLaterArticle else nextContinueLater,
-                activeDownloads = snap.downloads,
-                isSyncing = snap.syncing,
-                activeDoc = updatedActiveDoc,
-            ),
-            allFeedDocs = snap.feedPartition.feedDocs,
-            sessionSeenIds = resolvedFeed.effectiveSessionSeen,
+        val baseState = cur.copy(
+            laterArticles = if (laterUnchanged) cur.laterArticles else orderedLater,
+            archiveArticles = effectiveArchive,
+            books = if (booksUnchanged) cur.books else effectiveBooks,
+            continueReadingLaterArticle = if (laterUnchanged) cur.continueReadingLaterArticle else nextContinueLater,
+            activeDownloads = snap.downloads,
+            isSyncing = snap.syncing,
+            activeDoc = updatedActiveDoc,
         )
         val withOrganized = if (booksUnchanged) {
-            updated.withResolvedReaderModes()
+            baseState.withResolvedReaderModes()
         } else {
-            updated.withOrganizedBooks(effectiveBooks).withResolvedReaderModes()
+            baseState.withOrganizedBooks(effectiveBooks).withResolvedReaderModes()
         }
-        val paginatedClamped = HomePaginationHelper.clampAllPages(
-            state = withOrganized,
-            feedUnseenCount = withOrganized.feedUnseenArticles.size,
-            feedSeenCount = withOrganized.feedSeenArticles.size,
-            laterCount = orderedLater.size,
-            archiveCount = effectiveArchive.size,
-            booksCount = withOrganized.organizedBooks.size,
-            feedDirectoryCount = withOrganized.feedDirectoryRows.size,
+        val suppressedIds = feedSeenController.suppressedFeedUnseenIds
+        val feedSnapshotKey = AppliedFeedSnapshotKey(
+            feedDocs = snap.feedPartition.feedDocs,
+            sessionSeenIds = snap.feedPartition.sessionSeenIds,
+            pendingUnseenIds = snap.feedPartition.pendingUnseenIds,
+            suppressedIds = suppressedIds,
         )
+        val expectedSessionSeen = if (suppressedIds.isEmpty()) {
+            snap.feedPartition.sessionSeenIds
+        } else {
+            snap.feedPartition.sessionSeenIds - suppressedIds
+        }
+        val feedInputsUnchanged = lastAppliedFeedSnapshotKey == feedSnapshotKey &&
+            cur.allFeedArticles == snap.feedPartition.feedDocs &&
+            cur.sessionSeenIds == expectedSessionSeen &&
+            (!cur.feedCapabilities.supportsFeedDirectory || cur.feedDirectoryRows.isNotEmpty())
+        val paginatedClamped = if (feedInputsUnchanged) {
+            HomePaginationHelper.clampAllPages(
+                state = withOrganized,
+                feedUnseenCount = withOrganized.feedUnseenArticles.size,
+                feedSeenCount = withOrganized.feedSeenArticles.size,
+                laterCount = orderedLater.size,
+                archiveCount = effectiveArchive.size,
+                booksCount = withOrganized.organizedBooks.size,
+                feedDirectoryCount = withOrganized.feedDirectoryRows.size,
+            )
+        } else {
+            val projected = homeFeedDirectoryHelper.recomputeFeedProjection(
+                state = withOrganized,
+                allFeedDocs = snap.feedPartition.feedDocs,
+                sessionSeenIds = snap.feedPartition.sessionSeenIds,
+            )
+            lastAppliedFeedSnapshotKey = AppliedFeedSnapshotKey(
+                feedDocs = snap.feedPartition.feedDocs,
+                sessionSeenIds = snap.feedPartition.sessionSeenIds,
+                pendingUnseenIds = feedSeenController.pendingUnseenIdsFlow.value,
+                suppressedIds = feedSeenController.suppressedFeedUnseenIds,
+            )
+            projected
+        }
         return if (updatedActiveDoc != null) {
             documentOpenHelper.withFeedAutoFullTextFlags(paginatedClamped, doc = updatedActiveDoc)
         } else {
@@ -1220,6 +1230,7 @@ class ReaderViewModel(
         favoriteMutationQueue.cancelForTab(tab)
         if (tab == TabSlot.FEED) {
             feedSeenController.cancelAndClearOnSignOut()
+            lastAppliedFeedSnapshotKey = null
             feedLoadMoreJob?.cancel()
             feedLoadMoreJob = null
         } else if (tab == TabSlot.LATER) {
@@ -1518,8 +1529,17 @@ class ReaderViewModel(
                 _uiState.update { cur ->
                     val updatedDirectoryRows = if (cur.feedCapabilities.supportsFeedDirectory) {
                         val suppressed = feedSeenController.suppressedFeedUnseenIds
-                        val effectiveDocs = cur.allFeedArticles.map { doc ->
-                            if (doc.id in suppressed && !doc.isSeen) doc.copy(isSeen = true) else doc
+                        val pendingUnseen = feedSeenController.pendingUnseenIdsFlow.value
+                        val effectiveDocs = if (suppressed.isEmpty() && pendingUnseen.isEmpty()) {
+                            cur.allFeedArticles
+                        } else {
+                            cur.allFeedArticles.map { doc ->
+                                when {
+                                    doc.id in pendingUnseen && doc.isSeen -> doc.copy(isSeen = false)
+                                    doc.id in suppressed && !doc.isSeen -> doc.copy(isSeen = true)
+                                    else -> doc
+                                }
+                            }
                         }
                         FeedDirectoryOrganizer.buildRows(
                             folders = cur.feedFolders,
@@ -1554,12 +1574,25 @@ class ReaderViewModel(
                         cur.copy(sessionSeenIds = restoredSessionSeen)
                     }
                     if (base.feedCapabilities.supportsFeedDirectory) {
+                        val suppressed = feedSeenController.suppressedFeedUnseenIds
+                        val pendingUnseen = feedSeenController.pendingUnseenIdsFlow.value
+                        val effectiveDocs = if (suppressed.isEmpty() && pendingUnseen.isEmpty()) {
+                            base.allFeedArticles
+                        } else {
+                            base.allFeedArticles.map { doc ->
+                                when {
+                                    doc.id in pendingUnseen && doc.isSeen -> doc.copy(isSeen = false)
+                                    doc.id in suppressed && !doc.isSeen -> doc.copy(isSeen = true)
+                                    else -> doc
+                                }
+                            }
+                        }
                         base.copy(
                             feedDirectoryRows = FeedDirectoryOrganizer.buildRows(
                                 folders = base.feedFolders,
                                 subscriptions = base.feedSubscriptions,
                                 memberships = base.feedFolderMemberships,
-                                feedDocs = base.allFeedArticles,
+                                feedDocs = effectiveDocs,
                                 sessionSeenIds = restoredSessionSeen,
                                 expandedFolderIds = base.feedExpandedFolderIds,
                                 hideReadFeeds = base.feedHideReadFeeds,

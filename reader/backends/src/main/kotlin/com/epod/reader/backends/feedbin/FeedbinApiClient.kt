@@ -11,6 +11,7 @@ import com.epod.reader.backends.common.mapHttpError as mapCommonHttpError
 import com.epod.reader.backends.common.mapStandardHttpError
 import com.epod.reader.backends.common.readResponseBodyOrThrow
 import com.epod.reader.backends.common.throwHttpError
+import com.epod.reader.backends.common.validateFeedSubscribeUrl
 import com.epod.reader.backends.common.withSameOriginTag
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
@@ -122,8 +123,7 @@ internal class FeedbinApiClient(
         account: AccountRecord,
         feedUrl: String,
     ): FeedbinCreateSubscriptionResult = withContext(ioDispatcher) {
-        val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(feedUrl)
-            ?.takeIf { it.toHttpUrlOrNull()?.host?.isNotBlank() == true }
+        val cleanUrl = validateFeedSubscribeUrl(feedUrl)
             ?: throw BackendException.PermanentProtocol(400, "Enter a valid http(s) feed URL.")
         val url = "$normalizedBaseUrl/v2/subscriptions.json".toHttpUrl()
         val jsonBody = SharedJson.json.encodeToString(FeedbinCreateSubscriptionRequest(cleanUrl))

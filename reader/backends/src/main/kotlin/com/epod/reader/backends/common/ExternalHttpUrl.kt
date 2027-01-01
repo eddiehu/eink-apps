@@ -9,6 +9,18 @@ private const val MAX_EXTERNAL_HTTP_URL_CHARS = 2048
 private val SCHEME_PREFIX_REGEX = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
 
 /**
+ * Validates a feed subscription or discovery URL, requiring a sanitized `http`/`https` URL
+ * with a non-blank host accepted by both OkHttp [HttpUrl] and [URI] (rejecting malformed
+ * slash-collapsing inputs such as `https:///path` and `https:////example.com`).
+ */
+fun validateFeedSubscribeUrl(rawUrl: String?): String? =
+    PlainTextSanitizer.sanitizeHttpUrl(rawUrl)
+        ?.takeIf { candidate ->
+            candidate.toHttpUrlOrNull()?.host?.isNotBlank() == true &&
+                runCatching { URI(candidate).host }.getOrNull()?.isNotBlank() == true
+        }
+
+/**
  * Validates and resolves [rawHref] (optionally against [baseUrl]) to an ASCII `http`/`https` URL.
  * Rejects blank inputs, `#...` fragment-only links, unsafe schemes (`javascript:`, `data:`, etc.),
  * control characters, missing hosts, and URLs exceeding 2048 characters.
