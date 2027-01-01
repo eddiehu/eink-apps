@@ -117,6 +117,7 @@ internal fun BooksSortAndViewSheet(
                             BookViewMode.entries.getOrNull(idx)?.let(onSelectViewMode)
                         },
                         minHeight = 36.dp,
+                        horizontalPadding = 4.dp,
                         maxLines = 1,
                         textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                         modifier = Modifier.fillMaxWidth(),

@@ -63,6 +63,7 @@ import com.epod.reader.data.BookLibraryOrganizer
 import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
 import com.epod.reader.data.BookStatus
+import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
@@ -88,6 +89,8 @@ import com.epod.reader.engine.TableRow
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.screens.BookDetailsSheet
 import com.epod.reader.ui.screens.BooksSixRowListPage
+import com.epod.reader.ui.screens.BooksSortAndViewSheet
+import com.epod.reader.ui.screens.BooksThreeByTwoGridPage
 import com.epod.reader.ui.screens.BooksTwoByTwoGridPage
 import com.epod.reader.ui.screens.FinalPageInlineActionBar
 import com.epod.reader.ui.screens.FormattingSheet
@@ -1711,6 +1714,122 @@ class ReaderUiInteractionTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("View series One Book Saga, 1 books").assertDoesNotExist()
         composeRule.onNodeWithText("#1", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun `BooksSortAndViewSheet exposes 3-Grid, 2-Grid, and List view toggles`() {
+        val selectedModes = mutableListOf<BookViewMode>()
+        var currentMode by mutableStateOf(BookViewMode.GRID)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkPickerHost {
+                    BooksSortAndViewSheet(
+                        sortOption = BookSortOption.RECENT_ACTIVITY,
+                        viewMode = currentMode,
+                        pinReadingFirst = true,
+                        stackSeries = true,
+                        onSelectSortOption = {},
+                        onSelectViewMode = { mode ->
+                            selectedModes += mode
+                            currentMode = mode
+                        },
+                        onSetPinReadingFirst = {},
+                        onSetStackSeries = {},
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        val threeGridNode = composeRule.onNodeWithText("3-Grid")
+        val twoGridNode = composeRule.onNodeWithText("2-Grid")
+        val listNode = composeRule.onNodeWithText("List")
+        threeGridNode.assertIsDisplayed()
+        twoGridNode.assertIsDisplayed()
+        listNode.assertIsDisplayed()
+
+        assertTrue(threeGridNode.getBoundsInRoot().right <= twoGridNode.getBoundsInRoot().left + 2.dp)
+        assertTrue(twoGridNode.getBoundsInRoot().right <= listNode.getBoundsInRoot().left + 2.dp)
+
+        threeGridNode.performClick()
+        listNode.performClick()
+        twoGridNode.performClick()
+        assertEquals(listOf(BookViewMode.GRID_3, BookViewMode.LIST, BookViewMode.GRID), selectedModes)
+    }
+
+    @Test
+    fun `BooksThreeByTwoGridPage renders 6 items cleanly at 140pct scale and isolates Continue Reading series badge tap`() {
+        val continueBook = ReaderDocumentEntity(
+            id = "cr_3grid",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Caliban's War",
+            author = "James S. A. Corey",
+            seriesName = "The Expanse",
+            seriesIndex = 2f,
+            readingProgress = 0.42f,
+            isDownloaded = true,
+        )
+        val extraBooks = (1..5).map { idx ->
+            BookLibraryItem.SingleBook(
+                book = ReaderDocumentEntity(
+                    id = "b_3grid_$idx",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "want_to_read",
+                    title = "Book Title $idx",
+                    author = "Author $idx",
+                    readingProgress = idx * 0.15f,
+                    isDownloaded = true,
+                ),
+            )
+        }
+        val openedDocs = mutableListOf<String>()
+        val openedSeries = mutableListOf<String>()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                Box(modifier = Modifier.width(320.dp).height(437.dp)) {
+                    BooksThreeByTwoGridPage(
+                        items = listOf(
+                            BookLibraryItem.SingleBook(
+                                book = continueBook,
+                                seriesKey = "the expanse",
+                                seriesTotalCount = 3,
+                            ),
+                        ) + extraBooks,
+                        nonEInkMode = false,
+                        activeDownloads = emptySet(),
+                        continueReadingBookId = continueBook.id,
+                        onOpenDocument = { openedDocs += it.id },
+                        onOpenSeriesStack = { openedSeries += it },
+                        onOpenBookDetails = {},
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    )
+                }
+            }
+        }
+
+        val bars = composeRule.onAllNodesWithTag("book_grid_progress_bar", useUnmergedTree = true)
+        assertEquals(6, bars.fetchSemanticsNodes().size)
+        val seriesBadge = composeRule.onNodeWithContentDescription("View series The Expanse, 3 books")
+        seriesBadge.assertIsDisplayed()
+        val badgeBounds = seriesBadge.getUnclippedBoundsInRoot()
+        val continueStripBounds = composeRule.onNodeWithText("CONTINUE", useUnmergedTree = true).getBoundsInRoot()
+        assertTrue(
+            "Expected series badge above CONTINUE strip in 3-grid",
+            badgeBounds.bottom <= continueStripBounds.top,
+        )
+
+        seriesBadge.performClick()
+        assertEquals(listOf("the expanse"), openedSeries)
+        assertTrue(openedDocs.isEmpty())
+
+        composeRule.onNodeWithContentDescription("Book Title 5").performClick()
+        assertEquals(listOf("b_3grid_5"), openedDocs)
     }
 
     @Test

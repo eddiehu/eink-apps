@@ -85,8 +85,12 @@ enum class BookSortOption(val label: String) {
 }
 
 enum class BookViewMode(val label: String) {
-    GRID("Grid"),
+    GRID_3("3-Grid"),
+    GRID("2-Grid"),
     LIST("List");
+
+    val isGrid: Boolean
+        get() = this == GRID_3 || this == GRID
 
     companion object {
         fun fromStorageKey(raw: String?): BookViewMode =

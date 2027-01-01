@@ -67,6 +67,69 @@ internal fun BooksTwoByTwoGridPage(
     loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
     continueReadingBookId: String? = null,
 ) {
+    BooksGridPage(
+        items = items,
+        columns = 2,
+        rows = 2,
+        compact = false,
+        nonEInkMode = nonEInkMode,
+        activeDownloads = activeDownloads,
+        onOpenDocument = onOpenDocument,
+        onOpenSeriesStack = onOpenSeriesStack,
+        onOpenBookDetails = onOpenBookDetails,
+        peekCachedCover = peekCachedCover,
+        loadCoverBitmap = loadCoverBitmap,
+        continueReadingBookId = continueReadingBookId,
+    )
+}
+
+@Composable
+internal fun BooksThreeByTwoGridPage(
+    items: List<BookLibraryItem>,
+    nonEInkMode: Boolean,
+    activeDownloads: Set<String>,
+    onOpenDocument: (ReaderDocumentEntity) -> Unit,
+    onOpenSeriesStack: (String) -> Unit,
+    onOpenBookDetails: (String) -> Unit,
+    peekCachedCover: (String) -> Bitmap?,
+    loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
+    continueReadingBookId: String? = null,
+) {
+    BooksGridPage(
+        items = items,
+        columns = 3,
+        rows = 2,
+        compact = true,
+        nonEInkMode = nonEInkMode,
+        activeDownloads = activeDownloads,
+        onOpenDocument = onOpenDocument,
+        onOpenSeriesStack = onOpenSeriesStack,
+        onOpenBookDetails = onOpenBookDetails,
+        peekCachedCover = peekCachedCover,
+        loadCoverBitmap = loadCoverBitmap,
+        continueReadingBookId = continueReadingBookId,
+    )
+}
+
+@Composable
+private fun BooksGridPage(
+    items: List<BookLibraryItem>,
+    columns: Int,
+    rows: Int,
+    compact: Boolean,
+    nonEInkMode: Boolean,
+    activeDownloads: Set<String>,
+    onOpenDocument: (ReaderDocumentEntity) -> Unit,
+    onOpenSeriesStack: (String) -> Unit,
+    onOpenBookDetails: (String) -> Unit,
+    peekCachedCover: (String) -> Bitmap?,
+    loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
+    continueReadingBookId: String? = null,
+) {
+    val horizPad = if (compact) 8.dp else 10.dp
+    val colSpacing = if (compact) 8.dp else 10.dp
+    val landscapeCols = columns * rows
+    val landscapeSpacing = if (compact) 6.dp else 10.dp
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useSingleRow = shouldUseCompactLandscapeBookRow(
             maxWidthDp = maxWidth.value,
@@ -76,10 +139,10 @@ internal fun BooksTwoByTwoGridPage(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = horizPad, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(landscapeSpacing),
             ) {
-                for (colIdx in 0 until 4) {
+                for (colIdx in 0 until landscapeCols) {
                     val item = items.getOrNull(colIdx)
                     Box(
                         modifier = Modifier
@@ -92,6 +155,7 @@ internal fun BooksTwoByTwoGridPage(
                                     item = item,
                                     nonEInkMode = nonEInkMode,
                                     activeDownloads = activeDownloads,
+                                    compact = compact,
                                     continueReadingBookId = continueReadingBookId,
                                     onOpenDocument = onOpenDocument,
                                     onOpenSeriesStack = onOpenSeriesStack,
@@ -108,18 +172,18 @@ internal fun BooksTwoByTwoGridPage(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = horizPad, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                for (rowIdx in 0 until 2) {
+                for (rowIdx in 0 until rows) {
                     Row(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(colSpacing),
                     ) {
-                        for (colIdx in 0 until 2) {
-                            val item = items.getOrNull(rowIdx * 2 + colIdx)
+                        for (colIdx in 0 until columns) {
+                            val item = items.getOrNull(rowIdx * columns + colIdx)
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -131,6 +195,7 @@ internal fun BooksTwoByTwoGridPage(
                                             item = item,
                                             nonEInkMode = nonEInkMode,
                                             activeDownloads = activeDownloads,
+                                            compact = compact,
                                             continueReadingBookId = continueReadingBookId,
                                             onOpenDocument = onOpenDocument,
                                             onOpenSeriesStack = onOpenSeriesStack,
@@ -160,6 +225,7 @@ internal fun BookGridItemCell(
     peekCachedCover: (String) -> Bitmap?,
     loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
     scrollable: Boolean = false,
+    compact: Boolean = false,
     continueReadingBookId: String? = null,
 ) {
     when (item) {
@@ -184,6 +250,7 @@ internal fun BookGridItemCell(
                 peekCachedCover = peekCachedCover,
                 loadCoverBitmap = loadCoverBitmap,
                 scrollable = scrollable,
+                compact = compact,
             )
         }
 
@@ -195,6 +262,7 @@ internal fun BookGridItemCell(
                 peekCachedCover = peekCachedCover,
                 loadCoverBitmap = loadCoverBitmap,
                 scrollable = scrollable,
+                compact = compact,
             )
         }
     }
@@ -209,6 +277,7 @@ internal fun BookGridCell(
     peekCachedCover: (String) -> Bitmap?,
     loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
     scrollable: Boolean = false,
+    compact: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     isContinueReading: Boolean = false,
     seriesTotalCount: Int = 0,
@@ -231,6 +300,10 @@ internal fun BookGridCell(
         value = peekCachedCover(book.id) ?: loadCoverBitmap(book)
     }
     val seriesIndexBadge = EInkFormatters.formatSeriesIndexLabel(book.seriesIndex)
+    val badgePadding = if (compact) 3.dp else 4.dp
+    val badgeHorizontalPadding = if (compact) 3.dp else 4.dp
+    val badgeFontSize = if (compact) 8.sp else 9.sp
+    val badgeLineHeight = if (compact) 10.sp else 11.sp
 
     Column(
         modifier = Modifier
@@ -284,6 +357,7 @@ internal fun BookGridCell(
                     BookCoverFallback(
                         title = book.title,
                         author = book.author,
+                        compact = compact,
                     )
                 }
                 if (isContinueReading && seriesTotalCount >= 2 && onOpenSeries != null) {
@@ -300,16 +374,19 @@ internal fun BookGridCell(
                                 contentDescription = "View series $seriesName, $seriesTotalCount books",
                                 onClick = onOpenSeries,
                             )
-                            .padding(4.dp),
+                            .padding(badgePadding),
                         contentAlignment = Alignment.TopStart,
                     ) {
                         BookCountBadge(
                             text = badgeLabel,
                             eInkContrastBorder = true,
+                            horizontalPadding = badgeHorizontalPadding,
+                            fontSize = badgeFontSize,
+                            lineHeight = badgeLineHeight,
                             leadingIcon = { badgeFg ->
                                 SeriesStackGlyph(
                                     color = badgeFg,
-                                    modifier = Modifier.size(10.dp),
+                                    modifier = Modifier.size(if (compact) 9.dp else 10.dp),
                                 )
                             },
                         )
@@ -318,9 +395,12 @@ internal fun BookGridCell(
                     BookCountBadge(
                         text = seriesIndexBadge,
                         eInkContrastBorder = true,
+                        horizontalPadding = badgeHorizontalPadding,
+                        fontSize = badgeFontSize,
+                        lineHeight = badgeLineHeight,
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(4.dp),
+                            .padding(badgePadding),
                     )
                 }
                 if (isContinueReading) {
@@ -349,7 +429,7 @@ internal fun BookGridCell(
                                 },
                             )
                             .background(colors.accent)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                            .padding(horizontal = if (compact) 3.dp else 4.dp, vertical = 2.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         BasicText(
@@ -357,8 +437,8 @@ internal fun BookGridCell(
                             style = EInkTypography.caption.copy(
                                 color = colors.onAccent,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 9.sp,
-                                lineHeight = 11.sp,
+                                fontSize = badgeFontSize,
+                                lineHeight = badgeLineHeight,
                             ),
                             maxLines = 1,
                             softWrap = false,
@@ -369,14 +449,24 @@ internal fun BookGridCell(
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(if (compact) 3.dp else 4.dp))
 
-        BasicText(
-            text = book.title.ifBlank { "Untitled Book" },
-            style = EInkTypography.caption.copy(
+        val titleStyle = if (compact) {
+            EInkTypography.caption.copy(
                 color = colors.ink,
                 fontWeight = FontWeight.Bold,
-            ),
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
+            )
+        } else {
+            EInkTypography.caption.copy(
+                color = colors.ink,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        BasicText(
+            text = book.title.ifBlank { "Untitled Book" },
+            style = titleStyle,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),
@@ -388,19 +478,20 @@ internal fun BookGridCell(
         BookGridFooterRow(
             progress = progress,
             label = EInkFormatters.formatBookStatusLabel(book, isDownloading),
+            compact = compact,
             trailingIcons = {
                 if (book.isFavorite) {
                     HeartGlyph(
                         filled = true,
                         color = colors.accent,
-                        modifier = Modifier.size(10.dp),
+                        modifier = Modifier.size(if (compact) 9.dp else 10.dp),
                         contentDescription = "Favorite",
                     )
                 }
                 if (!book.isDownloaded && !isDownloading && progress <= 0f) {
                     CloudDownloadGlyph(
                         color = colors.inkSecondary,
-                        modifier = Modifier.size(11.dp),
+                        modifier = Modifier.size(if (compact) 10.dp else 11.dp),
                     )
                 }
             },
@@ -416,6 +507,7 @@ internal fun SeriesStackGridCell(
     peekCachedCover: (String) -> Bitmap?,
     loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
     scrollable: Boolean = false,
+    compact: Boolean = false,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -429,6 +521,8 @@ internal fun SeriesStackGridCell(
     ) {
         value = peekCachedCover(rep.id) ?: loadCoverBitmap(rep)
     }
+    val stackStep = if (compact) 2.dp else 3.dp
+    val backStep = stackStep * 2
 
     Column(
         modifier = Modifier
@@ -459,19 +553,19 @@ internal fun SeriesStackGridCell(
                     .aspectRatio(2f / 3f, matchHeightConstraintsFirst = !scrollable)
                     .then(if (scrollable) Modifier.fillMaxSize() else Modifier),
             ) {
-                // Back-most stacked card edge (6.dp top-right step)
+                // Back-most stacked card edge
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 6.dp, bottom = 6.dp)
+                        .padding(start = backStep, bottom = backStep)
                         .background(colors.surface)
                         .border(width = coverBorderWidth, color = colors.border),
                 )
-                // Middle stacked card edge (3.dp top-right step)
+                // Middle stacked card edge
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 3.dp, top = 3.dp, end = 3.dp, bottom = 3.dp)
+                        .padding(start = stackStep, top = stackStep, end = stackStep, bottom = stackStep)
                         .background(colors.surface)
                         .border(width = coverBorderWidth, color = colors.border),
                 )
@@ -480,7 +574,7 @@ internal fun SeriesStackGridCell(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = 6.dp, end = 6.dp)
+                        .padding(top = backStep, end = backStep)
                         .border(width = coverBorderWidth, color = colors.border)
                         // Never invert covers in Night Mode; keep paper-white backing on E-Ink and surfaceSubtle in tonal mode
                         .background(if (coverBitmap != null) loadedCoverBg else colors.surface),
@@ -499,27 +593,41 @@ internal fun SeriesStackGridCell(
                         BookCoverFallback(
                             title = stack.seriesName,
                             author = stack.primaryAuthor,
+                            compact = compact,
                         )
                     }
                     BookCountBadge(
                         text = "${stack.totalCount} BOOKS",
                         eInkContrastBorder = true,
+                        horizontalPadding = if (compact) 3.dp else 4.dp,
+                        fontSize = if (compact) 8.sp else 9.sp,
+                        lineHeight = if (compact) 10.sp else 11.sp,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(4.dp),
+                            .padding(if (compact) 3.dp else 4.dp),
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(if (compact) 3.dp else 4.dp))
 
-        BasicText(
-            text = stack.seriesName.ifBlank { "Series" },
-            style = EInkTypography.caption.copy(
+        val titleStyle = if (compact) {
+            EInkTypography.caption.copy(
                 color = colors.ink,
                 fontWeight = FontWeight.Bold,
-            ),
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
+            )
+        } else {
+            EInkTypography.caption.copy(
+                color = colors.ink,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        BasicText(
+            text = stack.seriesName.ifBlank { "Series" },
+            style = titleStyle,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),
@@ -542,6 +650,7 @@ internal fun SeriesStackGridCell(
         BookGridFooterRow(
             progress = stackProgress,
             label = metaLabel,
+            compact = compact,
         )
     }
 }
@@ -550,9 +659,14 @@ internal fun SeriesStackGridCell(
 private fun BookGridFooterRow(
     progress: Float,
     label: String,
+    compact: Boolean = false,
     trailingIcons: (@Composable () -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
+    val minBarDp = if (compact) 16.dp else 24.dp
+    val gapDp = if (compact) 3.dp else 5.dp
+    val labelFontSize = if (compact) 10.sp else 11.sp
+    val labelLineHeight = if (compact) 13.sp else 14.sp
     Layout(
         modifier = Modifier.fillMaxWidth(),
         content = {
@@ -560,15 +674,15 @@ private fun BookGridFooterRow(
                 progress = progress,
                 modifier = Modifier
                     .testTag("book_grid_progress_bar")
-                    .then(if (progress > 0f) Modifier.widthIn(min = 24.dp) else Modifier),
+                    .then(if (progress > 0f) Modifier.widthIn(min = minBarDp) else Modifier),
             )
             trailingIcons?.invoke()
             BasicText(
                 text = label,
                 style = EInkTypography.caption.copy(
                     color = colors.inkSecondary,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
+                    fontSize = labelFontSize,
+                    lineHeight = labelLineHeight,
                     fontFeatureSettings = "tnum",
                 ),
                 maxLines = 1,
@@ -578,7 +692,7 @@ private fun BookGridFooterRow(
         },
     ) { measurables, constraints ->
         val totalWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
-        val gapPx = 5.dp.roundToPx()
+        val gapPx = gapDp.roundToPx()
         val totalGapsPx = gapPx * (measurables.size - 1).coerceAtLeast(0)
         val iconMeasurables = if (measurables.size > 2) measurables.subList(1, measurables.size - 1) else emptyList()
         val iconPlaceables = iconMeasurables.map {
@@ -586,7 +700,7 @@ private fun BookGridFooterRow(
         }
         val iconsWidth = iconPlaceables.sumOf { it.width }
         val minBarPx = if (progress > 0f) {
-            minOf(24.dp.roundToPx(), (totalWidth - iconsWidth - totalGapsPx).coerceAtLeast(0))
+            minOf(minBarDp.roundToPx(), (totalWidth - iconsWidth - totalGapsPx).coerceAtLeast(0))
         } else {
             0
         }
@@ -678,6 +792,116 @@ internal fun BooksTwoByTwoGridPageKompaktPreview() {
                 onOpenBookDetails = {},
                 peekCachedCover = { null },
                 loadCoverBitmap = { null },
+            )
+        }
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 437, showBackground = true)
+@Composable
+internal fun BooksThreeByTwoGridPageKompaktPreview() {
+    val continueBook = ReaderDocumentEntity(
+        id = "b1",
+        kind = DocumentKinds.BOOK,
+        location = DocumentLocations.LATER,
+        shelf = "currently_reading",
+        title = "Caliban's War",
+        author = "James S. A. Corey",
+        seriesName = "The Expanse",
+        seriesIndex = 2f,
+        readingProgress = 0.42f,
+        isDownloaded = true,
+    )
+    val stack = BookLibraryItem.SeriesStack(
+        seriesKey = "the expanse",
+        seriesName = "The Expanse",
+        books = listOf(continueBook),
+        representativeBook = continueBook,
+        totalCount = 9,
+        doneCount = 1,
+        readingCount = 1,
+        hasReadingBook = true,
+        activityTimestampMs = 100L,
+        addedAtMs = 100L,
+    )
+    val favoriteDnf = BookLibraryItem.SingleBook(
+        book = ReaderDocumentEntity(
+            id = "b2",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            shelf = "did_not_finish",
+            title = "The Name of the Wind",
+            author = "Patrick Rothfuss",
+            seriesName = "Kingkiller",
+            seriesIndex = 1f,
+            readingProgress = 0.34f,
+            isFavorite = true,
+        ),
+        seriesKey = "kingkiller",
+    )
+    val cloudBook = BookLibraryItem.SingleBook(
+        book = ReaderDocumentEntity(
+            id = "b3",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "want_to_read",
+            title = "Dune",
+            author = "Frank Herbert",
+            isDownloaded = false,
+        ),
+    )
+    val finishedBook = BookLibraryItem.SingleBook(
+        book = ReaderDocumentEntity(
+            id = "b4",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            shelf = "finished",
+            title = "Piranesi",
+            author = "Susanna Clarke",
+            readingProgress = 1f,
+            isDownloaded = true,
+        ),
+    )
+    val readingSolo = BookLibraryItem.SingleBook(
+        book = ReaderDocumentEntity(
+            id = "b5",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Project Hail Mary",
+            author = "Andy Weir",
+            readingProgress = 0.78f,
+            isDownloaded = true,
+        ),
+    )
+    val items = listOf(
+        BookLibraryItem.SingleBook(
+            book = continueBook,
+            seriesKey = "the expanse",
+            seriesTotalCount = 3,
+        ),
+        stack,
+        favoriteDnf,
+        cloudBook,
+        finishedBook,
+        readingSolo,
+    )
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(EInkTheme.colors.background),
+        ) {
+            BooksThreeByTwoGridPage(
+                items = items,
+                nonEInkMode = false,
+                activeDownloads = emptySet(),
+                onOpenDocument = {},
+                onOpenSeriesStack = {},
+                onOpenBookDetails = {},
+                peekCachedCover = { null },
+                loadCoverBitmap = { null },
+                continueReadingBookId = continueBook.id,
             )
         }
     }

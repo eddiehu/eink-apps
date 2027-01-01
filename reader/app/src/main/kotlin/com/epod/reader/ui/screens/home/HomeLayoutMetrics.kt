@@ -1,15 +1,20 @@
 package com.epod.reader.ui.screens
 
+import com.epod.reader.data.BookViewMode
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.FAVICON_BADGE_SIZE_DP_VALUE
 
-internal fun computeScrollableBookColumns(availableWidthDp: Float): Int {
+internal fun computeScrollableBookColumns(
+    availableWidthDp: Float,
+    viewMode: BookViewMode = BookViewMode.GRID,
+): Int {
     val safeWidth = availableWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
-    return when {
+    val baseColumns = when {
         safeWidth >= 760f -> 4
         safeWidth >= 520f -> 3
         else -> 2
     }
+    return if (viewMode == BookViewMode.GRID_3) baseColumns + 1 else baseColumns
 }
 
 internal fun shouldUseCompactLandscapeBookRow(

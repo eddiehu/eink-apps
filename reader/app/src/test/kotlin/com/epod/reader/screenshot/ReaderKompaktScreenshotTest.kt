@@ -107,6 +107,7 @@ import com.epod.reader.ui.screens.BooksContinueReadingHomeKompaktPreview
 import com.epod.reader.ui.screens.BooksListContinueReadingKompaktPreview
 import com.epod.reader.ui.screens.BooksSixRowListPageKompaktPreview
 import com.epod.reader.ui.screens.BooksSortAndViewSheetKompaktPreview
+import com.epod.reader.ui.screens.BooksThreeByTwoGridPageKompaktPreview
 import com.epod.reader.ui.screens.BooksTwoByTwoGridPageKompaktPreview
 import com.epod.reader.ui.ConnectSourceUiState
 import com.epod.reader.ui.screens.ConnectFeedbinKompaktPreview
@@ -321,6 +322,11 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun booksTwoByTwoGridPageKompakt() = captureSized(heightDp = 437) {
         BooksTwoByTwoGridPageKompaktPreview()
+    }
+
+    @Test
+    fun booksThreeByTwoGridPageKompakt() = captureSized(heightDp = 437) {
+        BooksThreeByTwoGridPageKompaktPreview()
     }
 
     @Test
@@ -585,6 +591,16 @@ class ReaderKompaktScreenshotTest {
     fun booksContinueReadingHome_140Scale_einkDay() = captureFullScreen {
         RenderBooksContinueReadingSample(
             bookViewMode = BookViewMode.GRID,
+            nightMode = false,
+            nonEInkMode = false,
+            uiFontScalePercent = 140,
+        )
+    }
+
+    @Test
+    fun booksThreeByTwoGridHome_140Scale_einkDay() = captureFullScreen {
+        RenderBooksContinueReadingSample(
+            bookViewMode = BookViewMode.GRID_3,
             nightMode = false,
             nonEInkMode = false,
             uiFontScalePercent = 140,

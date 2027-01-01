@@ -48,9 +48,11 @@ internal object HomePaginationHelper {
     const val FEED_DIRECTORY_ROWS_PER_PAGE = 8
     const val MIN_FEED_DIRECTORY_ROWS_PER_PAGE = 5
     const val BOOKS_PER_PAGE = 4
+    const val BOOKS_THREE_GRID_PER_PAGE = 6
     const val BOOKS_LIST_PER_PAGE = 6
 
     fun booksPageSize(viewMode: BookViewMode): Int = when (viewMode) {
+        BookViewMode.GRID_3 -> BOOKS_THREE_GRID_PER_PAGE
         BookViewMode.GRID -> BOOKS_PER_PAGE
         BookViewMode.LIST -> BOOKS_LIST_PER_PAGE
     }

@@ -651,14 +651,27 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals("alpha_3", remainderStack.representativeBook.id)
         assertEquals(listOf("alpha_1", "alpha_3"), remainderStack.books.map { it.id })
 
-        // Page 2 of GRID (4/page -> 9 items -> pages 0..2). Set page 1 (offset 4), switch to LIST (6/page -> page 0)
+        // Page 2 of 2-GRID (4/page -> 9 items -> pages 0..2). Set page 2 (offset 8), switch to 3-GRID (6/page -> page 1), then LIST (6/page -> page 1)
+        harness.viewModel.setBooksPage(2)
+        assertEquals(2, harness.viewModel.uiState.value.booksPage)
+        harness.viewModel.selectBookViewMode(BookViewMode.GRID_3)
+        advanceUntilIdle()
+        assertEquals(BookViewMode.GRID_3, harness.viewModel.uiState.value.bookViewMode)
+        assertEquals(1, harness.viewModel.uiState.value.booksPage)
+        assertEquals(BookViewMode.GRID_3, harness.preferences.bookViewModeFlow.value)
+        harness.viewModel.selectBookViewMode(BookViewMode.LIST)
+        advanceUntilIdle()
+        assertEquals(BookViewMode.LIST, harness.viewModel.uiState.value.bookViewMode)
+        assertEquals(1, harness.viewModel.uiState.value.booksPage)
+        assertEquals(BookViewMode.LIST, harness.preferences.bookViewModeFlow.value)
+
+        // Switching from 2-GRID page 1 (offset 4) to LIST (6/page) re-anchors to page 0
+        harness.viewModel.selectBookViewMode(BookViewMode.GRID)
         harness.viewModel.setBooksPage(1)
         assertEquals(1, harness.viewModel.uiState.value.booksPage)
         harness.viewModel.selectBookViewMode(BookViewMode.LIST)
         advanceUntilIdle()
-        assertEquals(BookViewMode.LIST, harness.viewModel.uiState.value.bookViewMode)
         assertEquals(0, harness.viewModel.uiState.value.booksPage)
-        assertEquals(BookViewMode.LIST, harness.preferences.bookViewModeFlow.value)
 
         // Open series stack preserves booksPage and shows all books in #1..#N order; back navigation closes stack
         harness.viewModel.selectBookViewMode(BookViewMode.GRID)

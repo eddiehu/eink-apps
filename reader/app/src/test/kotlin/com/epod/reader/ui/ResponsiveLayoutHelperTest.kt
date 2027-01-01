@@ -102,6 +102,14 @@ class ResponsiveLayoutHelperTest {
         assertEquals(4, computeScrollableBookColumns(760f))
         assertEquals(4, computeScrollableBookColumns(1200f))
         assertEquals(2, computeScrollableBookColumns(Float.NaN))
+
+        assertEquals(3, computeScrollableBookColumns(320f, BookViewMode.GRID_3))
+        assertEquals(3, computeScrollableBookColumns(519.9f, BookViewMode.GRID_3))
+        assertEquals(4, computeScrollableBookColumns(520f, BookViewMode.GRID_3))
+        assertEquals(4, computeScrollableBookColumns(759.9f, BookViewMode.GRID_3))
+        assertEquals(5, computeScrollableBookColumns(760f, BookViewMode.GRID_3))
+        assertEquals(5, computeScrollableBookColumns(1200f, BookViewMode.GRID_3))
+        assertEquals(3, computeScrollableBookColumns(Float.NaN, BookViewMode.GRID_3))
     }
 
     @Test
@@ -472,7 +480,9 @@ class ResponsiveLayoutHelperTest {
         assertEquals(2, computeAdaptiveArticleRowsPerPage(availableHeightDp = 80f, fontScale = 1f, requestedRowsPerPage = 4))
 
         assertEquals(6, ReaderViewModel.BOOKS_LIST_PER_PAGE)
+        assertEquals(6, ReaderViewModel.BOOKS_THREE_GRID_PER_PAGE)
         assertEquals(6, HomePaginationHelper.booksPageSize(BookViewMode.LIST))
+        assertEquals(6, HomePaginationHelper.booksPageSize(BookViewMode.GRID_3))
         assertEquals(4, HomePaginationHelper.booksPageSize(BookViewMode.GRID))
         assertEquals(6, computeAdaptiveBookListRowsPerPage(availableHeightDp = 437.33f, fontScale = 1f))
         assertEquals(6, computeAdaptiveBookListRowsPerPage(availableHeightDp = 437.33f, fontScale = 1.35f))

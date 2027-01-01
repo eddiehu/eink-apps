@@ -663,7 +663,7 @@ fun HomeScreen(
             } else {
                 booksScrollResetGeneration
             }
-            val isBooksGridScrollable = selectedTab == HomeTab.BOOKS && bookViewMode == BookViewMode.GRID
+            val isBooksGridScrollable = selectedTab == HomeTab.BOOKS && bookViewMode.isGrid
 
             val activeListState: LazyListState? = if (nonEInkMode && !currentListIsEmpty && !isBooksGridScrollable) {
                 when (selectedTab) {
@@ -951,7 +951,7 @@ fun HomeScreen(
                     val density = LocalDensity.current
                     val viewportHeightDp = maxHeight
                     val effectiveBookGridWidthDp = (maxWidth.value - expandedOuterHorizPadDp.value * 2f).coerceAtLeast(0f)
-                    val bookScrollColumns = computeScrollableBookColumns(effectiveBookGridWidthDp)
+                    val bookScrollColumns = computeScrollableBookColumns(effectiveBookGridWidthDp, bookViewMode)
                     val chromeVerticalDp =
                         chromePadding.calculateTopPadding().value + chromePadding.calculateBottomPadding().value
                     val activeArticleTab = if (

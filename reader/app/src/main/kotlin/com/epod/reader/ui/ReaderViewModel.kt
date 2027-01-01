@@ -2668,6 +2668,7 @@ class ReaderViewModel(
         const val ARTICLES_PER_PAGE = HomePaginationHelper.ARTICLES_PER_PAGE
         const val MIN_ARTICLES_PER_PAGE = HomePaginationHelper.MIN_ARTICLES_PER_PAGE
         const val BOOKS_PER_PAGE = HomePaginationHelper.BOOKS_PER_PAGE
+        const val BOOKS_THREE_GRID_PER_PAGE = HomePaginationHelper.BOOKS_THREE_GRID_PER_PAGE
         const val BOOKS_LIST_PER_PAGE = HomePaginationHelper.BOOKS_LIST_PER_PAGE
         internal const val PROGRESS_PERSIST_DEBOUNCE_MS =
             ReaderSessionController.DEFAULT_PROGRESS_PERSIST_DEBOUNCE_MS

@@ -331,13 +331,17 @@ fun BookCoverFallback(
     title: String,
     author: String,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val colors = EInkTheme.colors
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.surface)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+            .padding(
+                horizontal = if (compact) 5.dp else 8.dp,
+                vertical = if (compact) 6.dp else 10.dp,
+            ),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -346,22 +350,22 @@ fun BookCoverFallback(
             style = EInkTypography.caption.copy(
                 color = colors.ink,
                 fontWeight = FontWeight.Bold,
-                fontSize = 13.sp,
-                lineHeight = 16.sp,
+                fontSize = if (compact) 11.sp else 13.sp,
+                lineHeight = if (compact) 14.sp else 16.sp,
                 textAlign = TextAlign.Center,
             ),
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
         if (author.isNotBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
             BasicText(
                 text = author,
                 style = EInkTypography.caption.copy(
                     color = colors.inkSecondary,
                     fontWeight = FontWeight.Medium,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
+                    fontSize = if (compact) 10.sp else 11.sp,
+                    lineHeight = if (compact) 13.sp else 14.sp,
                     textAlign = TextAlign.Center,
                 ),
                 maxLines = 1,

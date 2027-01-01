@@ -493,25 +493,34 @@ class AppPreferencesFormattingTest {
         assertEquals(BookShelfFilter.DONE, BookShelfFilter.fromStorageKey("DONE"))
         assertEquals(BookShelfFilter.ACTIVE, BookShelfFilter.fromStorageKey("unknown"))
 
+        // Legacy and current book view storage keys resolve cleanly
+        assertEquals(BookViewMode.GRID_3, BookViewMode.fromStorageKey("GRID_3"))
+        assertEquals(BookViewMode.GRID, BookViewMode.fromStorageKey("GRID"))
+        assertEquals(BookViewMode.LIST, BookViewMode.fromStorageKey("LIST"))
+        assertEquals(BookViewMode.GRID, BookViewMode.fromStorageKey("unknown"))
+
         prefs.setBookShelfFilter(BookShelfFilter.ALL)
         prefs.setBookSortOption(BookSortOption.SERIES)
-        prefs.setBookViewMode(BookViewMode.LIST)
+        prefs.setBookViewMode(BookViewMode.GRID_3)
         prefs.setBookPinReadingFirst(false)
         prefs.setBookStackSeries(false)
 
         val reloaded = SharedPrefsAppPreferences(rawPrefs)
         assertEquals(BookShelfFilter.ALL, reloaded.bookShelfFilterFlow.value)
         assertEquals(BookSortOption.SERIES, reloaded.bookSortOptionFlow.value)
-        assertEquals(BookViewMode.LIST, reloaded.bookViewModeFlow.value)
+        assertEquals(BookViewMode.GRID_3, reloaded.bookViewModeFlow.value)
         assertFalse(reloaded.bookPinReadingFirstFlow.value)
         assertFalse(reloaded.bookStackSeriesFlow.value)
 
         reloaded.resetSyncState()
         assertEquals(BookShelfFilter.ALL, reloaded.bookShelfFilterFlow.value)
         assertEquals(BookSortOption.SERIES, reloaded.bookSortOptionFlow.value)
-        assertEquals(BookViewMode.LIST, reloaded.bookViewModeFlow.value)
+        assertEquals(BookViewMode.GRID_3, reloaded.bookViewModeFlow.value)
         assertFalse(reloaded.bookPinReadingFirstFlow.value)
         assertFalse(reloaded.bookStackSeriesFlow.value)
+
+        reloaded.setBookViewMode(BookViewMode.LIST)
+        assertEquals(BookViewMode.LIST, SharedPrefsAppPreferences(rawPrefs).bookViewModeFlow.value)
     }
 
     @Test

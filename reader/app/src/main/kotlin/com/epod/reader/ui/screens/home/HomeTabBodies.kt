@@ -584,6 +584,7 @@ internal fun HomeBooksTabBody(
             }
         } else {
             if (activeGridState != null) {
+                val isCompactGrid = bookViewMode == BookViewMode.GRID_3
                 key(HomeTab.BOOKS, activeBookSlice, openedSeriesKey, bookViewMode, activeBookResetKey) {
                     EInkScrollableGrid(
                         items = activeBookLibraryItems,
@@ -595,8 +596,8 @@ internal fun HomeBooksTabBody(
                             top = chromePadding.calculateTopPadding() + 8.dp,
                             bottom = chromePadding.calculateBottomPadding() + 8.dp,
                         ),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (isCompactGrid) 8.dp else 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isCompactGrid) 10.dp else 12.dp),
                         key = { _, item -> item.stableKey },
                         onPullToRefresh = onSyncNow,
                         isRefreshing = isRefreshingIndicator,
@@ -614,6 +615,7 @@ internal fun HomeBooksTabBody(
                                 peekCachedCover = peekCachedCover,
                                 loadCoverBitmap = loadCoverBitmap,
                                 scrollable = true,
+                                compact = isCompactGrid,
                                 continueReadingBookId = activeBookContinueId,
                             )
                         }
@@ -634,6 +636,33 @@ internal fun HomeBooksTabBody(
                 onPageChange = onBooksTabPageChange,
             ) { pageItems ->
                 when (bookViewMode) {
+                    BookViewMode.GRID_3 -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = expandedOuterHorizPadDp),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = 680.dp)
+                                    .fillMaxSize(),
+                            ) {
+                                BooksThreeByTwoGridPage(
+                                    items = pageItems,
+                                    nonEInkMode = nonEInkMode,
+                                    activeDownloads = activeDownloads,
+                                    onOpenDocument = onOpenDocument,
+                                    onOpenSeriesStack = onOpenSeriesStack,
+                                    onOpenBookDetails = onOpenBookDetails,
+                                    peekCachedCover = peekCachedCover,
+                                    loadCoverBitmap = loadCoverBitmap,
+                                    continueReadingBookId = activeBookContinueId,
+                                )
+                            }
+                        }
+                    }
+
                     BookViewMode.GRID -> {
                         Box(
                             modifier = Modifier
