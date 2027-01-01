@@ -47,7 +47,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.ui.components.BackArrowGlyph
-import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.EInkActivePicker
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
@@ -148,12 +147,25 @@ internal fun HomeTopHeaderBar(
                     HomeTab.FEED -> {
                         when {
                             isShowingFeedDirectory -> {
-                                BasicText(
-                                    text = "Feeds",
-                                    style = EInkTypography.headerTitle.copy(color = colors.ink),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    BasicText(
+                                        text = "Feeds",
+                                        style = EInkTypography.headerTitle.copy(color = colors.ink),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (!nonEInkMode && activeTotalPages > 1) {
+                                        HomeTopBarPageCounterButton(
+                                            activePage = activePage,
+                                            activeTotalPages = activeTotalPages,
+                                            onResetPageToZero = onResetPageToZero,
+                                        )
+                                    }
+                                }
                             }
 
                             isInsidePushedFeedList -> {
@@ -177,7 +189,15 @@ internal fun HomeTopHeaderBar(
                                         style = EInkTypography.headerTitle.copy(color = colors.ink),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
+                                    if (!nonEInkMode && activeTotalPages > 1) {
+                                        HomeTopBarPageCounterButton(
+                                            activePage = activePage,
+                                            activeTotalPages = activeTotalPages,
+                                            onResetPageToZero = onResetPageToZero,
+                                        )
+                                    }
                                 }
                             }
 
@@ -338,22 +358,16 @@ internal fun HomeTopHeaderBar(
                                         if (showingRead) FeedFilter.UNSEEN else FeedFilter.SEEN,
                                     )
                                 },
-                                filled = showingRead,
+                                filled = false,
                                 buttonSize = 32.dp,
                                 modifier = Modifier.size(32.dp),
                             ) { fgColor ->
-                                if (showingRead) {
-                                    CheckmarkGlyph(
-                                        color = fgColor,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                } else {
-                                    UnreadDotGlyph(
-                                        filled = true,
-                                        color = fgColor,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
+                                UnreadDotGlyph(
+                                    filled = !showingRead,
+                                    showInnerDot = false,
+                                    color = fgColor,
+                                    modifier = Modifier.size(15.dp),
+                                )
                             }
                             EInkIconButton(
                                 contentDescription = "Feed sort and reading options",
@@ -399,18 +413,14 @@ internal fun HomeTopHeaderBar(
                         )
                     }
                 }
-                if (!nonEInkMode && activeTotalPages > 1) {
-                    EInkButton(
-                        text = "${activePage + 1} / $activeTotalPages",
-                        onClick = onResetPageToZero,
+                val showLeftFeedPageCounter =
+                    selectedTab == HomeTab.FEED && (isShowingFeedDirectory || isInsidePushedFeedList)
+                if (!nonEInkMode && activeTotalPages > 1 && !showLeftFeedPageCounter) {
+                    HomeTopBarPageCounterButton(
+                        activePage = activePage,
+                        activeTotalPages = activeTotalPages,
+                        onResetPageToZero = onResetPageToZero,
                         modifier = Modifier.weight(1f, fill = false),
-                        minHeight = 32.dp,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        contentDescription = "Page ${activePage + 1} of $activeTotalPages, tap to jump to page 1",
-                        textStyle = EInkTypography.caption.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum",
-                        ),
                     )
                 } else if (nonEInkMode && selectedTab == HomeTab.FEED && !isShowingFeedDirectory) {
                     val (counterLabel, counterDescription) = EInkFormatters.formatFeedItemCounter(
@@ -457,6 +467,27 @@ internal fun HomeTopHeaderBar(
                 }
             }
         },
+    )
+}
+
+@Composable
+private fun HomeTopBarPageCounterButton(
+    activePage: Int,
+    activeTotalPages: Int,
+    onResetPageToZero: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    EInkButton(
+        text = "${activePage + 1} / $activeTotalPages",
+        onClick = onResetPageToZero,
+        modifier = modifier,
+        minHeight = 32.dp,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+        contentDescription = "Page ${activePage + 1} of $activeTotalPages, tap to jump to page 1",
+        textStyle = EInkTypography.caption.copy(
+            fontWeight = FontWeight.Bold,
+            fontFeatureSettings = "tnum",
+        ),
     )
 }
 

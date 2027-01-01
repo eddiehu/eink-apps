@@ -51,6 +51,7 @@ import com.epod.reader.ui.screens.ReaderTapAction
 import com.epod.reader.ui.screens.captureContinuousScrollAnchor
 import com.epod.reader.ui.screens.computeAdaptiveArticleRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveBookListRowsPerPage
+import com.epod.reader.ui.screens.computeFeedDirectoryRowsPerPage
 import com.epod.reader.ui.screens.computeArticleItemsPerPage
 import com.epod.reader.ui.screens.computeArticleMinTwoLineNoSnippetSlotDp
 import com.epod.reader.ui.screens.computeBookListRowLayout
@@ -1278,15 +1279,23 @@ class ResponsiveLayoutHelperTest {
         }
 
         assertEquals(4, computeArticleItemsPerPage(availableHeightDp = 530f))
-        assertEquals(5, computeArticleItemsPerPage(availableHeightDp = 650f))
-        assertEquals(6, computeArticleItemsPerPage(availableHeightDp = 750f))
+        assertEquals(5, computeArticleItemsPerPage(availableHeightDp = 560f))
+        assertEquals(5, computeArticleItemsPerPage(availableHeightDp = 620f, fontScale = 1.15f))
+        assertEquals(6, computeArticleItemsPerPage(availableHeightDp = 650f))
+        assertEquals(7, computeArticleItemsPerPage(availableHeightDp = 750f))
+        assertEquals(8, computeArticleItemsPerPage(availableHeightDp = 900f))
 
         // Larger font scales fit fewer rows on the same viewport
-        assertEquals(5, computeArticleItemsPerPage(availableHeightDp = 650f, fontScale = 1f))
+        assertEquals(6, computeArticleItemsPerPage(availableHeightDp = 650f, fontScale = 1f))
         assertEquals(4, computeArticleItemsPerPage(availableHeightDp = 650f, fontScale = 1.3f))
         assertEquals(4, computeArticleItemsPerPage(availableHeightDp = 650f, fontScale = 1.5f))
 
-        for (heightDp in KOMPAKT_TEST_VIEWPORTS + listOf(530f, 750f)) {
+        // Directory rows also scale beyond 14 on large E-Ink tablets (up to 24)
+        assertEquals(13, computeFeedDirectoryRowsPerPage(availableHeightDp = 600f, fontScale = 1f))
+        assertEquals(19, computeFeedDirectoryRowsPerPage(availableHeightDp = 900f, fontScale = 1f))
+        assertEquals(24, computeFeedDirectoryRowsPerPage(availableHeightDp = 1400f, fontScale = 1f))
+
+        for (heightDp in KOMPAKT_TEST_VIEWPORTS + listOf(530f, 560f, 650f, 750f, 900f)) {
             val rows = computeArticleItemsPerPage(availableHeightDp = heightDp)
             val spec = computeArticleRowLayout(availableHeightDp = heightDp, rowsPerPage = rows)
             assertEquals(2, spec.titleMaxLines)
@@ -1298,15 +1307,15 @@ class ResponsiveLayoutHelperTest {
             if (rows > ReaderViewModel.ARTICLES_PER_PAGE) {
                 assertEquals(2, spec.snippetMaxLines)
                 assertTrue(
-                    "Expected >= 9dp vertical padding for dynamic rows=$rows at height=$heightDp",
-                    spec.verticalPaddingDp >= 9f,
+                    "Expected >= 5dp vertical padding for dynamic rows=$rows at height=$heightDp",
+                    spec.verticalPaddingDp >= 5f,
                 )
             }
         }
 
         // Sync banner reducing inner height on a tall screen tightens padding without overflow
         val outerRows = computeArticleItemsPerPage(availableHeightDp = 650f)
-        assertEquals(5, outerRows)
+        assertEquals(6, outerRows)
         val bannerSpec = computeArticleRowLayout(availableHeightDp = 611f, rowsPerPage = outerRows)
         assertEquals(2, bannerSpec.titleMaxLines)
         assertEquals(2, bannerSpec.snippetMaxLines)

@@ -68,8 +68,8 @@ internal fun computeArticleItemsPerPage(
     val metaRowDp = computeArticleMetaRowHeightDp(safeScale)
     // 2 lines title (2 * 20sp = 40sp) + 1 line meta (max(17sp, 18dp)) + 2 lines snippet (34sp)
     val twoLineTitleTwoLineSnippetDp = (40f + 34f) * safeScale + metaRowDp
-    // 2 * 3dp inter-line gaps + 2 * 9dp minimum top/bottom breathing room = 24dp
-    val minDynamicSlotDp = twoLineTitleTwoLineSnippetDp + 24f
+    // 2 * 2dp inter-line gaps + 2 * 5dp minimum top/bottom padding = 14dp (matches Tier 2 row layout)
+    val minDynamicSlotDp = twoLineTitleTwoLineSnippetDp + 14f
     val fit = ((availableHeightDp + 1f) / (minDynamicSlotDp + 1f)).toInt()
     if (fit >= ReaderViewModel.ARTICLES_PER_PAGE) return fit
     val minFourRowHeightDp =

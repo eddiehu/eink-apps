@@ -77,7 +77,7 @@ internal fun computeFeedDirectoryRowsPerPage(
     val minRowHeightDp = (46f * (0.65f + 0.35f * safeScale)).coerceAtLeast(46f)
     return (availableHeightDp / minRowHeightDp)
         .toInt()
-        .coerceIn(HomePaginationHelper.MIN_FEED_DIRECTORY_ROWS_PER_PAGE, 14)
+        .coerceIn(HomePaginationHelper.MIN_FEED_DIRECTORY_ROWS_PER_PAGE, 24)
 }
 
 @Composable

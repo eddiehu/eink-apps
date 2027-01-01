@@ -902,6 +902,7 @@ fun UnreadDotGlyph(
     filled: Boolean,
     color: Color,
     modifier: Modifier = Modifier,
+    showInnerDot: Boolean = true,
 ) {
     Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
         val stroke = (size.minDimension * 0.12f).coerceAtLeast(1.4.dp.toPx())
@@ -921,12 +922,14 @@ fun UnreadDotGlyph(
                 center = Offset(cx, cy),
                 style = Stroke(width = stroke),
             )
-            // Small inner dot to indicate unread filter toggle
-            drawCircle(
-                color = color,
-                radius = (outerR * 0.38f).coerceAtLeast(1.5f),
-                center = Offset(cx, cy),
-            )
+            if (showInnerDot) {
+                // Small inner dot to indicate unread filter toggle
+                drawCircle(
+                    color = color,
+                    radius = (outerR * 0.38f).coerceAtLeast(1.5f),
+                    center = Offset(cx, cy),
+                )
+            }
         }
     }
 }

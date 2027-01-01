@@ -74,6 +74,10 @@ class FeedDirectoryKompaktScreenshotTest {
         FeedSubscriptionEntity("mf_shot", "f2", title = "Stratechery", siteUrl = "https://stratechery.com"),
         FeedSubscriptionEntity("mf_shot", "f3", title = "Daring Fireball", siteUrl = "https://daringfireball.net"),
         FeedSubscriptionEntity("mf_shot", "f4", title = "Marginal Revolution", siteUrl = "https://marginalrevolution.com"),
+        FeedSubscriptionEntity("mf_shot", "f5", title = "Ars Technica", siteUrl = "https://arstechnica.com"),
+        FeedSubscriptionEntity("mf_shot", "f6", title = "Bartosz Ciechanowski", siteUrl = "https://ciechanow.ski"),
+        FeedSubscriptionEntity("mf_shot", "f7", title = "Hypercritical", siteUrl = "https://hypercritical.co"),
+        FeedSubscriptionEntity("mf_shot", "f8", title = "Idle Words", siteUrl = "https://idlewords.com"),
     )
 
     private val memberships = listOf(
@@ -128,6 +132,36 @@ class FeedDirectoryKompaktScreenshotTest {
             feedId = "f3",
             isSeen = false,
         ),
+        ReaderDocumentEntity(
+            id = "d4",
+            tabSlot = TabSlot.FEED.name,
+            providerId = ProviderType.MINIFLUX.id,
+            accountId = "mf_shot",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Paperlike Displays and Daylight Readability",
+            sourceName = "Ars Technica",
+            summary = "Reflective panels thrive in direct sunlight without eye fatigue.",
+            readingMinutes = 6,
+            feedPublishedAtMs = 1_796_382_000_000L,
+            feedId = "f5",
+            isSeen = false,
+        ),
+        ReaderDocumentEntity(
+            id = "d5",
+            tabSlot = TabSlot.FEED.name,
+            providerId = ProviderType.MINIFLUX.id,
+            accountId = "mf_shot",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Designing Zero-Animation UI for E-Ink",
+            sourceName = "Bartosz Ciechanowski",
+            summary = "Crisp contrast and instant page turns beat smooth scrolling on e-paper.",
+            readingMinutes = 9,
+            feedPublishedAtMs = 1_796_381_000_000L,
+            feedId = "f6",
+            isSeen = false,
+        ),
     )
 
     private val directoryRows = FeedDirectoryOrganizer.buildRows(
@@ -148,15 +182,16 @@ class FeedDirectoryKompaktScreenshotTest {
     @Composable
     private fun SampleFeedHome(
         destination: FeedDestination = FeedDestination.Directory,
+        feedFilter: FeedFilter = FeedFilter.UNSEEN,
         nonEInkMode: Boolean = false,
         showSortSheet: Boolean = false,
     ) {
         HomeScreen(
             selectedTab = HomeTab.FEED,
-            feedFilter = FeedFilter.UNSEEN,
+            feedFilter = feedFilter,
             articleFilter = ArticleFilter.LATER,
             feedUnseenArticles = sampleDocs,
-            feedSeenArticles = emptyList(),
+            feedSeenArticles = sampleDocs.map { it.copy(isSeen = true) },
             feedCapabilities = minifluxCaps,
             feedDestination = destination,
             feedDirectoryRows = directoryRows,
@@ -231,6 +266,16 @@ class FeedDirectoryKompaktScreenshotTest {
     fun feedPushedFolderList_140Scale_einkDay() = captureFullScreen {
         EInkTheme(nightModeSetting = NightModeSetting.OFF, uiFontScalePercent = 140) {
             SampleFeedHome(destination = FeedDestination.Folder("cat_eng"))
+        }
+    }
+
+    @Test
+    fun feedPushedReadList_einkDay() = captureFullScreen {
+        EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+            SampleFeedHome(
+                destination = FeedDestination.All,
+                feedFilter = FeedFilter.SEEN,
+            )
         }
     }
 

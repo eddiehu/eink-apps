@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelectable
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsToggleable
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -349,5 +350,116 @@ class FeedDirectoryUiTest {
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
             .assertIsSelectable()
             .assertIsNotSelected()
+    }
+
+    @Test
+    fun feedDirectoryAndPushedList_placePageCounterRightOfTitleAndToggleUnreadRead() {
+        val subs = (1..12).map { i ->
+            FeedSubscriptionEntity("mf_ui", "f$i", title = "Feed $i")
+        }
+        val docs = (1..6).map { i ->
+            ReaderDocumentEntity(
+                id = "a$i",
+                tabSlot = TabSlot.FEED.name,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Article $i",
+                sourceName = "Feed 1",
+                feedId = "f1",
+                isSeen = false,
+            )
+        }
+        val rows = FeedDirectoryOrganizer.buildRows(
+            folders = emptyList(),
+            subscriptions = subs,
+            memberships = emptyList(),
+            feedDocs = docs,
+            expandedFolderIds = emptySet(),
+            hideReadFeeds = false,
+        )
+
+        var destination by mutableStateOf<FeedDestination>(FeedDestination.Directory)
+        var filter by mutableStateOf(FeedFilter.UNSEEN)
+        var resetClicks = 0
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+                HomeScreen(
+                    selectedTab = HomeTab.FEED,
+                    feedFilter = filter,
+                    articleFilter = ArticleFilter.LATER,
+                    feedUnseenArticles = docs,
+                    feedSeenArticles = docs,
+                    feedCapabilities = minifluxCaps,
+                    feedDestination = destination,
+                    feedDirectoryRows = rows,
+                    feedDirectoryRowsPerPage = 8,
+                    feedArticlesPerPage = 4,
+                    activeFeedDestinationTitle = if (destination == FeedDestination.Directory) "Feeds" else "All",
+                    laterArticles = emptyList(),
+                    archiveArticles = emptyList(),
+                    books = emptyList(),
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = accountSnapshot,
+                    onSelectTab = {},
+                    onSelectFeedFilter = { filter = it },
+                    onSelectArticleFilter = {},
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                    onBooksPageChange = {},
+                    onResetPageToZero = { resetClicks++ },
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                )
+            }
+        }
+
+        // 1. Directory: page counter sits to the right of "Feeds" and left of "Hide read feeds"
+        val feedsBounds = composeRule.onNodeWithText("Feeds").getUnclippedBoundsInRoot()
+        val dirPageNode = composeRule.onNodeWithContentDescription("Page 1 of 2, tap to jump to page 1")
+        dirPageNode.assertIsDisplayed()
+        val dirPageBounds = dirPageNode.getUnclippedBoundsInRoot()
+        val hideReadBounds = composeRule.onNodeWithContentDescription("Hide read feeds").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected page counter right of Feeds title: title=$feedsBounds, page=$dirPageBounds",
+            dirPageBounds.left >= feedsBounds.right,
+        )
+        assertTrue(
+            "Expected page counter left of right-side icons: page=$dirPageBounds, hideRead=$hideReadBounds",
+            dirPageBounds.right <= hideReadBounds.left,
+        )
+        dirPageNode.performClick()
+        assertEquals(1, resetClicks)
+
+        // 2. Pushed Feed list: page counter sits to the right of "All" and left of Unread/Read toggle
+        destination = FeedDestination.All
+        composeRule.waitForIdle()
+        val allTitleBounds = composeRule.onNodeWithText("All").getUnclippedBoundsInRoot()
+        val listPageNode = composeRule.onNodeWithContentDescription("Page 1 of 2, tap to jump to page 1")
+        listPageNode.assertIsDisplayed()
+        val listPageBounds = listPageNode.getUnclippedBoundsInRoot()
+        val unreadToggleNode = composeRule.onNodeWithContentDescription("Showing Unread, tap for Read")
+        unreadToggleNode.assertIsDisplayed()
+        val toggleBounds = unreadToggleNode.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected page counter right of All title: title=$allTitleBounds, page=$listPageBounds",
+            listPageBounds.left >= allTitleBounds.right,
+        )
+        assertTrue(
+            "Expected page counter left of Unread/Read toggle: page=$listPageBounds, toggle=$toggleBounds",
+            listPageBounds.right <= toggleBounds.left,
+        )
+
+        // Tapping Unread/Read toggle switches to Read state cleanly
+        unreadToggleNode.performClick()
+        composeRule.waitForIdle()
+        assertEquals(FeedFilter.SEEN, filter)
+        composeRule.onNodeWithContentDescription("Showing Read, tap for Unread").assertIsDisplayed()
     }
 }
