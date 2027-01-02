@@ -1,4 +1,4 @@
-package com.epod.reader.ui
+package com.epod.reader.ui.state
 
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.storage.EInkAppearanceState
@@ -58,6 +58,7 @@ import com.epod.reader.engine.xray.XRayEntityCategory
 import com.epod.reader.engine.xray.XRayIndexingEstimate
 import com.epod.reader.engine.xray.XRayMentionExcerpt
 import com.epod.reader.engine.xray.XRayRecapSnapshot
+import com.epod.reader.ui.home.HomePaginationHelper
 
 sealed interface AppRoute {
     data object Home : AppRoute

@@ -47,9 +47,9 @@ import com.epod.reader.engine.xray.XRayEntityCard
 import com.epod.reader.engine.xray.XRayEntityCategory
 import com.epod.reader.engine.xray.XRayEntityTimelineEntry
 import com.epod.reader.engine.xray.XRayMentionExcerpt
-import com.epod.reader.ui.WordLookupSheetState
-import com.epod.reader.ui.XRayConfigTestStatus
-import com.epod.reader.ui.XRayTab
+import com.epod.reader.ui.state.WordLookupSheetState
+import com.epod.reader.ui.state.XRayConfigTestStatus
+import com.epod.reader.ui.state.XRayTab
 import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
@@ -81,12 +81,12 @@ import com.epod.reader.engine.model.TableCell
 import com.epod.reader.engine.model.TableColumnAlign
 import com.epod.reader.engine.model.TableRow
 import com.epod.reader.engine.model.TocEntry
-import com.epod.reader.ui.ArticleFilter
-import com.epod.reader.ui.ConfirmAction
-import com.epod.reader.ui.HomeTab
-import com.epod.reader.ui.ReaderReturnAnchor
-import com.epod.reader.ui.ReaderShareSheetState
-import com.epod.reader.ui.RemoteProgressSyncSheetState
+import com.epod.reader.ui.state.ArticleFilter
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.HomeTab
+import com.epod.reader.ui.state.ReaderReturnAnchor
+import com.epod.reader.ui.state.ReaderShareSheetState
+import com.epod.reader.ui.state.RemoteProgressSyncSheetState
 import com.epod.reader.ui.components.HomeFaviconBadgeEInkDayPreview
 import com.epod.reader.ui.components.HomeFaviconBadgeEInkNightPreview
 import com.epod.reader.ui.components.HomeFaviconBadgeNavyDarkPreview
@@ -109,7 +109,7 @@ import com.epod.reader.ui.screens.BooksSixRowListPageKompaktPreview
 import com.epod.reader.ui.screens.BooksSortAndViewSheetKompaktPreview
 import com.epod.reader.ui.screens.BooksThreeByTwoGridPageKompaktPreview
 import com.epod.reader.ui.screens.BooksTwoByTwoGridPageKompaktPreview
-import com.epod.reader.ui.ConnectSourceUiState
+import com.epod.reader.ui.state.ConnectSourceUiState
 import com.epod.reader.ui.screens.ConnectFeedbinKompaktPreview
 import com.epod.reader.ui.screens.ConnectGReaderKompaktPreview
 import com.epod.reader.ui.screens.ConnectMinifluxKompaktPreview
@@ -161,6 +161,16 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.epod.reader.ui.screens.HomeBooksActions
+import com.epod.reader.ui.screens.HomeLaterActions
+import com.epod.reader.ui.screens.HomeMediaLoaders
+import com.epod.reader.ui.screens.HomeNavigationActions
+import com.epod.reader.ui.screens.HomeScreenState
+import com.epod.reader.ui.screens.ReaderActionCallbacks
+import com.epod.reader.ui.screens.ReaderDocumentInputs
+import com.epod.reader.ui.screens.ReaderFormattingInputs
+import com.epod.reader.ui.screens.ReaderMediaAndChromeInputs
+import com.epod.reader.ui.screens.ReaderOverlayInputs
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -684,36 +694,46 @@ class ReaderKompaktScreenshotTest {
             uiFontScalePercent = uiFontScalePercent,
         ) {
             HomeScreen(
-                selectedTab = HomeTab.BOOKS,
-                articleFilter = ArticleFilter.LATER,
-                laterArticles = emptyList(),
-                archiveArticles = emptyList(),
-                books = books,
-                organizedBooks = organized.items,
-                continueReadingBook = expanse2,
-                bookViewMode = bookViewMode,
-                bookShelfCounts = organized.shelfCounts,
-                laterPage = 0,
-                archivePage = 0,
-                booksPage = 0,
-                nonEInkMode = nonEInkMode,
-                activeDownloads = emptySet(),
-                accountSnapshot = AccountStoreSnapshot(
-                    legacyMigrationDone = true,
-                    accounts = listOf(rwAcc),
-                    tabBindings = mapOf(TabSlot.BOOKS to rwAcc.id),
+                state = HomeScreenState(
+                    selectedTab = HomeTab.BOOKS,
+                    articleFilter = ArticleFilter.LATER,
+                    laterArticles = emptyList(),
+                    archiveArticles = emptyList(),
+                    books = books,
+                    organizedBooks = organized.items,
+                    continueReadingBook = expanse2,
+                    bookViewMode = bookViewMode,
+                    bookShelfCounts = organized.shelfCounts,
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    nonEInkMode = nonEInkMode,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = AccountStoreSnapshot(
+                        legacyMigrationDone = true,
+                        accounts = listOf(rwAcc),
+                        tabBindings = mapOf(TabSlot.BOOKS to rwAcc.id),
+                    ),
                 ),
-                onSelectTab = {},
-                onSelectArticleFilter = {},
-                onLaterPageChange = {},
-                onArchivePageChange = {},
-                onBooksPageChange = {},
-                onResetPageToZero = {},
-                onSyncNow = {},
-                onOpenSettings = {},
-                onOpenDocument = {},
-                peekCachedCover = { null },
-                loadCoverBitmap = { null },
+                navigationActions = HomeNavigationActions(
+                    onSelectTab = {},
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                ),
+                laterActions = HomeLaterActions(
+                    onSelectArticleFilter = {},
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                ),
+                booksActions = HomeBooksActions(
+                    onBooksPageChange = {},
+                ),
+                mediaLoaders = HomeMediaLoaders(
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                ),
             )
         }
     }
@@ -1489,54 +1509,64 @@ class ReaderKompaktScreenshotTest {
             uiFontScalePercent = uiFontScalePercent,
         ) {
             ReaderScreen(
-                doc = docEntity,
-                parsedDocument = parsed,
-                paginatedDocument = paginated,
-                currentPage = 0,
-                formatting = formatting,
-                footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-                nightModeSetting = if (nightMode) NightModeSetting.ON else NightModeSetting.OFF,
-                nonEInkMode = false,
-                paginationEnabled = true,
-                isDownloading = false,
-                isLoading = false,
-                loadError = null,
-                showOverlay = false,
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
-                onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
-                    paginated = engine.paginate(
-                        doc = parsed,
-                        viewportWidthPx = w,
-                        viewportHeightPx = h,
-                        formatting = formatting,
-                        density = d,
-                        scaledDensity = sd,
-                        finalPageFooterReservePx = footerReserve,
-                        cutoutInsets = cutouts,
-                        dualPane = false,
-                    )
-                },
-                onPrevPage = {},
-                onNextPage = {},
-                onToggleOverlay = {},
-                onBack = {},
-                onOpenToc = {},
-                onToggleFormattingSheet = {},
-                onRequestConfirmAction = {},
-                onConfirmPendingAction = {},
-                onCancelConfirmAction = {},
-                onRetryLoad = {},
-                onSetFontSizeSp = {},
-                onSetLineHeightMultiplier = {},
-                onSetHorizontalMarginDp = {},
-                onSetVerticalMarginDp = {},
-                onSetJustified = {},
-                onSetNightModeSetting = {},
-                onCycleFooterMetricMode = {},
-                peekInlineImageBitmap = { null },
-                loadInlineImageBitmap = { null },
-                statusClockBatteryLabelOverride = "9:42 AM \u00B7 87%",
+                docInputs = ReaderDocumentInputs(
+                    doc = docEntity,
+                    parsedDocument = parsed,
+                    paginatedDocument = paginated,
+                    currentPage = 0,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                ),
+                formattingInputs = ReaderFormattingInputs(
+                    formatting = formatting,
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = if (nightMode) NightModeSetting.ON else NightModeSetting.OFF,
+                    nonEInkMode = false,
+                    paginationEnabled = true,
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                ),
+                overlayInputs = ReaderOverlayInputs(
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                ),
+                mediaInputs = ReaderMediaAndChromeInputs(
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                    statusClockBatteryLabelOverride = "9:42 AM \u00B7 87%",
+                ),
+                callbacks = ReaderActionCallbacks(
+                    onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
+                        paginated = engine.paginate(
+                            doc = parsed,
+                            viewportWidthPx = w,
+                            viewportHeightPx = h,
+                            formatting = formatting,
+                            density = d,
+                            scaledDensity = sd,
+                            finalPageFooterReservePx = footerReserve,
+                            cutoutInsets = cutouts,
+                            dualPane = false,
+                        )
+                    },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onCycleFooterMetricMode = {},
+                ),
             )
         }
     }

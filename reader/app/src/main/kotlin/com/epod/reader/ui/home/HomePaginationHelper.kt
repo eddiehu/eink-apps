@@ -1,10 +1,14 @@
-package com.epod.reader.ui
+package com.epod.reader.ui.home
 
 import com.epod.reader.data.db.BookViewMode
 import com.epod.reader.data.db.FeedDirectoryOrganizer
 import com.epod.reader.data.db.FeedSortOrder
 import com.epod.reader.data.prefs.HomeTabKey
 import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.ui.state.ArticleFilter
+import com.epod.reader.ui.state.FeedFilter
+import com.epod.reader.ui.state.HomeTab
+import com.epod.reader.ui.state.ReaderUiState
 
 enum class HomeSlice {
     FEED_DIRECTORY,

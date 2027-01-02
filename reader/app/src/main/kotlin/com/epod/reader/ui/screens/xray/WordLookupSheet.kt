@@ -53,7 +53,7 @@ import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.engine.xray.XRayMentionExcerpt
-import com.epod.reader.ui.WordLookupSheetState
+import com.epod.reader.ui.state.WordLookupSheetState
 
 internal sealed interface WordLookupPageItem {
     data class EmptyMentions(

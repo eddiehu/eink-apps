@@ -117,6 +117,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.epod.reader.ui.home.FavoriteMutationQueue
+import com.epod.reader.ui.home.FeedSeenController
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ArticleFilter
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.FeedFilter
+import com.epod.reader.ui.state.HomeTab
+import com.epod.reader.ui.state.ReaderUiState
 
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -339,7 +347,7 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
         assertTrue(feedBackend.bulkSetSeenCalls.any { it.second && "feed_open_1" in it.first })
         assertTrue("feed_open_1" in harness.viewModel.uiState.value.sessionSeenIds)
 
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertEquals(2, harness.viewModel.uiState.value.feedUnseenArticles.size)
         assertTrue("feed_open_1" in harness.viewModel.uiState.value.sessionSeenIds)
@@ -347,7 +355,7 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
         // 2. Reopen and 1-tap Save to Later -> stays in ReaderScreen with location == LATER
         harness.viewModel.openDocument(harness.documentDao.getById("feed_open_1")!!)
         advanceUntilIdle()
-        harness.viewModel.saveActiveFeedArticleToLater()
+        harness.viewModel.readerActions.saveActiveFeedArticleToLater()
         advanceUntilIdle()
 
         val afterSaveState = harness.viewModel.uiState.value
@@ -362,13 +370,13 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
         assertEquals(listOf("feed_open_2"), afterSaveState.feedUnseenArticles.map { it.id })
 
         // 3. Open feed_open_2 and 1-tap Mark Unseen -> returns immediately to Home with isSeen == false
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         harness.viewModel.openDocument(feed2)
         advanceUntilIdle()
         assertTrue(harness.documentDao.getById("feed_open_2")!!.isSeen)
 
-        harness.viewModel.markActiveFeedArticleUnseen()
+        harness.viewModel.readerActions.markActiveFeedArticleUnseen()
         advanceUntilIdle()
 
         val afterUnseenState = harness.viewModel.uiState.value
@@ -607,15 +615,15 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
         assertTrue("Already-seen Feed article must not send redundant markArticlesSeen", feedBackend.bulkSetSeenCalls.isEmpty())
 
         // 2. #18 (C-09): Inline confirmAction (showOverlay == false) clears automatically on page turn
-        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.paginatedDocument!!.pageCount >= 2)
-        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        harness.viewModel.readerActions.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
         assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
         assertFalse(harness.viewModel.uiState.value.showOverlay)
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         assertEquals("Page turn while overlay hidden must clear confirmAction", ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         feedBackend.progressUpdates.clear()
 
@@ -650,16 +658,16 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         harness.viewModel.openDocument(feed1)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         val lastPage = harness.viewModel.uiState.value.paginatedDocument!!.pageCount - 1
-        harness.viewModel.goToReaderPage(lastPage)
+        harness.viewModel.readerActions.goToReaderPage(lastPage)
         advanceTimeBy(500L)
         advanceUntilIdle()
         assertEquals(1f, harness.documentDao.getById("f_atomic_1")!!.readingProgress, 0.001f)
 
         feedBackend.progressUpdates.clear()
-        harness.viewModel.markActiveFeedArticleUnseen()
+        harness.viewModel.readerActions.markActiveFeedArticleUnseen()
         advanceUntilIdle()
         val unseenDoc = harness.documentDao.getById("f_atomic_1")!!
         assertFalse(unseenDoc.isSeen)
@@ -688,7 +696,7 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(uncachedFeed.copy(tabSlot = TabSlot.FEED.name))
         // Before advanceUntilIdle(), saveActiveFeedArticleToLater() runs while loadDocumentJob is still suspended!
-        harness.viewModel.saveActiveFeedArticleToLater()
+        harness.viewModel.readerActions.saveActiveFeedArticleToLater()
         advanceUntilIdle()
 
         val midLoadState = harness.viewModel.uiState.value
@@ -892,7 +900,7 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
         assertTrue(feedBackend.bulkSetSeenCalls.isEmpty())
 
         // Enable Non-E-Ink Mode
-        harness.viewModel.setNonEInkMode(true)
+        harness.viewModel.appearanceActions.setNonEInkMode(true)
         advanceUntilIdle()
 
         // 2. Empty or unknown IDs are strict no-ops
@@ -1210,10 +1218,10 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
         // Opening f_new_unvisited then immediately signing out cancels serialized feed-seen write cleanly
         // and subsequent connect source (tok_b) serializes through SyncCoordinator without Account A leakage
         harness.viewModel.openDocument(harness.documentDao.getById("f_new_unvisited")!!)
-        harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
+        harness.viewModel.accountActions.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
         harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.FEED)
-        harness.viewModel.updateConnectSourceToken("tok_b")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("tok_b")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
 
         assertTrue(harness.viewModel.uiState.value.isTabConfigured(TabSlot.FEED))
@@ -1265,7 +1273,7 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertEquals(AppRoute.Reader("feed_9"), harness.viewModel.uiState.value.route)
 
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals(2, harness.viewModel.uiState.value.feedUnseenPage)
@@ -1290,11 +1298,11 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
 
-        harness.viewModel.toggleFormattingSheet()
+        harness.viewModel.readerActions.toggleFormattingSheet()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
 
-        harness.viewModel.saveActiveFeedArticleToLater()
+        harness.viewModel.readerActions.saveActiveFeedArticleToLater()
         advanceUntilIdle()
 
         val afterSave = harness.viewModel.uiState.value
@@ -1473,7 +1481,7 @@ class ReaderViewModelFeedTabTest : ReaderViewModelTestBase() {
 
         // 5. Disconnect FEED clears pendingUnseenIds without stale leak when reconnecting
         harness.viewModel.toggleFeedArticleSeen(harness.viewModel.uiState.value.feedSeenArticles.first())
-        harness.viewModel.disconnectTab(TabSlot.FEED)
+        harness.viewModel.accountActions.disconnectTab(TabSlot.FEED)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.feedUnseenArticles.isEmpty())
         assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())

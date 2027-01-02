@@ -51,6 +51,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.ReaderImageLoadContext
+import com.epod.reader.ui.screens.ReaderActionCallbacks
+import com.epod.reader.ui.screens.ReaderDocumentInputs
+import com.epod.reader.ui.screens.ReaderFormattingInputs
+import com.epod.reader.ui.screens.ReaderMediaAndChromeInputs
+import com.epod.reader.ui.screens.ReaderOverlayInputs
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -681,51 +688,61 @@ class ReaderImageViewerComposeTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = false) {
                 ReaderScreen(
-                    doc = doc,
-                    parsedDocument = parsed,
-                    paginatedDocument = paginated,
-                    currentPage = 0,
-                    formatting = formatting,
-                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-                    nightModeSetting = NightModeSetting.OFF,
-                    nonEInkMode = false,
-                    isDownloading = false,
-                    isLoading = false,
-                    loadError = null,
-                    showOverlay = false,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    activeImageBlockIndex = 1,
-                    activeImageTitle = "Mounted Comic Title",
-                    activeImageColPage = 0,
-                    activeImageRowPage = 0,
-                    onViewportMeasured = { _, _, _, _, _, _ -> },
-                    onPrevPage = {},
-                    onNextPage = {},
-                    onToggleOverlay = {},
-                    onBack = {},
-                    onOpenToc = {},
-                    onToggleFormattingSheet = {},
-                    onDismissImageViewer = { dismissed++ },
-                    onRequestConfirmAction = {},
-                    onConfirmPendingAction = {},
-                    onCancelConfirmAction = {},
-                    onRetryLoad = {},
-                    onSetFontSizeSp = {},
-                    onSetLineHeightMultiplier = {},
-                    onSetHorizontalMarginDp = {},
-                    onSetVerticalMarginDp = {},
-                    onSetJustified = {},
-                    onSetNightModeSetting = {},
-                    onCycleFooterMetricMode = {},
-                    peekInlineImageBitmap = { sampleBmp },
-                    loadInlineImageBitmap = { sampleBmp },
-                    peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
-                        Bitmap.createBitmap(sampleBmp, srcL, srcT, srcW, srcH)
-                    },
-                    loadInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
-                        Bitmap.createBitmap(sampleBmp, srcL, srcT, srcW, srcH)
-                    },
+                    docInputs = ReaderDocumentInputs(
+                        doc = doc,
+                        parsedDocument = parsed,
+                        paginatedDocument = paginated,
+                        currentPage = 0,
+                        isDownloading = false,
+                        isLoading = false,
+                        loadError = null,
+                    ),
+                    formattingInputs = ReaderFormattingInputs(
+                        formatting = formatting,
+                        footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = false,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    ),
+                    overlayInputs = ReaderOverlayInputs(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        activeImageBlockIndex = 1,
+                        activeImageTitle = "Mounted Comic Title",
+                        activeImageColPage = 0,
+                        activeImageRowPage = 0,
+                    ),
+                    mediaInputs = ReaderMediaAndChromeInputs(
+                        peekInlineImageBitmap = { sampleBmp },
+                        loadInlineImageBitmap = { sampleBmp },
+                        peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
+                            Bitmap.createBitmap(sampleBmp, srcL, srcT, srcW, srcH)
+                        },
+                        loadInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
+                            Bitmap.createBitmap(sampleBmp, srcL, srcT, srcW, srcH)
+                        },
+                    ),
+                    callbacks = ReaderActionCallbacks(
+                        onViewportMeasured = { _, _, _, _, _, _ -> },
+                        onPrevPage = {},
+                        onNextPage = {},
+                        onToggleOverlay = {},
+                        onBack = {},
+                        onOpenToc = {},
+                        onToggleFormattingSheet = {},
+                        onDismissImageViewer = { dismissed++ },
+                        onRequestConfirmAction = {},
+                        onConfirmPendingAction = {},
+                        onCancelConfirmAction = {},
+                        onRetryLoad = {},
+                        onCycleFooterMetricMode = {},
+                    ),
                 )
             }
         }
@@ -777,48 +794,58 @@ class ReaderImageViewerComposeTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = false) {
                 ReaderScreen(
-                    doc = doc,
-                    parsedDocument = parsed,
-                    paginatedDocument = paginated,
-                    currentPage = 0,
-                    formatting = formatting,
-                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-                    nightModeSetting = NightModeSetting.OFF,
-                    nonEInkMode = false,
-                    isDownloading = false,
-                    isLoading = false,
-                    loadError = null,
-                    showOverlay = false,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    activeImageBlockIndex = 1,
-                    activeImageTitle = "Downloading Image",
-                    activeImageColPage = 0,
-                    activeImageRowPage = 0,
-                    imageLoadContext = ReaderImageLoadContext(
-                        isDownloadingImages = true,
-                        isOnline = true,
+                    docInputs = ReaderDocumentInputs(
+                        doc = doc,
+                        parsedDocument = parsed,
+                        paginatedDocument = paginated,
+                        currentPage = 0,
+                        isDownloading = false,
+                        isLoading = false,
+                        loadError = null,
                     ),
-                    onViewportMeasured = { _, _, _, _, _, _ -> },
-                    onPrevPage = {},
-                    onNextPage = {},
-                    onToggleOverlay = {},
-                    onBack = {},
-                    onOpenToc = {},
-                    onToggleFormattingSheet = {},
-                    onRequestConfirmAction = {},
-                    onConfirmPendingAction = {},
-                    onCancelConfirmAction = {},
-                    onRetryLoad = {},
-                    onSetFontSizeSp = {},
-                    onSetLineHeightMultiplier = {},
-                    onSetHorizontalMarginDp = {},
-                    onSetVerticalMarginDp = {},
-                    onSetJustified = {},
-                    onSetNightModeSetting = {},
-                    onCycleFooterMetricMode = {},
-                    peekInlineImageBitmap = { null },
-                    loadInlineImageBitmap = { null },
+                    formattingInputs = ReaderFormattingInputs(
+                        formatting = formatting,
+                        footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = false,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    ),
+                    overlayInputs = ReaderOverlayInputs(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        activeImageBlockIndex = 1,
+                        activeImageTitle = "Downloading Image",
+                        activeImageColPage = 0,
+                        activeImageRowPage = 0,
+                    ),
+                    mediaInputs = ReaderMediaAndChromeInputs(
+                        imageLoadContext = ReaderImageLoadContext(
+                            isDownloadingImages = true,
+                            isOnline = true,
+                        ),
+                        peekInlineImageBitmap = { null },
+                        loadInlineImageBitmap = { null },
+                    ),
+                    callbacks = ReaderActionCallbacks(
+                        onViewportMeasured = { _, _, _, _, _, _ -> },
+                        onPrevPage = {},
+                        onNextPage = {},
+                        onToggleOverlay = {},
+                        onBack = {},
+                        onOpenToc = {},
+                        onToggleFormattingSheet = {},
+                        onRequestConfirmAction = {},
+                        onConfirmPendingAction = {},
+                        onCancelConfirmAction = {},
+                        onRetryLoad = {},
+                        onCycleFooterMetricMode = {},
+                    ),
                 )
             }
         }

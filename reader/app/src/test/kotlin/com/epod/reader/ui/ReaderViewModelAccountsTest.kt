@@ -119,6 +119,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.ReaderReturnAnchor
+import com.epod.reader.ui.state.ReaderShareSheetState
+import com.epod.reader.ui.state.ReaderUiState
 
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -184,8 +189,8 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertTrue(harness.viewModel.uiState.value.route is AppRoute.ConnectSource)
 
         // Blank token
-        harness.viewModel.updateConnectSourceToken("   ")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("   ")
+        harness.viewModel.accountActions.submitConnectSource()
         assertEquals(
             "Enter an access token.",
             harness.viewModel.uiState.value.connectSourceState?.errorMessage,
@@ -193,15 +198,15 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertTrue(harness.viewModel.uiState.value.route is AppRoute.ConnectSource)
 
         // Invalid token
-        harness.viewModel.updateConnectSourceToken("bad_tok")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("bad_tok")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
         assertNotNull(harness.viewModel.uiState.value.connectSourceState?.errorMessage)
         assertFalse(accountStore.hasAnyConfiguredTab())
 
         // Valid token with prefix -> sanitized, saved, bound to LATER, navigated Home, synced
-        harness.viewModel.updateConnectSourceToken("Token good_tok")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("Token good_tok")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
         assertTrue(accountStore.hasAnyConfiguredTab())
         val boundAccountId = accountStore.bindingFor(TabSlot.LATER)
@@ -282,7 +287,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertEquals(1.4f, harness.viewModel.uiState.value.formatting.lineHeightMultiplier, 0.0001f)
 
-        harness.viewModel.setLineHeightMultiplier(0.7f)
+        harness.viewModel.appearanceActions.setLineHeightMultiplier(0.7f)
         advanceUntilIdle()
         assertEquals(
             0.7f,
@@ -291,7 +296,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         )
         assertEquals(0.7f, harness.viewModel.uiState.value.formatting.lineHeightMultiplier, 0.0001f)
 
-        harness.viewModel.setLineHeightMultiplier(0.8f)
+        harness.viewModel.appearanceActions.setLineHeightMultiplier(0.8f)
         advanceUntilIdle()
         assertEquals(
             0.8f,
@@ -300,7 +305,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         )
         assertEquals(0.8f, harness.viewModel.uiState.value.formatting.lineHeightMultiplier, 0.0001f)
 
-        harness.viewModel.setLineHeightMultiplier(1.65f)
+        harness.viewModel.appearanceActions.setLineHeightMultiplier(1.65f)
         advanceUntilIdle()
         assertEquals(
             1.7f,
@@ -308,7 +313,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
             0.0001f,
         )
 
-        harness.viewModel.setLineHeightMultiplier(2.5f)
+        harness.viewModel.appearanceActions.setLineHeightMultiplier(2.5f)
         advanceUntilIdle()
         assertEquals(
             2.0f,
@@ -316,7 +321,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
             0.0001f,
         )
 
-        harness.viewModel.setLineHeightMultiplier(0.5f)
+        harness.viewModel.appearanceActions.setLineHeightMultiplier(0.5f)
         advanceUntilIdle()
         assertEquals(
             0.7f,
@@ -335,7 +340,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertFalse(harness.preferences.nonEInkModeFlow.value)
         assertTrue(harness.viewModel.uiState.value.isScreenInteractive)
 
-        harness.viewModel.setNonEInkMode(true)
+        harness.viewModel.appearanceActions.setNonEInkMode(true)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.nonEInkMode)
         assertTrue(harness.preferences.nonEInkModeFlow.value)
@@ -346,7 +351,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         harness.viewModel.onScreenInteractiveChanged(true)
         assertTrue(harness.viewModel.uiState.value.isScreenInteractive)
 
-        harness.viewModel.setNonEInkMode(false)
+        harness.viewModel.appearanceActions.setNonEInkMode(false)
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.nonEInkMode)
         assertFalse(harness.preferences.nonEInkModeFlow.value)
@@ -409,7 +414,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
 
@@ -421,12 +426,12 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(archiveDoc)
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
 
         // Cycle Archive back to PAGES_LEFT_IN_BOOK so Feed, Later, and Books each hold distinct modes
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
 
@@ -434,9 +439,9 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(bookDoc)
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode() // TIME_LEFT_IN_BOOK
-        harness.viewModel.cycleFooterMetricMode() // PAGES_LEFT_IN_CHAPTER
-        harness.viewModel.cycleFooterMetricMode() // TIME_LEFT_IN_CHAPTER
+        harness.viewModel.appearanceActions.cycleFooterMetricMode() // TIME_LEFT_IN_BOOK
+        harness.viewModel.appearanceActions.cycleFooterMetricMode() // PAGES_LEFT_IN_CHAPTER
+        harness.viewModel.appearanceActions.cycleFooterMetricMode() // TIME_LEFT_IN_CHAPTER
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER, harness.viewModel.uiState.value.footerMetricMode)
 
@@ -444,7 +449,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.saveActiveFeedArticleToLater()
+        harness.viewModel.readerActions.saveActiveFeedArticleToLater()
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
 
@@ -526,27 +531,27 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         // Feed alternates strictly between the 2 non-book modes
         harness.viewModel.openDocument(feedDoc)
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
 
         // Later starts normalized to TIME_LEFT_IN_BOOK and cycles back to PAGES_LEFT_IN_BOOK
         harness.viewModel.openDocument(laterDoc)
         assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
 
         // Books cycles through all 4 modes
         harness.viewModel.openDocument(bookDoc)
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
     }
 
@@ -593,37 +598,37 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
 
-        harness.viewModel.setReaderPaginationEnabled(true)
+        harness.viewModel.appearanceActions.setReaderPaginationEnabled(true)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
 
-        harness.viewModel.setReaderPaginationEnabled(false)
+        harness.viewModel.appearanceActions.setReaderPaginationEnabled(false)
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
 
         // First tap on unpaginated book footer advances straight to TIME_LEFT_IN_CHAPTER, then cycles book/chapter time
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER, harness.viewModel.uiState.value.footerMetricMode)
 
         // Turning pagination back on resumes the full 4-way book cycle
-        harness.viewModel.setReaderPaginationEnabled(true)
+        harness.viewModel.appearanceActions.setReaderPaginationEnabled(true)
         advanceUntilIdle()
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, harness.viewModel.uiState.value.footerMetricMode)
 
@@ -632,10 +637,10 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
-        harness.viewModel.cycleFooterMetricMode()
+        harness.viewModel.appearanceActions.cycleFooterMetricMode()
         advanceUntilIdle()
         assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
     }
@@ -649,7 +654,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.compactBookFooterShowClock)
         assertFalse(prefs.compactBookFooterShowClockFlow.value)
 
-        harness.viewModel.toggleCompactBookFooterShowClock()
+        harness.viewModel.appearanceActions.toggleCompactBookFooterShowClock()
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.compactBookFooterShowClock)
         assertTrue(prefs.compactBookFooterShowClockFlow.value)
@@ -658,7 +663,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertTrue(recreatedHarness.viewModel.uiState.value.compactBookFooterShowClock)
 
-        recreatedHarness.viewModel.toggleCompactBookFooterShowClock()
+        recreatedHarness.viewModel.appearanceActions.toggleCompactBookFooterShowClock()
         advanceUntilIdle()
         assertFalse(recreatedHarness.viewModel.uiState.value.compactBookFooterShowClock)
         assertFalse(prefs.compactBookFooterShowClockFlow.value)
@@ -753,8 +758,8 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
 
         // Changing UI font leaves active book reading formatting intact
         val originalBookFontSizeSp = harness.viewModel.uiState.value.formatting.fontSizeSp
-        harness.viewModel.setUiFontSelection(EInkFontSelection("hack", EInkFontWeight.REGULAR))
-        harness.viewModel.setUiFontScalePercent(125)
+        harness.viewModel.appearanceActions.setUiFontSelection(EInkFontSelection("hack", EInkFontWeight.REGULAR))
+        harness.viewModel.appearanceActions.setUiFontScalePercent(125)
         advanceUntilIdle()
         assertEquals(EInkFontSelection("hack", EInkFontWeight.REGULAR), harness.viewModel.uiState.value.uiFontSelection)
         assertEquals(125, harness.viewModel.uiState.value.uiFontScalePercent)
@@ -762,7 +767,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertEquals(EInkFontWeight.MEDIUM, harness.viewModel.uiState.value.formatting.fontWeight)
         assertEquals(originalBookFontSizeSp, harness.viewModel.uiState.value.formatting.fontSizeSp)
 
-        harness.viewModel.setUiFontScalePercent(40)
+        harness.viewModel.appearanceActions.setUiFontScalePercent(40)
         advanceUntilIdle()
         assertEquals(EInkUiFontScale.MIN_PERCENT, harness.viewModel.uiState.value.uiFontScalePercent)
     }
@@ -792,11 +797,11 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         val userFontId = harness.viewModel.uiState.value.userFonts.single().id
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
-        harness.viewModel.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection(userFontId, EInkFontWeight.REGULAR))
-        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 56)
+        harness.viewModel.appearanceActions.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection(userFontId, EInkFontWeight.REGULAR))
+        harness.viewModel.readerActions.paginateReaderViewport(480, 800, 1.5f, 1.5f, 56)
         advanceUntilIdle()
         val initialPaginated = harness.viewModel.uiState.value.paginatedDocument
-        harness.viewModel.clearCustomFontFolder()
+        harness.viewModel.appearanceActions.clearCustomFontFolder()
         advanceUntilIdle()
         val afterClear = harness.viewModel.uiState.value
         assertTrue(afterClear.userFonts.isEmpty())
@@ -823,7 +828,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 56)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 800, 1.5f, 1.5f, 56)
         advanceUntilIdle()
 
         val initialPaginated = harness.viewModel.uiState.value.paginatedDocument
@@ -831,7 +836,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
 
         // 1-arg active-tab overload with Medium-supporting font ("bitter")
         val bitterMed = EInkFontSelection("bitter", EInkFontWeight.MEDIUM)
-        harness.viewModel.setReadingFontSelection(bitterMed)
+        harness.viewModel.appearanceActions.setReadingFontSelection(bitterMed)
         advanceUntilIdle()
 
         val afterBitter = harness.viewModel.uiState.value
@@ -845,7 +850,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         // 400-only font ("pt_serif") with MEDIUM clamps formatting.fontWeight to REGULAR and repaginates
         val afterBitterPaginated = afterBitter.paginatedDocument
         val ptMed = EInkFontSelection("pt_serif", EInkFontWeight.MEDIUM)
-        harness.viewModel.setReadingFontSelection(ptMed)
+        harness.viewModel.appearanceActions.setReadingFontSelection(ptMed)
         advanceUntilIdle()
 
         val afterPt = harness.viewModel.uiState.value
@@ -858,7 +863,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
 
         // 2-arg explicit-tab overload updates BOOKS without altering active FEED formatting
         val literataMed = EInkFontSelection("literata", EInkFontWeight.MEDIUM)
-        harness.viewModel.setReadingFontSelection(HomeTabKey.BOOKS, literataMed)
+        harness.viewModel.appearanceActions.setReadingFontSelection(HomeTabKey.BOOKS, literataMed)
         advanceUntilIdle()
 
         assertEquals(literataMed, harness.preferences.readingFontSelectionsFlow.value[HomeTabKey.BOOKS])
@@ -866,7 +871,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
 
         // Updating widthPercent on a width-capable font updates formatting.fontWidthPercent and repaginates
         val notoDefault = EInkFontSelection("noto_serif", EInkFontWeight.REGULAR, widthPercent = null)
-        harness.viewModel.setReadingFontSelection(notoDefault)
+        harness.viewModel.appearanceActions.setReadingFontSelection(notoDefault)
         advanceUntilIdle()
         val afterNotoDefault = harness.viewModel.uiState.value
         assertEquals("noto_serif", afterNotoDefault.formatting.fontId)
@@ -874,7 +879,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         val notoDefaultPaginated = afterNotoDefault.paginatedDocument
 
         val notoNarrow = EInkFontSelection("noto_serif", EInkFontWeight.REGULAR, widthPercent = 80)
-        harness.viewModel.setReadingFontSelection(notoNarrow)
+        harness.viewModel.appearanceActions.setReadingFontSelection(notoNarrow)
         advanceUntilIdle()
         val afterNotoNarrow = harness.viewModel.uiState.value
         assertEquals(notoNarrow, afterNotoNarrow.activeReadingFontSelection)
@@ -882,11 +887,11 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertFalse(afterNotoNarrow.paginatedDocument === notoDefaultPaginated)
 
         // Out-of-bounds width clamps to Noto Serif min (65) and switching to non-width font resolves null
-        harness.viewModel.setReadingFontSelection(EInkFontSelection("noto_serif", EInkFontWeight.REGULAR, widthPercent = 40))
+        harness.viewModel.appearanceActions.setReadingFontSelection(EInkFontSelection("noto_serif", EInkFontWeight.REGULAR, widthPercent = 40))
         advanceUntilIdle()
         assertEquals(65, harness.viewModel.uiState.value.formatting.fontWidthPercent)
 
-        harness.viewModel.setReadingFontSelection(EInkFontSelection("literata", EInkFontWeight.REGULAR, widthPercent = 80))
+        harness.viewModel.appearanceActions.setReadingFontSelection(EInkFontSelection("literata", EInkFontWeight.REGULAR, widthPercent = 80))
         advanceUntilIdle()
         assertNull(harness.viewModel.uiState.value.formatting.fontWidthPercent)
     }
@@ -1002,8 +1007,8 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
             reauthAccountId = oldReadwise.id,
             returnToAccounts = true,
         )
-        harness.viewModel.updateConnectSourceToken("new_rotated_tok_5678")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("new_rotated_tok_5678")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
         val promptState = harness.viewModel.uiState.value.connectSourceState!!
         assertNotNull(promptState.readwiseMismatchPrompt)
@@ -1011,7 +1016,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertTrue(harness.accountStore.accountFor(oldReadwise.id)!!.needsReauth)
 
         // Rotated token confirmation keeps existing AccountId and clears needsReauth
-        harness.viewModel.confirmReadwiseRotatedTokenReauth()
+        harness.viewModel.accountActions.confirmReadwiseRotatedTokenReauth()
         advanceUntilIdle()
         assertEquals(AppRoute.Accounts, harness.viewModel.uiState.value.route)
         val updatedOld = harness.accountStore.accountFor(oldReadwise.id)!!
@@ -1026,11 +1031,11 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
             targetTab = TabSlot.LATER,
             reauthAccountId = oldReadwise.id,
         )
-        harness.viewModel.updateConnectSourceToken("second_acct_9999")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("second_acct_9999")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
         assertNotNull(harness.viewModel.uiState.value.connectSourceState?.readwiseMismatchPrompt)
-        harness.viewModel.confirmReadwiseDifferentAccountReauth()
+        harness.viewModel.accountActions.confirmReadwiseDifferentAccountReauth()
         advanceUntilIdle()
         val boundLaterId = harness.accountStore.bindingFor(TabSlot.LATER)!!
         assertTrue(boundLaterId != oldReadwise.id)
@@ -1046,7 +1051,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         val fbConnect = harness.viewModel.uiState.value.connectSourceState!!
         assertTrue(fbConnect.isIdentityLocked)
         assertEquals("reader@example.com", fbConnect.email)
-        harness.viewModel.updateConnectSourceEmail("hacker@example.com")
+        harness.viewModel.accountActions.updateConnectSourceEmail("hacker@example.com")
         assertEquals("reader@example.com", harness.viewModel.uiState.value.connectSourceState!!.email)
 
         harness.viewModel.openConnectSource(
@@ -1059,9 +1064,9 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertEquals(GReaderPreset.MINIFLUX, grConnect.gReaderPreset)
         assertEquals("https://miniflux.example.com", grConnect.serverUrl)
         assertEquals("alice", grConnect.username)
-        harness.viewModel.selectConnectSourceGReaderPreset(GReaderPreset.FRESHRSS)
-        harness.viewModel.updateConnectSourceServerUrl("https://other.example.com")
-        harness.viewModel.updateConnectSourceUsername("bob")
+        harness.viewModel.accountActions.selectConnectSourceGReaderPreset(GReaderPreset.FRESHRSS)
+        harness.viewModel.accountActions.updateConnectSourceServerUrl("https://other.example.com")
+        harness.viewModel.accountActions.updateConnectSourceUsername("bob")
         val grAfterLockedEdits = harness.viewModel.uiState.value.connectSourceState!!
         assertEquals(GReaderPreset.MINIFLUX, grAfterLockedEdits.gReaderPreset)
         assertEquals("https://miniflux.example.com", grAfterLockedEdits.serverUrl)
@@ -1127,15 +1132,15 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         harness.viewModel.navigateBack()
         assertEquals(AppRoute.Accounts, harness.viewModel.uiState.value.route)
 
-        harness.viewModel.useAccountForTab(TabSlot.LATER, healthy.id)
+        harness.viewModel.accountActions.useAccountForTab(TabSlot.LATER, healthy.id)
         advanceUntilIdle()
         assertEquals(healthy.id, harness.accountStore.bindingFor(TabSlot.LATER))
 
-        harness.viewModel.disconnectTab(TabSlot.LATER)
+        harness.viewModel.accountActions.disconnectTab(TabSlot.LATER)
         advanceUntilIdle()
         assertNull(harness.accountStore.bindingFor(TabSlot.LATER))
 
-        harness.viewModel.signOutAccount(healthy.id)
+        harness.viewModel.accountActions.signOutAccount(healthy.id)
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.hasAnyConfiguredTab)
         assertEquals("Accounts", harness.viewModel.uiState.value.accountsButtonLabel)
@@ -1218,8 +1223,8 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
 
         // 1. New-account replace on bound FEED tab clears sessionSeenIds and bumps feedUnseenScrollResetGeneration
         harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.FEED)
-        harness.viewModel.updateConnectSourceToken("tok_feed_new_2")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("tok_feed_new_2")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
         val acc2Id = harness.accountStore.bindingFor(TabSlot.FEED)!!
         assertTrue(acc2Id != acc1.id)
@@ -1252,11 +1257,11 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
             targetTab = TabSlot.FEED,
             reauthAccountId = acc2Id,
         )
-        harness.viewModel.updateConnectSourceToken("tok_feed_diff_3")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("tok_feed_diff_3")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
         assertNotNull(harness.viewModel.uiState.value.connectSourceState?.readwiseMismatchPrompt)
-        harness.viewModel.confirmReadwiseDifferentAccountReauth()
+        harness.viewModel.accountActions.confirmReadwiseDifferentAccountReauth()
         advanceUntilIdle()
         val acc3Id = harness.accountStore.bindingFor(TabSlot.FEED)!!
         assertTrue(acc3Id != acc2Id)
@@ -1285,8 +1290,8 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
 
         // 3. Matching-existing account switch on bound FEED tab clears sessionSeenIds and bumps generation
         harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.FEED)
-        harness.viewModel.updateConnectSourceToken("tok_existing_4")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("tok_existing_4")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
         assertEquals(accExisting.id, harness.accountStore.bindingFor(TabSlot.FEED))
         assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
@@ -1330,8 +1335,8 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
 
         // 1. Navigate back mid-suspended authenticate(): cancels auth, keeps old binding, seq stays 0
         harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.FEED, returnToAccounts = false)
-        harness.viewModel.updateConnectSourceToken("new_tok_1")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("new_tok_1")
+        harness.viewModel.accountActions.submitConnectSource()
         authEntered.await()
 
         harness.viewModel.navigateBack()
@@ -1353,11 +1358,11 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         authEntered = CompletableDeferred()
         authResultGate = CompletableDeferred()
         harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.LATER, returnToAccounts = true)
-        harness.viewModel.updateConnectSourceToken("new_tok_2")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("new_tok_2")
+        harness.viewModel.accountActions.submitConnectSource()
         authEntered.await()
 
-        harness.viewModel.useAccountForTab(TabSlot.LATER, accOther.id)
+        harness.viewModel.accountActions.useAccountForTab(TabSlot.LATER, accOther.id)
         authResultGate.complete(
             AuthVerificationResult.Success(
                 displayLabel = "Token ••••ok_2",
@@ -1375,8 +1380,8 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         val staleGate = CompletableDeferred<AuthVerificationResult>()
         authResultGate = staleGate
         harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.BOOKS)
-        harness.viewModel.updateConnectSourceToken("stale_tok")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("stale_tok")
+        harness.viewModel.accountActions.submitConnectSource()
         authEntered.await()
 
         harness.viewModel.openConnectSource(provider = ProviderType.READWISE, targetTab = TabSlot.BOOKS)
@@ -1393,15 +1398,15 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
 
         // 4. Failed auth leaves connectSourceAuthCommitSeq unchanged; successful auth increments it to 1L
         authResultGate = CompletableDeferred()
-        harness.viewModel.updateConnectSourceToken("bad_tok")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("bad_tok")
+        harness.viewModel.accountActions.submitConnectSource()
         authResultGate.complete(AuthVerificationResult.Failure("Unauthorized", isUnauthorized = true))
         advanceUntilIdle()
         assertEquals(0L, harness.viewModel.uiState.value.connectSourceAuthCommitSeq)
 
         authResultGate = CompletableDeferred()
-        harness.viewModel.updateConnectSourceToken("good_books_tok")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("good_books_tok")
+        harness.viewModel.accountActions.submitConnectSource()
         authResultGate.complete(
             AuthVerificationResult.Success(
                 displayLabel = "Token ••••_tok",
@@ -1437,8 +1442,8 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
             reauthAccountId = accOld.id,
             returnToAccounts = true,
         )
-        harness.viewModel.updateConnectSourceToken("different_feed_tok_5")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("different_feed_tok_5")
+        harness.viewModel.accountActions.submitConnectSource()
         authResultGate.complete(
             AuthVerificationResult.Success(
                 displayLabel = "Token ••••ok_5",
@@ -1449,7 +1454,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertNotNull(harness.viewModel.uiState.value.connectSourceState?.readwiseMismatchPrompt)
 
-        harness.viewModel.confirmReadwiseDifferentAccountReauth()
+        harness.viewModel.accountActions.confirmReadwiseDifferentAccountReauth()
         syncEntered.await()
         assertEquals(AppRoute.Accounts, harness.viewModel.uiState.value.route)
         assertEquals(2L, harness.viewModel.uiState.value.connectSourceAuthCommitSeq)
@@ -1512,11 +1517,11 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
 
         assertEquals(MuditaDisplayMode.CLEAR, harness.viewModel.uiState.value.muditaDisplayMode)
         assertFalse(harness.viewModel.uiState.value.muditaKompaktMode)
-        harness.viewModel.setMuditaKompaktMode(true)
+        harness.viewModel.appearanceActions.setMuditaKompaktMode(true)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.muditaKompaktMode)
         assertTrue(harness.preferences.muditaKompaktModeFlow.value)
-        harness.viewModel.setMuditaKompaktMode(false)
+        harness.viewModel.appearanceActions.setMuditaKompaktMode(false)
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.muditaKompaktMode)
         assertFalse(harness.preferences.muditaKompaktModeFlow.value)
@@ -1526,17 +1531,17 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
 
         for (mode in MuditaDisplayMode.entries) {
-            harness.viewModel.setMuditaDisplayMode(mode)
+            harness.viewModel.appearanceActions.setMuditaDisplayMode(mode)
             advanceUntilIdle()
             assertEquals(mode, harness.viewModel.uiState.value.muditaDisplayMode)
             assertEquals(mode, harness.preferences.muditaDisplayModeFlow.value)
             assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
         }
 
-        harness.viewModel.setMuditaDisplayMode(MuditaDisplayMode.SPEED)
-        harness.viewModel.setReaderMuditaDisplayMode(HomeTabKey.FEED, MuditaDisplayMode.AUTO)
-        harness.viewModel.setReaderMuditaDisplayMode(HomeTabKey.LATER, MuditaDisplayMode.CONTRAST)
-        harness.viewModel.setReaderMuditaDisplayMode(HomeTabKey.BOOKS, MuditaDisplayMode.CLEAR)
+        harness.viewModel.appearanceActions.setMuditaDisplayMode(MuditaDisplayMode.SPEED)
+        harness.viewModel.appearanceActions.setReaderMuditaDisplayMode(HomeTabKey.FEED, MuditaDisplayMode.AUTO)
+        harness.viewModel.appearanceActions.setReaderMuditaDisplayMode(HomeTabKey.LATER, MuditaDisplayMode.CONTRAST)
+        harness.viewModel.appearanceActions.setReaderMuditaDisplayMode(HomeTabKey.BOOKS, MuditaDisplayMode.CLEAR)
         advanceUntilIdle()
 
         assertEquals(MuditaDisplayMode.SPEED, harness.viewModel.uiState.value.muditaDisplayMode)
@@ -1549,7 +1554,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertEquals(HomeTabKey.FEED, harness.viewModel.uiState.value.activeReadingTabKey)
         assertEquals(MuditaDisplayMode.AUTO, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
 
-        harness.viewModel.setActiveReaderMuditaDisplayMode(MuditaDisplayMode.QUALITY)
+        harness.viewModel.appearanceActions.setActiveReaderMuditaDisplayMode(MuditaDisplayMode.QUALITY)
         advanceUntilIdle()
         assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
         assertEquals(MuditaDisplayMode.QUALITY, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.FEED))
@@ -1561,7 +1566,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertEquals(HomeTabKey.LATER, harness.viewModel.uiState.value.activeReadingTabKey)
         assertEquals(MuditaDisplayMode.CONTRAST, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
 
-        harness.viewModel.setActiveReaderMuditaDisplayMode(MuditaDisplayMode.SPEED)
+        harness.viewModel.appearanceActions.setActiveReaderMuditaDisplayMode(MuditaDisplayMode.SPEED)
         advanceUntilIdle()
         assertEquals(MuditaDisplayMode.SPEED, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
         assertEquals(MuditaDisplayMode.SPEED, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.LATER))
@@ -1573,7 +1578,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertEquals(HomeTabKey.BOOKS, harness.viewModel.uiState.value.activeReadingTabKey)
         assertEquals(MuditaDisplayMode.CLEAR, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
 
-        harness.viewModel.setActiveReaderMuditaDisplayMode(MuditaDisplayMode.CONTRAST)
+        harness.viewModel.appearanceActions.setActiveReaderMuditaDisplayMode(MuditaDisplayMode.CONTRAST)
         advanceUntilIdle()
         assertEquals(MuditaDisplayMode.CONTRAST, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
         assertEquals(MuditaDisplayMode.CONTRAST, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.BOOKS))
@@ -1825,8 +1830,8 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
 
         // Launch signOutAccount(feedbinAcc) and useAccountForTab(FEED, feedbinAcc) back-to-back without yielding
-        harness.viewModel.signOutAccount(feedbinAcc.id)
-        harness.viewModel.useAccountForTab(TabSlot.FEED, feedbinAcc.id)
+        harness.viewModel.accountActions.signOutAccount(feedbinAcc.id)
+        harness.viewModel.accountActions.useAccountForTab(TabSlot.FEED, feedbinAcc.id)
         advanceUntilIdle()
 
         assertNull("Signed-out account must stay removed", store.accountFor(feedbinAcc.id))
@@ -1879,13 +1884,13 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
             reauthAccountId = rwAcc.id,
             returnToAccounts = true,
         )
-        harness.viewModel.updateConnectSourceToken("fresh_tok_12345")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("fresh_tok_12345")
+        harness.viewModel.accountActions.submitConnectSource()
         testScheduler.runCurrent()
         assertTrue(authStarted.isCompleted)
 
         // Sign out account while reauth network verification is in flight
-        harness.viewModel.signOutAccount(rwAcc.id)
+        harness.viewModel.accountActions.signOutAccount(rwAcc.id)
         releaseAuth.complete(Unit)
         advanceUntilIdle()
 

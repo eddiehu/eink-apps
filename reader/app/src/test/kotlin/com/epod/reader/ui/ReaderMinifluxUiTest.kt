@@ -31,8 +31,8 @@ import com.epod.reader.data.db.DocumentKinds
 import com.epod.reader.data.db.DocumentLocations
 import com.epod.reader.data.db.ReaderDocumentEntity
 import com.epod.reader.engine.model.ReaderFormatting
-import com.epod.reader.ui.ConfirmAction
-import com.epod.reader.ui.ReaderShareSheetState
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.ReaderShareSheetState
 import com.epod.reader.ui.components.tryShareArticleUrl
 import com.epod.reader.ui.screens.FormattingSheet
 import com.epod.reader.ui.screens.ReaderShareActionSheet

@@ -1,4 +1,4 @@
-package com.epod.reader.ui
+package com.epod.reader.ui.reader
 
 import android.net.Uri
 import com.epod.eink.preview.KompaktPreviewMode
@@ -28,6 +28,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import com.epod.reader.ui.ReaderViewModel
+import com.epod.reader.ui.home.toPreferenceKey
+import com.epod.reader.ui.state.HomeTab
+import com.epod.reader.ui.state.ReaderUiState
+import com.epod.reader.ui.state.footerItemType
 
 /**
  * Coordinates reader/UI appearance preferences, per-tab reading typography, custom font store

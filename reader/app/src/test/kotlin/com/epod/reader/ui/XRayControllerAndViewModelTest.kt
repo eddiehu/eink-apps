@@ -82,6 +82,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.ui.reader.ReaderSessionController
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ReaderUiState
+import com.epod.reader.ui.state.WordLookupSheetState
+import com.epod.reader.ui.state.XRayConfigTestStatus
+import com.epod.reader.ui.state.XRayTab
+import com.epod.reader.ui.state.XRayUiState
+import com.epod.reader.ui.reader.isDocumentSessionRoute
+import com.epod.reader.ui.xray.XRayController
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class XRayControllerAndViewModelTest {
@@ -285,11 +294,11 @@ class XRayControllerAndViewModelTest {
                 )
                 vm.openDocument(book)
                 advanceUntilIdle()
-                vm.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+                vm.readerActions.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
                 advanceUntilIdle()
                 assertNotNull(vm.uiState.value.parsedDocument)
 
-                vm.setReaderOverlayVisible(true)
+                vm.readerActions.setReaderOverlayVisible(true)
                 assertTrue(vm.uiState.value.showOverlay)
                 vm.openXRay(book.id)
                 advanceUntilIdle()
@@ -306,7 +315,7 @@ class XRayControllerAndViewModelTest {
                     timeline = emptyList(),
                     lastSeenBlockIndex = 0,
                 )
-                vm.openXRayEntityCard(card)
+                vm.xrayActions.openEntityCard(card)
                 assertNotNull(vm.uiState.value.xrayState.selectedEntityCard)
                 vm.navigateBack()
                 assertNull(vm.uiState.value.xrayState.selectedEntityCard)
@@ -316,13 +325,13 @@ class XRayControllerAndViewModelTest {
 
                 // Jump to footnote in chapter 2 so footnoteReturnAnchor is active
                 val fnId = vm.uiState.value.parsedDocument!!.footnotes.keys.first()
-                vm.openFootnote(fnId)
-                vm.jumpToActiveFootnote()
+                vm.readerActions.openFootnote(fnId)
+                vm.readerActions.jumpToActiveFootnote()
                 advanceUntilIdle()
                 assertNotNull(vm.uiState.value.footnoteReturnAnchor)
 
                 // Long-press on word opens non-null WordLookupSheet while keeping footnoteReturnAnchor
-                vm.onBookWordLongPressed(
+                vm.xrayActions.onBookWordLongPressed(
                     PageWordHit("Kaladin", "Kaladin", 0, 0, 7, 10),
                 )
                 advanceUntilIdle()
@@ -464,57 +473,57 @@ class XRayControllerAndViewModelTest {
                 vm.openXRayConfig()
                 assertEquals(AppRoute.XRayConfig(AppRoute.Settings), vm.uiState.value.route)
 
-                vm.updateXRayConfigDraftKey("AIzaSy\u200BBadKey")
-                vm.saveXRayApiKey()
+                vm.xrayActions.updateConfigDraftKey("AIzaSy\u200BBadKey")
+                vm.xrayActions.saveApiKey()
                 val errStatus = vm.uiState.value.xrayState.configTestStatus as XRayConfigTestStatus.Error
                 assertFalse(errStatus.message.contains("AIzaSy"))
                 assertFalse(errStatus.message.contains('\u200B'))
                 assertFalse(vm.uiState.value.xrayState.hasApiKey)
 
                 // Loading models before saving a key fails with clear guidance
-                vm.updateXRayConfigDraftKey("AIzaSyDraftOnlyKey")
-                vm.loadXRayAvailableModels()
+                vm.xrayActions.updateConfigDraftKey("AIzaSyDraftOnlyKey")
+                vm.xrayActions.loadAvailableModels()
                 assertEquals(
                     "Save your API key first to load models.",
                     vm.uiState.value.xrayState.modelsLoadError,
                 )
                 assertEquals(0, listModelsCalls)
 
-                vm.updateXRayConfigDraftKey("AIzaSyValidKey_12345")
-                vm.saveXRayApiKey()
+                vm.xrayActions.updateConfigDraftKey("AIzaSyValidKey_12345")
+                vm.xrayActions.saveApiKey()
                 advanceUntilIdle()
                 assertTrue(vm.uiState.value.xrayState.hasApiKey)
                 assertEquals("", vm.uiState.value.xrayState.configDraftKey)
                 assertNull(vm.uiState.value.xrayState.modelsLoadError)
 
                 // Load live models -> cached on repeat call -> selecting model updates summary -> key change invalidates cache
-                vm.loadXRayAvailableModels()
+                vm.xrayActions.loadAvailableModels()
                 advanceUntilIdle()
                 assertEquals(2, vm.uiState.value.xrayState.availableModels.size)
                 assertEquals(1, listModelsCalls)
-                vm.loadXRayAvailableModels()
+                vm.xrayActions.loadAvailableModels()
                 advanceUntilIdle()
                 assertEquals(1, listModelsCalls)
 
-                assertTrue(vm.selectXRayModelId("gemini-3.1-pro-preview"))
+                assertTrue(vm.xrayActions.selectModelId("gemini-3.1-pro-preview"))
                 assertEquals("gemini-3.1-pro-preview", vm.uiState.value.xrayState.modelId)
                 assertEquals("gemini-3.1-pro-preview", vm.uiState.value.xrayState.formatConfigSummary())
 
                 // Test API key surfaces resolved modelVersion as "Verified · <modelVersion>"
-                vm.testXRayApiKey()
+                vm.xrayActions.testApiKey()
                 advanceUntilIdle()
                 assertEquals(
                     XRayConfigTestStatus.Success("Verified \u00B7 gemini-3.1-pro-preview"),
                     vm.uiState.value.xrayState.configTestStatus,
                 )
 
-                vm.updateXRayConfigDraftKey("AIzaSyReplacedKey_67890")
-                vm.saveXRayApiKey()
+                vm.xrayActions.updateConfigDraftKey("AIzaSyReplacedKey_67890")
+                vm.xrayActions.saveApiKey()
                 advanceUntilIdle()
                 assertTrue(vm.uiState.value.xrayState.availableModels.isEmpty())
 
                 // #11 & #13: Back from XRayConfig clears draft key, resets status, and returns to exact caller route
-                vm.updateXRayConfigDraftKey("temp_draft")
+                vm.xrayActions.updateConfigDraftKey("temp_draft")
                 vm.navigateBack()
                 assertEquals(AppRoute.Settings, vm.uiState.value.route)
                 assertEquals("", vm.uiState.value.xrayState.configDraftKey)
@@ -532,7 +541,7 @@ class XRayControllerAndViewModelTest {
                 vm.openDocument(book)
                 advanceUntilIdle()
                 assertNotNull(vm.uiState.value.parsedDocument)
-                vm.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+                vm.readerActions.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
                 advanceUntilIdle()
                 vm.openXRay(book.id)
                 advanceUntilIdle()
@@ -556,17 +565,17 @@ class XRayControllerAndViewModelTest {
                     ),
                 )
                 repo.enqueueBookIndex(book.id, allowCellular = false)
-                vm.nextReaderPage()
+                vm.readerActions.nextReaderPage()
                 advanceUntilIdle()
                 vm.openXRay(book.id)
                 advanceUntilIdle()
                 assertNotNull(vm.uiState.value.xrayState.recapSnapshot)
                 assertTrue(vm.uiState.value.xrayState.recapSnapshot!!.leftPageStartCharOffset > 0)
-                vm.refineXRayCurrentChapterRecap()
+                vm.xrayActions.refineCurrentChapterRecap()
                 advanceUntilIdle()
                 assertTrue(vm.uiState.value.xrayState.isRefiningCurrentChapter)
 
-                vm.clearXRayApiKey()
+                vm.xrayActions.clearApiKey()
                 advanceUntilIdle()
                 assertFalse(vm.uiState.value.xrayState.hasApiKey)
                 assertFalse(vm.uiState.value.xrayState.isRefiningCurrentChapter)
@@ -716,7 +725,7 @@ class XRayControllerAndViewModelTest {
                 )
                 vm.openDocument(bookA)
                 advanceUntilIdle()
-                vm.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+                vm.readerActions.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
                 advanceUntilIdle()
                 vm.openXRay(bookA.id)
                 advanceUntilIdle()
@@ -724,7 +733,7 @@ class XRayControllerAndViewModelTest {
                 assertTrue(vm.uiState.value.xrayState.recapSnapshot?.isStale == true)
                 assertTrue(vm.uiState.value.xrayState.visibleEntities.isEmpty())
 
-                vm.prepareOrResumeXRay(bookA.id, allowCellular = false)
+                vm.xrayActions.prepareOrResumeXRay(bookA.id, allowCellular = false)
                 advanceUntilIdle()
                 repo.processPendingBooks()
                 advanceUntilIdle()
@@ -734,8 +743,8 @@ class XRayControllerAndViewModelTest {
 
                 // #7: Dual-pane spread across Chapter 1 -> Chapter 2 anchors strictly to left page start (< right page!)
                 vm.navigateBack() // back to Reader
-                vm.setDualPane(true)
-                vm.paginateReaderViewport(1200, 700, 1.5f, 1.5f, 84)
+                vm.appearanceActions.setDualPane(true)
+                vm.readerActions.paginateReaderViewport(1200, 700, 1.5f, 1.5f, 84)
                 advanceUntilIdle()
                 val dualPaginated = vm.uiState.value.paginatedDocument!!
                 val ch2Start = vm.uiState.value.parsedDocument!!.globalCharOffset(
@@ -747,13 +756,13 @@ class XRayControllerAndViewModelTest {
                     it.pageIndex % 2 == 0 && it.startCharOffset > 0 && it.startCharOffset < ch2Start
                 }
                 assertTrue("Expected a dual-pane left page in Ch 1 > 0", leftPageInCh1 >= 2)
-                vm.goToReaderPage(leftPageInCh1)
+                vm.readerActions.goToReaderPage(leftPageInCh1)
                 advanceUntilIdle()
                 val expectedLeftAnchor = vm.uiState.value.paginatedDocument!!.pages[leftPageInCh1].startCharOffset
                 vm.openXRay(bookA.id)
                 advanceUntilIdle()
                 refineCalls.clear()
-                vm.refineXRayCurrentChapterRecap()
+                vm.xrayActions.refineCurrentChapterRecap()
                 advanceUntilIdle()
                 assertEquals(1, refineCalls.size)
                 assertEquals("Chapter 1", refineCalls.first().first)
@@ -766,7 +775,7 @@ class XRayControllerAndViewModelTest {
 
                 // #8: Advancing pages mid-chapter clears cached match when charOffset changes
                 vm.navigateBack()
-                vm.nextReaderPage()
+                vm.readerActions.nextReaderPage()
                 advanceUntilIdle()
                 vm.openXRay(bookA.id)
                 advanceUntilIdle()
@@ -779,7 +788,7 @@ class XRayControllerAndViewModelTest {
 
                 // #8: Stale in-flight refinement from Book A does not overwrite Book B after switching books
                 useBookAGate = true
-                vm.refineXRayCurrentChapterRecap()
+                vm.xrayActions.refineCurrentChapterRecap()
                 advanceUntilIdle()
                 vm.openDocument(bookB)
                 advanceUntilIdle()
@@ -792,8 +801,8 @@ class XRayControllerAndViewModelTest {
                 repo.enqueueBookIndex(bookB.id, allowCellular = false)
                 repo.processPendingBooks()
                 advanceUntilIdle()
-                vm.setDualPane(false)
-                vm.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+                vm.appearanceActions.setDualPane(false)
+                vm.readerActions.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
                 advanceUntilIdle()
                 val bBlocks = xrayDao.getBlocks(bookB.id)
                 assertTrue("Expected >= 2 blocks for TOC-less Book B, got ${bBlocks.size}", bBlocks.size >= 2)
@@ -801,13 +810,13 @@ class XRayControllerAndViewModelTest {
                 val bPageInBlock1 = vm.uiState.value.paginatedDocument!!.pages.indexOfFirst {
                     it.startCharOffset > bBlock1Start
                 }.coerceAtLeast(1)
-                vm.goToReaderPage(bPageInBlock1)
+                vm.readerActions.goToReaderPage(bPageInBlock1)
                 advanceUntilIdle()
                 vm.openXRay(bookB.id)
                 advanceUntilIdle()
                 useBookAGate = false
                 refineCalls.clear()
-                vm.refineXRayCurrentChapterRecap()
+                vm.xrayActions.refineCurrentChapterRecap()
                 advanceUntilIdle()
                 assertEquals(1, refineCalls.size)
                 assertFalse(
@@ -817,18 +826,18 @@ class XRayControllerAndViewModelTest {
                 assertTrue(refineCalls.first().second.contains("BookBPartTwoText"))
 
                 // Volume-key paging on AppRoute.XRay (Recap + Index)
-                vm.setXRayRecapTotalPages(3)
+                vm.xrayActions.setRecapTotalPages(3)
                 assertTrue(vm.onVolumeDownPressed())
                 assertEquals(1, vm.uiState.value.xrayState.recapPage)
                 assertTrue(vm.onVolumeUpPressed())
                 assertEquals(0, vm.uiState.value.xrayState.recapPage)
-                vm.selectXRayTab(XRayTab.INDEX)
-                vm.setXRayIndexTotalPages(2)
+                vm.xrayActions.selectXRayTab(XRayTab.INDEX)
+                vm.xrayActions.setIndexTotalPages(2)
                 assertTrue(vm.onVolumeDownPressed())
                 assertEquals(1, vm.uiState.value.xrayState.indexPage)
 
                 // Disconnect Books tab clears X-Ray state and returns to Home
-                vm.disconnectTab(TabSlot.BOOKS)
+                vm.accountActions.disconnectTab(TabSlot.BOOKS)
                 advanceUntilIdle()
                 assertEquals(AppRoute.Home, vm.uiState.value.route)
                 assertTrue(vm.uiState.value.xrayState.bookStatesByDocId.isEmpty())

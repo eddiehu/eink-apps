@@ -7,7 +7,7 @@ import com.epod.reader.engine.model.ParsedDocument
 import com.epod.reader.engine.model.RenderedPage
 import com.epod.reader.engine.model.TableRenderMode
 import com.epod.reader.engine.model.charLength
-import com.epod.reader.ui.ConfirmAction
+import com.epod.reader.ui.state.ConfirmAction
 import kotlin.math.roundToInt
 
 internal data class VisiblePageItemBounds(

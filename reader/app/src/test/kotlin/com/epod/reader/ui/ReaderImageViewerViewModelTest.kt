@@ -35,6 +35,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.ui.reader.ReaderSessionController
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.ReaderUiState
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReaderImageViewerViewModelTest : ReaderViewModelTestBase() {
@@ -76,7 +80,7 @@ class ReaderImageViewerViewModelTest : ReaderViewModelTestBase() {
         vm.openDocument(entity)
         advanceUntilIdle()
 
-        vm.paginateReaderViewport(
+        vm.readerActions.paginateReaderViewport(
             viewportWidthPx = 480,
             viewportHeightPx = 800,
             density = 1.5f,
@@ -91,7 +95,7 @@ class ReaderImageViewerViewModelTest : ReaderViewModelTestBase() {
         assertTrue("Expected ImageBlock in parsed blocks", imageIdx >= 0)
 
         // Open image viewer
-        vm.openImageViewer(imageIdx)
+        vm.readerActions.openImageViewer(imageIdx)
         val opened = vm.uiState.value
         assertEquals(imageIdx, opened.activeImageBlockIndex)
         assertEquals("Comic Punchline", opened.activeImageTitle)
@@ -109,7 +113,7 @@ class ReaderImageViewerViewModelTest : ReaderViewModelTestBase() {
         )
 
         // Volume keys step rowPage / colPage without turning the underlying reader page
-        vm.setImageViewerPageBounds(totalColPages = 2, totalRowPages = 3)
+        vm.readerActions.setImageViewerPageBounds(totalColPages = 2, totalRowPages = 3)
         val readerPageBefore = vm.uiState.value.currentReaderPage
 
         assertTrue(vm.onVolumeDownPressed())
@@ -300,7 +304,7 @@ class ReaderImageViewerViewModelTest : ReaderViewModelTestBase() {
         assertEquals(1, streamCalls)
 
         // Trigger overlapping reloadActiveDocumentImagesIfOpen() via setNonEInkMode while first backfill is in-flight
-        vm.setNonEInkMode(true)
+        vm.appearanceActions.setNonEInkMode(true)
         runCurrent()
         assertTrue(vm.uiState.value.isDownloadingImages)
         assertEquals(2, streamCalls)
@@ -363,7 +367,7 @@ class ReaderImageViewerViewModelTest : ReaderViewModelTestBase() {
 
         // Go back online and toggle non-E-Ink mode -> triggers reloadActiveDocumentImagesIfOpen()
         harness.networkMonitor.setState(isConnected = true, isUnmeteredWifi = true)
-        vm.setNonEInkMode(true)
+        vm.appearanceActions.setNonEInkMode(true)
         runCurrent()
         assertTrue(vm.uiState.value.isDownloadingImages)
 

@@ -1,4 +1,4 @@
-package com.epod.reader.ui
+package com.epod.reader.ui.xray
 
 import com.epod.eink.system.NetworkMonitor
 import com.epod.reader.data.xray.AndroidXRayCredentialStore
@@ -18,6 +18,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ReaderUiState
+import com.epod.reader.ui.state.XRayConfigTestStatus
 
 /**
  * Manages AI X-Ray configuration state: Gemini API key validation/storage, connection testing,

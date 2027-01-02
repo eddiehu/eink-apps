@@ -7,7 +7,7 @@ import com.epod.reader.data.prefs.ReadingPaceTracker
 import com.epod.reader.data.content.StorageStats
 import com.epod.reader.engine.model.PaginatedDocument
 import com.epod.reader.engine.model.ReaderFooterMetricMode
-import com.epod.reader.ui.FeedFilter
+import com.epod.reader.ui.state.FeedFilter
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId

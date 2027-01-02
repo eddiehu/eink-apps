@@ -1,4 +1,4 @@
-package com.epod.reader.ui
+package com.epod.reader.ui.xray
 
 import com.epod.eink.system.NetworkMonitor
 import com.epod.reader.data.xray.AndroidXRayCredentialStore
@@ -16,6 +16,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ReaderUiState
+import com.epod.reader.ui.state.XRayTab
 
 /**
  * Facade coordinating [XRayConfigController] (settings/API key/model selection) and

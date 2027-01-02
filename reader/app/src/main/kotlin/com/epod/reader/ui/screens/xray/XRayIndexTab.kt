@@ -43,7 +43,7 @@ import com.epod.eink.ui.theme.EInkTypography
 import com.epod.reader.engine.xray.XRayBookIndexStatus
 import com.epod.reader.engine.xray.XRayEntityCard
 import com.epod.reader.engine.xray.XRayLocalSearch
-import com.epod.reader.ui.XRayUiState
+import com.epod.reader.ui.state.XRayUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop

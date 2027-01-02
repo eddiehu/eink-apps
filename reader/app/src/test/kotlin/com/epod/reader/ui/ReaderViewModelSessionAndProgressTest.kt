@@ -125,6 +125,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.epod.reader.ui.reader.ReaderSessionController
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.HomeTab
 
 
 
@@ -168,16 +172,16 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(book)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
         advanceUntilIdle()
 
         // Immersive reader stays invariant across overlay toggles (#14), while status bar reveals with overlay
         assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
 
@@ -185,10 +189,10 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         assertEquals(3, parsed.toc.size)
 
         // Jump to Chapter 2 and Chapter 3 (#1): must land on page > 0 and resolve exact active TOC index!
-        harness.viewModel.openToc()
+        harness.viewModel.readerActions.openToc()
         assertEquals(AppRoute.Toc("book_multi"), harness.viewModel.uiState.value.route)
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
-        harness.viewModel.jumpToTocEntry(parsed.toc[1])
+        harness.viewModel.readerActions.jumpToTocEntry(parsed.toc[1])
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
         val ch2PageIdx = harness.viewModel.uiState.value.currentReaderPage
         assertTrue("Expected Chapter 2 to land past page 0, got $ch2PageIdx", ch2PageIdx > 0)
@@ -196,8 +200,8 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         val ch2Probe = (ch2PageObj.endCharOffset - 1).coerceAtLeast(ch2PageObj.startCharOffset)
         assertEquals(1, resolveActiveTocIndex(parsed.toc, parsed, ch2Probe))
 
-        harness.viewModel.openToc()
-        harness.viewModel.jumpToTocEntry(parsed.toc[2])
+        harness.viewModel.readerActions.openToc()
+        harness.viewModel.readerActions.jumpToTocEntry(parsed.toc[2])
         val ch3PageIdx = harness.viewModel.uiState.value.currentReaderPage
         assertTrue("Expected Chapter 3 to land past Chapter 2, got $ch3PageIdx vs $ch2PageIdx", ch3PageIdx > ch2PageIdx)
         val ch3PageObj = harness.viewModel.uiState.value.paginatedDocument!!.pages[ch3PageIdx]
@@ -207,7 +211,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         // Rapid page turns debounce DB writes by 400ms (#17)
         val dbProgressBeforeTurn = harness.documentDao.getById("book_multi")!!.readingProgress
         clockMs += 60_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceTimeBy(200L)
         assertEquals(dbProgressBeforeTurn, harness.documentDao.getById("book_multi")!!.readingProgress, 0.0001f)
         advanceTimeBy(250L)
@@ -231,7 +235,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
 
         // Open TOC, lock/unlock briefly on Toc route, return to Reader, read 35s with second forward turn, close
-        harness.viewModel.openToc()
+        harness.viewModel.readerActions.openToc()
         harness.viewModel.onScreenInteractiveChanged(false)
         harness.viewModel.onBackgroundStop()
         advanceUntilIdle()
@@ -242,9 +246,9 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         assertEquals(AppRoute.Reader("book_multi"), harness.viewModel.uiState.value.route)
 
         clockMs += 35_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
 
         val sessions = harness.outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.CREATE_BOOK_SESSION }
@@ -288,25 +292,25 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(book)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         val parsed = harness.viewModel.uiState.value.parsedDocument!!
         assertEquals(3, parsed.toc.size)
 
         // Read in Chapter 1 for 140s with 2 forward turns
         clockMs += 70_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         clockMs += 70_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         val ch1EndProgress = harness.viewModel.uiState.value.anchoredProgress
         assertTrue(ch1EndProgress > 0f && ch1EndProgress < 0.4f)
 
         // Jump via TOC to Chapter 3 -> must split & emit Chapter 1 session (0 -> ch1EndProgress) and re-anchor at Chapter 3
         clockMs += 10_000L
-        harness.viewModel.openToc()
-        harness.viewModel.jumpToTocEntry(parsed.toc[2])
+        harness.viewModel.readerActions.openToc()
+        harness.viewModel.readerActions.jumpToTocEntry(parsed.toc[2])
         advanceUntilIdle()
         val ch3StartProgress = harness.viewModel.uiState.value.anchoredProgress
         assertTrue("Expected Chapter 3 progress > 0.5, got $ch3StartProgress", ch3StartProgress > 0.5f)
@@ -323,15 +327,15 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         // Read in Chapter 3 for 130s with 2 forward turns -> second session starts at ch3StartProgress
         clockMs += 65_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         clockMs += 65_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         val ch3EndProgress = harness.viewModel.uiState.value.anchoredProgress
         assertTrue(ch3EndProgress > ch3StartProgress)
 
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         val allSessionMutations = harness.outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.CREATE_BOOK_SESSION }
         assertEquals(2, allSessionMutations.size)
@@ -404,7 +408,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         // 1. Open and paginate article -> charCount populated in DB, page 0 displayed
         harness.viewModel.openDocument(article)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        harness.viewModel.readerActions.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
         advanceUntilIdle()
 
         val dbArticle = harness.documentDao.getById("art_pace")!!
@@ -414,7 +418,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         // Read page 0 slowly (45s) then turn to page 1 -> LATER (and FEED consumer) CPM decreases below 1280; BOOKS unchanged
         clockMs += 45_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         val cpmAfterArticle = harness.viewModel.uiState.value.readingCharsPerMinute
         assertTrue("Expected slower CPM (< 1280) after 45s page read, got $cpmAfterArticle", cpmAfterArticle < ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
@@ -422,13 +426,13 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         assertEquals(cpmAfterArticle, harness.preferences.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.preferences.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
 
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
 
         // 2. Open and paginate book -> charCount populated in DB, active CPM comes from BOOKS bucket
         harness.viewModel.openDocument(book)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        harness.viewModel.readerActions.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
         advanceUntilIdle()
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
 
@@ -439,8 +443,8 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         // Open TOC after 20s and jump to Chapter 2 -> TOC jump must NOT update BOOKS CPM even if it lands on next page!
         clockMs += 20_000L
-        harness.viewModel.openToc()
-        harness.viewModel.jumpToTocEntry(bookParsed.toc[1])
+        harness.viewModel.readerActions.openToc()
+        harness.viewModel.readerActions.jumpToTocEntry(bookParsed.toc[1])
         advanceUntilIdle()
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
 
@@ -448,7 +452,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         val ch2Start = harness.viewModel.uiState.value.currentReaderPage
         if (ch2Start < bookPaginated.pageCount - 1) {
             clockMs += 12_000L
-            harness.viewModel.nextReaderPage()
+            harness.viewModel.readerActions.nextReaderPage()
             advanceUntilIdle()
             val cpmAfterBookTurn = harness.viewModel.uiState.value.readingCharsPerMinute
             assertTrue(
@@ -460,7 +464,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         // 3. signOutAccount preserves learned Later (shared with Feed) & Books readingCharsPerMinute values
         val learnedBooksCpm = harness.preferences.readingCharsPerMinute(HomeTabKey.BOOKS)
-        harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
+        harness.viewModel.accountActions.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
         advanceUntilIdle()
         assertEquals(cpmAfterArticle, harness.viewModel.uiState.value.readingCharsPerMinuteFor(HomeTabKey.LATER), 0.01f)
         assertEquals(cpmAfterArticle, harness.viewModel.uiState.value.readingCharsPerMinuteFor(HomeTabKey.FEED), 0.01f)
@@ -540,35 +544,35 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         // 1. Reading Feed article (paginated or continuous scroll) must NOT update FEED, LATER, or BOOKS CPM
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        harness.viewModel.readerActions.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
         advanceUntilIdle()
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
         clockMs += 10_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
 
-        harness.viewModel.setNonEInkMode(true)
+        harness.viewModel.appearanceActions.setNonEInkMode(true)
         advanceUntilIdle()
         clockMs += 15_000L
-        harness.viewModel.onScrollReaderPageVisible(2)
+        harness.viewModel.readerActions.onScrollReaderPageVisible(2)
         advanceUntilIdle()
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, prefs.readingCharsPerMinute(HomeTabKey.BOOKS), 0.01f)
-        harness.viewModel.setNonEInkMode(false)
+        harness.viewModel.appearanceActions.setNonEInkMode(false)
         advanceUntilIdle()
 
         // 2. Reading Later article updates LATER and propagates to FEED; BOOKS remains unchanged
         harness.viewModel.openDocument(laterDoc)
         advanceUntilIdle()
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
-        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        harness.viewModel.readerActions.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
         advanceUntilIdle()
         clockMs += 50_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         val laterCpm = prefs.readingCharsPerMinute(HomeTabKey.LATER)
         assertTrue("Expected LATER CPM < default after slow read", laterCpm < ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
@@ -579,10 +583,10 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
         assertEquals(laterCpm, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
-        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        harness.viewModel.readerActions.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
         advanceUntilIdle()
         clockMs += 10_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertEquals(laterCpm, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
         assertEquals(laterCpm, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
@@ -592,10 +596,10 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(bookDoc)
         advanceUntilIdle()
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
-        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        harness.viewModel.readerActions.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
         advanceUntilIdle()
         clockMs += 8_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         val booksCpm = prefs.readingCharsPerMinute(HomeTabKey.BOOKS)
         assertTrue("Expected BOOKS CPM > default after fast read", booksCpm > ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
@@ -660,7 +664,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         assertEquals(1_600f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
 
         // Returning home resolves uiState.readingCharsPerMinute for Feed & Later from LATER pace, Books from BOOKS
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         harness.viewModel.selectHomeTab(HomeTab.FEED)
         advanceUntilIdle()
         assertEquals(640f, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
@@ -674,23 +678,23 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         // 6. Mid-read Save to Later must NOT credit Feed page dwell, then starts tracking from next Later page
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
+        harness.viewModel.readerActions.paginateReaderViewport(420, 620, 1.5f, 1.5f, 64)
         advanceUntilIdle()
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
 
         clockMs += 45_000L
-        harness.viewModel.saveActiveFeedArticleToLater()
+        harness.viewModel.readerActions.saveActiveFeedArticleToLater()
         advanceUntilIdle()
         assertEquals(DocumentLocations.LATER, harness.viewModel.uiState.value.activeDoc?.location)
 
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(640f, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.01f)
         assertEquals(640f, prefs.readingCharsPerMinute(HomeTabKey.FEED), 0.01f)
 
         clockMs += 20_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
         val updatedLaterCpm = prefs.readingCharsPerMinute(HomeTabKey.LATER)
@@ -740,13 +744,13 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(book)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
 
         repeat(2) {
             advanceTimeBy(120_000L) // +2m (capped to 90s per page turn)
-            harness.viewModel.nextReaderPage()
+            harness.viewModel.readerActions.nextReaderPage()
         }
         advanceTimeBy(120_000L) // +2m trailing time without turn (not credited)
         harness.viewModel.onScreenInteractiveChanged(false)
@@ -864,7 +868,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(
+        harness.viewModel.readerActions.paginateReaderViewport(
             viewportWidthPx = 420,
             viewportHeightPx = 560,
             density = 1.5f,
@@ -877,12 +881,12 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         assertTrue(pageCount >= 3)
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
 
-        harness.viewModel.onScrollReaderPageVisible(1)
+        harness.viewModel.readerActions.onScrollReaderPageVisible(1)
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
         assertTrue(harness.viewModel.uiState.value.anchoredProgress > 0f)
 
         // Clamping beyond last page sets final page and progress = 1f
-        harness.viewModel.onScrollReaderPageVisible(pageCount + 5)
+        harness.viewModel.readerActions.onScrollReaderPageVisible(pageCount + 5)
         assertEquals(pageCount - 1, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(1f, harness.viewModel.uiState.value.anchoredProgress, 0.001f)
 
@@ -953,7 +957,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
         advanceUntilIdle()
 
         val stateBefore = harness.viewModel.uiState.value
@@ -962,7 +966,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         // Dwell 35 seconds on spread 0..1 then flip to spread 2..3
         now += 35_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
 
         assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
@@ -1061,29 +1065,29 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(book)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
 
         // Page 1: read 65s and turn page
         clockMs += 65_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
 
         // Page 2: read 30s, open Reader overlay for 120s (paused!), close overlay, read 30s, turn page
         clockMs += 30_000L
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         clockMs += 120_000L
-        harness.viewModel.hideReaderOverlay()
+        harness.viewModel.readerActions.hideReaderOverlay()
         assertFalse(harness.viewModel.uiState.value.showOverlay)
         clockMs += 30_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
 
         // Page 3: sit idle for 90s without turning and close back to Home -> tail 90s is excluded
         clockMs += 90_000L
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
 
         val sessions = harness.outboxDao.getAllOrdered().filter {
@@ -1125,7 +1129,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
         advanceUntilIdle()
 
         val pageCount = harness.viewModel.uiState.value.paginatedDocument!!.pageCount
@@ -1134,14 +1138,14 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         // Idempotent call for already-active page 0 must not record pace or alter state
         now += 35_000L
-        harness.viewModel.onScrollReaderPageVisible(0)
+        harness.viewModel.readerActions.onScrollReaderPageVisible(0)
         advanceUntilIdle()
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(initialCpm, prefs.readingCharsPerMinute(HomeTabKey.LATER), 0.001f)
 
         // Forward scroll (0 -> 1) updates page and readingCharsPerMinute
         now += 35_000L
-        harness.viewModel.onScrollReaderPageVisible(1)
+        harness.viewModel.readerActions.onScrollReaderPageVisible(1)
         advanceUntilIdle()
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
         val cpmAfterForward = prefs.readingCharsPerMinute(HomeTabKey.LATER)
@@ -1149,7 +1153,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         // Backward scroll (1 -> 0) updates page & anchoredProgress without recording a pace sample
         now += 35_000L
-        harness.viewModel.onScrollReaderPageVisible(0)
+        harness.viewModel.readerActions.onScrollReaderPageVisible(0)
         advanceUntilIdle()
         val expectedPage0Progress = harness.viewModel.uiState.value.paginatedDocument!!.progressForPage(0)
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
@@ -1202,13 +1206,13 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(docs[1])
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.paginatedDocument!!.pageCount >= 3)
 
         val shelfWhileOpenBeforeTurn = harness.viewModel.uiState.value.laterArticles
         now = 25_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         // In-memory anchoredProgress updates immediately on page turn
         assertTrue(harness.viewModel.uiState.value.anchoredProgress > 0f)
 
@@ -1227,7 +1231,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         )
 
         // Closing Reader applies the deferred shelf snapshot and pins active Later item at index 0
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         val afterCloseState = harness.viewModel.uiState.value
         assertEquals(listOf("later_1", "later_0"), afterCloseState.laterArticles.map { it.id })
@@ -1285,7 +1289,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         // 1. Open -> background stop WITHOUT turning a page: no DB timestamp bump, no UPDATE_PROGRESS sent
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
 
@@ -1297,7 +1301,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         // 2. Close to home WITHOUT turning a page: still no DB timestamp bump, no UPDATE_PROGRESS sent
         harness.viewModel.onForegroundStart()
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertEquals(initialTs, harness.documentDao.getById(doc.id)!!.lastReadAtMs)
         assertTrue(harness.laterBackend.progressUpdates.isEmpty())
@@ -1306,12 +1310,12 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         // 3. Re-open, turn page, wait >15s for local checkpoint, then background stop -> enqueues & flushes with checkpoint timestamp
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
 
         val checkpointTs = initialTs + 120_000L
         now = checkpointTs
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         // Advance past 15s debounce so local checkpoint writes progress + lastReadAtMs = checkpointTs
         testScheduler.advanceTimeBy(ReaderSessionController.DEFAULT_PROGRESS_PERSIST_DEBOUNCE_MS + 1_000L)
         testScheduler.runCurrent()
@@ -1409,9 +1413,9 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         // 1. Open doc A, turn a page, then switch directly to doc B -> doc A progress is flushed immediately
         harness.viewModel.openDocument(docA)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         assertTrue(harness.laterBackend.progressUpdates.isEmpty())
 
         harness.viewModel.openDocument(docB)
@@ -1422,15 +1426,15 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         // 2. Open book, turn a page, change status in-reader (to WANT_TO_READ), then close without turning -> no spurious UPDATE_PROGRESS
         harness.viewModel.openDocument(book)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
 
-        harness.viewModel.setBookStatus(book.id, BookStatus.WANT_TO_READ)
+        harness.viewModel.booksActions.setBookStatus(book.id, BookStatus.WANT_TO_READ)
         advanceUntilIdle()
         assertTrue(harness.booksBackend.progressUpdates.isEmpty())
 
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertTrue(
             "Closing after in-reader status change without further page turns must not emit spurious UPDATE_PROGRESS",
@@ -1484,7 +1488,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         vm.openDocument(book)
         testScheduler.runCurrent()
         gate.armForNextPartial(null) { vm.uiState.value.paginatedDocument }
-        vm.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        vm.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         testScheduler.runCurrent()
 
         val partialCh1 = vm.uiState.value.paginatedDocument!!
@@ -1495,16 +1499,16 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         assertTrue("Expected Chapter 3 offset > 0", expectedCh3Offset > 0)
 
         // Jump out-of-window from Chapter 1 directly to Chapter 3
-        vm.jumpToTocEntry(ch3Toc)
+        vm.readerActions.jumpToTocEntry(ch3Toc)
         gate.armForNextPartial(partialCh1) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
 
         // Read 2 forward pages in Chapter 3 (>= 120s active) and close reader to flush the post-jump session
         now += 70_000L
-        vm.nextReaderPage()
+        vm.readerActions.nextReaderPage()
         testScheduler.runCurrent()
         now += 70_000L
-        vm.nextReaderPage()
+        vm.readerActions.nextReaderPage()
         testScheduler.runCurrent()
 
         gate.releaseAll()
@@ -1519,26 +1523,26 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
             localWordEnd = 7,
             globalCharOffset = expectedCh3Offset + 10,
         )
-        vm.onBookWordLongPressed(hit)
+        vm.xrayActions.onBookWordLongPressed(hit)
         testScheduler.runCurrent()
         assertNotNull(vm.uiState.value.wordLookupSheet)
-        vm.openLinkActionSheet("https://example.com/ref")
+        vm.readerActions.openLinkActionSheet("https://example.com/ref")
         assertNull(vm.uiState.value.wordLookupSheet)
-        vm.dismissLinkActionSheet()
+        vm.readerActions.dismissLinkActionSheet()
 
-        vm.onBookWordLongPressed(hit)
+        vm.xrayActions.onBookWordLongPressed(hit)
         testScheduler.runCurrent()
         assertNotNull(vm.uiState.value.wordLookupSheet)
-        vm.openImageAlt(com.epod.reader.engine.model.ImageAltText(primary = "Alt text"))
+        vm.readerActions.openImageAlt(com.epod.reader.engine.model.ImageAltText(primary = "Alt text"))
         assertNull(vm.uiState.value.wordLookupSheet)
-        vm.dismissImageAlt()
+        vm.readerActions.dismissImageAlt()
 
-        vm.onBookWordLongPressed(hit)
+        vm.xrayActions.onBookWordLongPressed(hit)
         testScheduler.runCurrent()
         assertNotNull(vm.uiState.value.wordLookupSheet)
-        vm.requestConfirmAction(ConfirmAction.FINISH_BOOK)
+        vm.readerActions.requestConfirmAction(ConfirmAction.FINISH_BOOK)
         assertNull(vm.uiState.value.wordLookupSheet)
-        vm.cancelConfirmAction()
+        vm.readerActions.cancelConfirmAction()
 
         vm.navigateBack()
         testScheduler.runCurrent()
@@ -1553,7 +1557,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         // Reopen with active wordLookupSheet then verify openDocument clears it too
         vm.openDocument(book)
         testScheduler.runCurrent()
-        vm.onBookWordLongPressed(hit)
+        vm.xrayActions.onBookWordLongPressed(hit)
         testScheduler.runCurrent()
         assertNotNull(vm.uiState.value.wordLookupSheet)
         vm.openDocument(book)
@@ -1597,15 +1601,15 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         harness.viewModel.onScreenInteractiveChanged(true)
         harness.viewModel.openDocument(book)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 48)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 800, 1.5f, 1.5f, 48)
         advanceUntilIdle()
 
         // Read >= 120s and >= 2 page turns so closing would record a completed session
         now += 70_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         now += 70_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
 
         // Screen locks: MainActivity ON_STOP synchronously reads PowerManager.isInteractive == false
@@ -1627,7 +1631,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         assertTrue(booksBackend.recordedSessions.isEmpty())
 
         // Leaving to Home now closes and records the single continuous session
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertEquals(1, booksBackend.recordedSessions.size)
     }
@@ -1716,7 +1720,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         // Closing back to Home re-subscribes full-library observers cleanly
         inReader = false
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertEquals(0.35f, harness.viewModel.uiState.value.laterArticles.single { it.id == doc.id }.readingProgress, 0.001f)
     }
@@ -1757,12 +1761,12 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(book)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
         advanceUntilIdle()
 
         // Active read segment 1: 70s + forward turn
         clockMs += 70_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
 
         // Screen-lock ON_STOP: MainActivity reports !interactive before onBackgroundStop()
@@ -1790,7 +1794,7 @@ class ReaderViewModelSessionAndProgressTest : ReaderViewModelTestBase() {
         // Advancing virtual time past the 10-minute split timer must NOT split/expire the resumed session
         clockMs += 60_000L
         advanceTimeBy(ReadingSessionTracker.SESSION_SPLIT_GAP_MS + 5_000L)
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertTrue(
             "Cancelled 10-minute split timer must not emit a session while actively reading",

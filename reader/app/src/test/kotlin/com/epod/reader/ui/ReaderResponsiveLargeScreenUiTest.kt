@@ -33,6 +33,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.epod.reader.ui.state.ConfirmAction
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w632dp-h840dp-xhdpi", application = Application::class)

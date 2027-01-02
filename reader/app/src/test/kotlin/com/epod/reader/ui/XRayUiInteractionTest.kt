@@ -164,6 +164,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.WordLookupSheetState
+import com.epod.reader.ui.state.XRayConfigTestStatus
+import com.epod.reader.ui.state.XRayTab
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

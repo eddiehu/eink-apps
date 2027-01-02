@@ -1,6 +1,5 @@
 package com.epod.reader.ui.screens
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,102 +26,72 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDivider
-import com.epod.eink.ui.components.EInkInlineActionState
 import com.epod.eink.ui.components.EInkScrollableGrid
 import com.epod.eink.ui.components.EInkScrollableList
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
-import com.epod.reader.backends.model.BackendCapabilities
-import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.db.BookLibraryItem
 import com.epod.reader.data.db.BookShelfFilter
 import com.epod.reader.data.db.BookViewMode
-import com.epod.reader.data.favicon.FaviconBitmap
 import com.epod.reader.data.db.ReaderDocumentEntity
-import com.epod.reader.data.sync.SyncProgress
-import com.epod.reader.ui.ArticleFilter
-import com.epod.reader.ui.FeedFilter
-import com.epod.reader.ui.HomePaginationHelper
-import com.epod.reader.ui.HomeSlice
-import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.home.HomePaginationHelper
+import com.epod.reader.ui.home.HomeSlice
+import com.epod.reader.ui.state.ArticleFilter
+import com.epod.reader.ui.state.FeedFilter
+import com.epod.reader.ui.state.HomeTab
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 internal fun HomeFeedTabBody(
-    feedFilter: FeedFilter,
-    feedAutoMarkRead: Boolean = true,
+    state: HomeScreenState,
+    chrome: HomeTabChromeContext,
+    navigationActions: HomeNavigationActions,
+    feedActions: HomeFeedActions,
+    mediaLoaders: HomeMediaLoaders,
     activeFeedItems: List<ReaderDocumentEntity>,
     activePage: Int,
     effectiveFeedArticlesPerPage: Int,
-    tabNeedsReauth: Boolean,
-    activeProviderLabel: String?,
-    activeTabSlot: TabSlot,
-    isTabSyncing: Boolean,
-    displayedSyncProgress: SyncProgress,
-    activeSyncingMessage: String,
-    nonEInkMode: Boolean,
     activeListState: LazyListState?,
     feedScrollResetKey: Int,
-    sessionSeenIds: Set<String>,
-    chromePadding: PaddingValues,
-    viewportHeightDp: Dp = 0.dp,
-    isRefreshingIndicator: Boolean,
-    visibleTopBarBottomPx: () -> Int,
-    isLoadingMoreFeed: Boolean,
-    activeDownloads: Set<String>,
+    viewportHeightDp: Dp,
     articleCharsPerMinute: Float,
     relativeTimeNowMs: Long,
-    rowHorizPadDp: Dp,
-    isScreenInteractive: Boolean,
-    faviconCacheVersion: Int,
-    inlineActionState: EInkInlineActionState,
-    peekCachedFavicon: (ReaderDocumentEntity) -> FaviconBitmap?,
-    loadFaviconBitmap: suspend (ReaderDocumentEntity) -> FaviconBitmap?,
-    loadFaviconsForPage: suspend (List<ReaderDocumentEntity>) -> Map<String, FaviconBitmap?>,
-    onFeedUnseenPageChange: (Int) -> Unit,
-    onFeedSeenPageChange: (Int) -> Unit,
-    onAdvancePastFinalFeedUnseenPage: () -> Unit,
-    onAdvancePastFinalFeedSeenPage: () -> Unit,
-    onMarkFeedArticlesSeenOnScroll: (List<String>) -> Unit,
-    onMarkAllFeedUnseenSeen: () -> Unit,
-    onSyncNow: () -> Unit,
-    onOpenDocument: (ReaderDocumentEntity) -> Unit,
-    onToggleFeedSeen: (ReaderDocumentEntity) -> Unit,
-    onSaveFeedToLater: (ReaderDocumentEntity) -> Unit,
 ) {
-    val latestOnOpenDocument by rememberUpdatedState(onOpenDocument)
-    val latestOnToggleFeedSeen by rememberUpdatedState(onToggleFeedSeen)
-    val latestOnSaveFeedToLater by rememberUpdatedState(onSaveFeedToLater)
+    val latestOnOpenDocument by rememberUpdatedState(navigationActions.onOpenDocument)
+    val latestOnToggleFeedSeen by rememberUpdatedState(feedActions.onToggleFeedSeen)
+    val latestOnSaveFeedToLater by rememberUpdatedState(feedActions.onSaveFeedToLater)
+    val feedFilter = state.feedFilter
+    val feedAutoMarkRead = state.feedAutoMarkRead
 
     val onPageChange = when (feedFilter) {
-        FeedFilter.UNSEEN -> onFeedUnseenPageChange
-        FeedFilter.SEEN -> onFeedSeenPageChange
+        FeedFilter.UNSEEN -> feedActions.onFeedUnseenPageChange
+        FeedFilter.SEEN -> feedActions.onFeedSeenPageChange
     }
     val swipePastEndHandler = when {
         feedFilter == FeedFilter.UNSEEN &&
             feedAutoMarkRead &&
-            activeFeedItems.isNotEmpty() -> onAdvancePastFinalFeedUnseenPage
+            activeFeedItems.isNotEmpty() -> feedActions.onAdvancePastFinalFeedUnseenPage
         feedFilter == FeedFilter.SEEN &&
-            activeFeedItems.isNotEmpty() -> onAdvancePastFinalFeedSeenPage
+            activeFeedItems.isNotEmpty() -> feedActions.onAdvancePastFinalFeedSeenPage
         else -> null
     }
     val emptyMessage = when {
-        tabNeedsReauth -> "${activeProviderLabel ?: activeTabSlot.label} sign-in required."
+        chrome.tabNeedsReauth -> "${chrome.activeProviderLabel ?: chrome.activeTabSlot.label} sign-in required."
         feedFilter == FeedFilter.UNSEEN -> "All caught up.\nPull down to refresh."
         else -> "No read feed items.\nPull down to refresh."
     }
-    if (nonEInkMode) {
+    if (state.nonEInkMode) {
         if (activeFeedItems.isEmpty()) {
             HomeTabEmptyBody(
-                isSyncing = isTabSyncing,
-                syncProgress = displayedSyncProgress,
-                syncingMessage = activeSyncingMessage,
+                isSyncing = chrome.isTabSyncing,
+                syncProgress = chrome.displayedSyncProgress,
+                syncingMessage = chrome.activeSyncingMessage,
                 emptyMessage = emptyMessage,
             )
         } else {
-            val scrollableNearEnd = if (feedFilter == FeedFilter.SEEN && !tabNeedsReauth) {
-                onAdvancePastFinalFeedSeenPage
+            val scrollableNearEnd = if (feedFilter == FeedFilter.SEEN && !chrome.tabNeedsReauth) {
+                feedActions.onAdvancePastFinalFeedSeenPage
             } else {
                 null
             }
@@ -130,8 +99,8 @@ internal fun HomeFeedTabBody(
                 key(HomeTab.FEED, feedFilter, feedScrollResetKey) {
                     if (feedFilter == FeedFilter.UNSEEN && feedAutoMarkRead) {
                         val latestItems by rememberUpdatedState(activeFeedItems)
-                        val latestSessionSeenIds by rememberUpdatedState(sessionSeenIds)
-                        val latestOnMarkScrolledPast by rememberUpdatedState(onMarkFeedArticlesSeenOnScroll)
+                        val latestSessionSeenIds by rememberUpdatedState(state.sessionSeenIds)
+                        val latestOnMarkScrolledPast by rememberUpdatedState(feedActions.onMarkFeedArticlesSeenOnScroll)
                         LaunchedEffect(activeListState) {
                             snapshotFlow { activeListState.firstVisibleItemIndex }
                                 .distinctUntilChanged()
@@ -148,12 +117,12 @@ internal fun HomeFeedTabBody(
                         }
                     }
                     val footerContent: (@Composable () -> Unit)? = if (feedFilter == FeedFilter.UNSEEN) {
-                        val allFeedItemsSeen = remember(activeFeedItems, sessionSeenIds) {
-                            activeFeedItems.all { it.isSeen || it.id in sessionSeenIds }
+                        val allFeedItemsSeen = remember(activeFeedItems, state.sessionSeenIds) {
+                            activeFeedItems.all { it.isSeen || it.id in state.sessionSeenIds }
                         }
                         val footerMinHeightDp = computeFeedUnseenScrollTailMinHeightDp(
                             viewportHeightDp = viewportHeightDp.value,
-                            bottomChromePaddingDp = chromePadding.calculateBottomPadding().value,
+                            bottomChromePaddingDp = chrome.chromePadding.calculateBottomPadding().value,
                         ).dp
                         val latestAllFeedItemsSeen by rememberUpdatedState(allFeedItemsSeen)
                         val latestFooterMinHeightDp by rememberUpdatedState(footerMinHeightDp)
@@ -174,14 +143,14 @@ internal fun HomeFeedTabBody(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = rowHorizPadDp, vertical = 14.dp),
+                                                .padding(horizontal = chrome.rowHorizPadDp, vertical = 14.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             EInkButton(
                                                 text = "Mark All Read",
                                                 onClick = {
-                                                    inlineActionState.dismiss()
-                                                    onMarkAllFeedUnseenSeen()
+                                                    chrome.inlineActionState.dismiss()
+                                                    feedActions.onMarkAllFeedUnseenSeen()
                                                 },
                                                 minHeight = 36.dp,
                                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
@@ -198,7 +167,7 @@ internal fun HomeFeedTabBody(
                                         ),
                                         modifier = Modifier
                                             .align(Alignment.Center)
-                                            .padding(horizontal = rowHorizPadDp),
+                                            .padding(horizontal = chrome.rowHorizPadDp),
                                     )
                                 }
                             }
@@ -210,21 +179,21 @@ internal fun HomeFeedTabBody(
                     EInkScrollableList(
                         items = activeFeedItems,
                         state = activeListState,
-                        contentPadding = chromePadding,
+                        contentPadding = chrome.chromePadding,
                         animateItems = true,
                         key = { _, doc -> doc.id },
                         onPullToRefresh = {
-                            inlineActionState.dismiss()
-                            onSyncNow()
+                            chrome.inlineActionState.dismiss()
+                            navigationActions.onSyncNow()
                         },
-                        isRefreshing = isRefreshingIndicator,
-                        refreshBarTopOffsetPx = visibleTopBarBottomPx,
+                        isRefreshing = chrome.isRefreshingIndicator,
+                        refreshBarTopOffsetPx = chrome.visibleTopBarBottomPx,
                         onNearEnd = scrollableNearEnd,
-                        isLoadingMore = feedFilter == FeedFilter.SEEN && isLoadingMoreFeed,
+                        isLoadingMore = feedFilter == FeedFilter.SEEN && state.isLoadingMoreFeed,
                         footerContent = footerContent,
                         modifier = Modifier.fillMaxSize(),
                     ) { _, doc ->
-                        val isEffectivelySeen = doc.isSeen || doc.id in sessionSeenIds
+                        val isEffectivelySeen = doc.isSeen || doc.id in state.sessionSeenIds
                         val swipeActions = remember(doc, isEffectivelySeen) {
                             buildFeedSwipeActions(
                                 isEffectivelySeen = isEffectivelySeen,
@@ -239,17 +208,17 @@ internal fun HomeFeedTabBody(
                             doc = doc,
                             meta = EInkFormatters.formatFeedCardMeta(
                                 doc = doc,
-                                isDownloading = doc.id in activeDownloads,
+                                isDownloading = doc.id in state.activeDownloads,
                                 charsPerMinute = articleCharsPerMinute,
                                 nowEpochMs = relativeTimeNowMs,
                             ),
                             isSeenDisplay = isEffectivelySeen,
-                            horizontalPadding = rowHorizPadDp,
-                            nonEInkMode = nonEInkMode,
-                            isScreenInteractive = isScreenInteractive,
-                            faviconCacheVersion = faviconCacheVersion,
-                            peekCachedFavicon = peekCachedFavicon,
-                            loadFaviconBitmap = loadFaviconBitmap,
+                            horizontalPadding = chrome.rowHorizPadDp,
+                            nonEInkMode = state.nonEInkMode,
+                            isScreenInteractive = state.isScreenInteractive,
+                            faviconCacheVersion = state.faviconCacheVersion,
+                            peekCachedFavicon = mediaLoaders.peekCachedFavicon,
+                            loadFaviconBitmap = mediaLoaders.loadFaviconBitmap,
                             onOpenDocument = onOpenDocClick,
                             swipeActions = swipeActions,
                             modifier = Modifier.fillMaxWidth(),
@@ -263,9 +232,9 @@ internal fun HomeFeedTabBody(
             items = activeFeedItems,
             currentPage = activePage,
             pageSize = effectiveFeedArticlesPerPage,
-            isSyncing = isTabSyncing,
-            syncProgress = displayedSyncProgress,
-            syncingMessage = activeSyncingMessage,
+            isSyncing = chrome.isTabSyncing,
+            syncProgress = chrome.displayedSyncProgress,
+            syncingMessage = chrome.activeSyncingMessage,
             emptyMessage = emptyMessage,
             onPageChange = onPageChange,
             onSwipePastEnd = swipePastEndHandler,
@@ -273,24 +242,24 @@ internal fun HomeFeedTabBody(
             ArticleRowPage(
                 items = pageItems,
                 rowsPerPage = effectiveFeedArticlesPerPage,
-                activeDownloads = activeDownloads,
+                activeDownloads = state.activeDownloads,
                 readingCharsPerMinute = articleCharsPerMinute,
                 nowEpochMs = relativeTimeNowMs,
                 metaFormatter = { d, isDl, cpm, nowMs ->
                     EInkFormatters.formatFeedCardMeta(d, isDl, cpm, nowMs)
                 },
-                sessionSeenIds = sessionSeenIds,
+                sessionSeenIds = state.sessionSeenIds,
                 showSeenState = true,
-                horizontalPadding = rowHorizPadDp,
-                nonEInkMode = nonEInkMode,
-                isScreenInteractive = isScreenInteractive,
-                faviconCacheVersion = faviconCacheVersion,
-                peekCachedFavicon = peekCachedFavicon,
-                loadFaviconsForPage = loadFaviconsForPage,
-                onOpenDocument = onOpenDocument,
-                inlineActionState = inlineActionState,
+                horizontalPadding = chrome.rowHorizPadDp,
+                nonEInkMode = state.nonEInkMode,
+                isScreenInteractive = state.isScreenInteractive,
+                faviconCacheVersion = state.faviconCacheVersion,
+                peekCachedFavicon = mediaLoaders.peekCachedFavicon,
+                loadFaviconsForPage = mediaLoaders.loadFaviconsForPage,
+                onOpenDocument = navigationActions.onOpenDocument,
+                inlineActionState = chrome.inlineActionState,
                 inlineActionsFor = { doc ->
-                    val isEffectivelySeen = doc.isSeen || doc.id in sessionSeenIds
+                    val isEffectivelySeen = doc.isSeen || doc.id in state.sessionSeenIds
                     remember(doc, isEffectivelySeen) {
                         buildFeedInlineActions(
                             doc = doc,
@@ -307,74 +276,52 @@ internal fun HomeFeedTabBody(
 
 @Composable
 internal fun HomeLaterTabBody(
-    articleFilter: ArticleFilter,
+    state: HomeScreenState,
+    chrome: HomeTabChromeContext,
+    navigationActions: HomeNavigationActions,
+    laterActions: HomeLaterActions,
+    mediaLoaders: HomeMediaLoaders,
     activeArticles: List<ReaderDocumentEntity>,
     activePage: Int,
     effectiveLaterArticlesPerPage: Int,
-    tabNeedsReauth: Boolean,
-    activeProviderLabel: String?,
-    activeTabSlot: TabSlot,
-    continueReadingLaterArticle: ReaderDocumentEntity?,
-    isTabSyncing: Boolean,
-    displayedSyncProgress: SyncProgress,
-    activeSyncingMessage: String,
-    nonEInkMode: Boolean,
     activeListState: LazyListState?,
-    chromePadding: PaddingValues,
-    isRefreshingIndicator: Boolean,
-    visibleTopBarBottomPx: () -> Int,
-    isLoadingMoreArchive: Boolean,
-    laterCapabilities: BackendCapabilities,
-    activeDownloads: Set<String>,
     articleCharsPerMinute: Float,
     relativeTimeNowMs: Long,
-    rowHorizPadDp: Dp,
-    isScreenInteractive: Boolean,
-    faviconCacheVersion: Int,
-    inlineActionState: EInkInlineActionState,
-    peekCachedFavicon: (ReaderDocumentEntity) -> FaviconBitmap?,
-    loadFaviconBitmap: suspend (ReaderDocumentEntity) -> FaviconBitmap?,
-    loadFaviconsForPage: suspend (List<ReaderDocumentEntity>) -> Map<String, FaviconBitmap?>,
-    onLaterPageChange: (Int) -> Unit,
-    onArchivePageChange: (Int) -> Unit,
-    onAdvancePastFinalArchivePage: () -> Unit,
-    onSyncNow: () -> Unit,
-    onOpenDocument: (ReaderDocumentEntity) -> Unit,
-    onToggleLaterArchive: (ReaderDocumentEntity) -> Unit,
-    onToggleLaterFavorite: (ReaderDocumentEntity) -> Unit,
 ) {
-    val latestOnOpenDocument by rememberUpdatedState(onOpenDocument)
-    val latestOnToggleLaterArchive by rememberUpdatedState(onToggleLaterArchive)
-    val latestOnToggleLaterFavorite by rememberUpdatedState(onToggleLaterFavorite)
+    val latestOnOpenDocument by rememberUpdatedState(navigationActions.onOpenDocument)
+    val latestOnToggleLaterArchive by rememberUpdatedState(laterActions.onToggleLaterArchive)
+    val latestOnToggleLaterFavorite by rememberUpdatedState(laterActions.onToggleLaterFavorite)
+    val articleFilter = state.articleFilter
+    val laterCapabilities = state.laterCapabilities
 
     val onPageChange = when (articleFilter) {
-        ArticleFilter.LATER -> onLaterPageChange
-        ArticleFilter.ARCHIVE -> onArchivePageChange
+        ArticleFilter.LATER -> laterActions.onLaterPageChange
+        ArticleFilter.ARCHIVE -> laterActions.onArchivePageChange
     }
     val swipePastEndHandler = if (
         articleFilter == ArticleFilter.ARCHIVE &&
         activeArticles.isNotEmpty()
     ) {
-        onAdvancePastFinalArchivePage
+        laterActions.onAdvancePastFinalArchivePage
     } else {
         null
     }
     val emptyMessage = when {
-        tabNeedsReauth -> "${activeProviderLabel ?: activeTabSlot.label} sign-in required."
+        chrome.tabNeedsReauth -> "${chrome.activeProviderLabel ?: chrome.activeTabSlot.label} sign-in required."
         articleFilter == ArticleFilter.LATER -> "No articles in Saved.\nPull down to refresh."
         else -> "Archive is empty.\nPull down to refresh."
     }
     val activeLaterContinueId = if (articleFilter == ArticleFilter.LATER) {
-        continueReadingLaterArticle?.id
+        state.continueReadingLaterArticle?.id
     } else {
         null
     }
-    if (nonEInkMode) {
+    if (state.nonEInkMode) {
         if (activeArticles.isEmpty()) {
             HomeTabEmptyBody(
-                isSyncing = isTabSyncing,
-                syncProgress = displayedSyncProgress,
-                syncingMessage = activeSyncingMessage,
+                isSyncing = chrome.isTabSyncing,
+                syncProgress = chrome.displayedSyncProgress,
+                syncingMessage = chrome.activeSyncingMessage,
                 emptyMessage = emptyMessage,
             )
         } else if (activeListState != null) {
@@ -382,17 +329,17 @@ internal fun HomeLaterTabBody(
                 EInkScrollableList(
                     items = activeArticles,
                     state = activeListState,
-                    contentPadding = chromePadding,
+                    contentPadding = chrome.chromePadding,
                     animateItems = true,
                     key = { _, doc -> doc.id },
                     onPullToRefresh = {
-                        inlineActionState.dismiss()
-                        onSyncNow()
+                        chrome.inlineActionState.dismiss()
+                        navigationActions.onSyncNow()
                     },
-                    isRefreshing = isRefreshingIndicator,
-                    refreshBarTopOffsetPx = visibleTopBarBottomPx,
-                    onNearEnd = if (!tabNeedsReauth) swipePastEndHandler else null,
-                    isLoadingMore = articleFilter == ArticleFilter.ARCHIVE && isLoadingMoreArchive,
+                    isRefreshing = chrome.isRefreshingIndicator,
+                    refreshBarTopOffsetPx = chrome.visibleTopBarBottomPx,
+                    onNearEnd = if (!chrome.tabNeedsReauth) swipePastEndHandler else null,
+                    isLoadingMore = articleFilter == ArticleFilter.ARCHIVE && state.isLoadingMoreArchive,
                     modifier = Modifier.fillMaxSize(),
                 ) { _, doc ->
                     val swipeActions = remember(
@@ -415,19 +362,19 @@ internal fun HomeLaterTabBody(
                         doc = doc,
                         meta = EInkFormatters.formatArticleCardMeta(
                             doc = doc,
-                            isDownloading = doc.id in activeDownloads,
+                            isDownloading = doc.id in state.activeDownloads,
                             charsPerMinute = articleCharsPerMinute,
                             nowEpochMs = relativeTimeNowMs,
                         ),
                         isSeenDisplay = false,
                         isContinueReading = doc.id == activeLaterContinueId,
-                        isDownloading = doc.id in activeDownloads,
-                        horizontalPadding = rowHorizPadDp,
-                        nonEInkMode = nonEInkMode,
-                        isScreenInteractive = isScreenInteractive,
-                        faviconCacheVersion = faviconCacheVersion,
-                        peekCachedFavicon = peekCachedFavicon,
-                        loadFaviconBitmap = loadFaviconBitmap,
+                        isDownloading = doc.id in state.activeDownloads,
+                        horizontalPadding = chrome.rowHorizPadDp,
+                        nonEInkMode = state.nonEInkMode,
+                        isScreenInteractive = state.isScreenInteractive,
+                        faviconCacheVersion = state.faviconCacheVersion,
+                        peekCachedFavicon = mediaLoaders.peekCachedFavicon,
+                        loadFaviconBitmap = mediaLoaders.loadFaviconBitmap,
                         onOpenDocument = onOpenDocClick,
                         swipeActions = swipeActions,
                         modifier = Modifier.fillMaxWidth(),
@@ -440,9 +387,9 @@ internal fun HomeLaterTabBody(
             items = activeArticles,
             currentPage = activePage,
             pageSize = effectiveLaterArticlesPerPage,
-            isSyncing = isTabSyncing,
-            syncProgress = displayedSyncProgress,
-            syncingMessage = activeSyncingMessage,
+            isSyncing = chrome.isTabSyncing,
+            syncProgress = chrome.displayedSyncProgress,
+            syncingMessage = chrome.activeSyncingMessage,
             emptyMessage = emptyMessage,
             onPageChange = onPageChange,
             onSwipePastEnd = swipePastEndHandler,
@@ -450,7 +397,7 @@ internal fun HomeLaterTabBody(
             ArticleRowPage(
                 items = pageItems,
                 rowsPerPage = effectiveLaterArticlesPerPage,
-                activeDownloads = activeDownloads,
+                activeDownloads = state.activeDownloads,
                 readingCharsPerMinute = articleCharsPerMinute,
                 nowEpochMs = relativeTimeNowMs,
                 metaFormatter = { d, isDl, cpm, nowMs ->
@@ -458,14 +405,14 @@ internal fun HomeLaterTabBody(
                 },
                 continueReadingDocId = activeLaterContinueId,
                 showSeenState = false,
-                horizontalPadding = rowHorizPadDp,
-                nonEInkMode = nonEInkMode,
-                isScreenInteractive = isScreenInteractive,
-                faviconCacheVersion = faviconCacheVersion,
-                peekCachedFavicon = peekCachedFavicon,
-                loadFaviconsForPage = loadFaviconsForPage,
-                onOpenDocument = onOpenDocument,
-                inlineActionState = inlineActionState,
+                horizontalPadding = chrome.rowHorizPadDp,
+                nonEInkMode = state.nonEInkMode,
+                isScreenInteractive = state.isScreenInteractive,
+                faviconCacheVersion = state.faviconCacheVersion,
+                peekCachedFavicon = mediaLoaders.peekCachedFavicon,
+                loadFaviconsForPage = mediaLoaders.loadFaviconsForPage,
+                onOpenDocument = navigationActions.onOpenDocument,
+                inlineActionState = chrome.inlineActionState,
                 inlineActionsFor = { doc ->
                     remember(
                         doc,
@@ -488,46 +435,29 @@ internal fun HomeLaterTabBody(
 
 @Composable
 internal fun HomeBooksTabBody(
-    books: List<ReaderDocumentEntity>,
+    state: HomeScreenState,
+    chrome: HomeTabChromeContext,
+    navigationActions: HomeNavigationActions,
+    booksActions: HomeBooksActions,
+    mediaLoaders: HomeMediaLoaders,
     activeBookLibraryItems: List<BookLibraryItem>,
     activePage: Int,
     booksPageSize: Int,
-    bookShelfFilter: BookShelfFilter,
-    bookViewMode: BookViewMode,
     isInsideSeriesStack: Boolean,
     openedSeriesKey: String?,
-    continueReadingBook: ReaderDocumentEntity?,
-    tabNeedsReauth: Boolean,
-    activeProviderLabel: String?,
-    activeTabSlot: TabSlot,
-    isTabSyncing: Boolean,
-    displayedSyncProgress: SyncProgress,
-    activeSyncingMessage: String,
-    nonEInkMode: Boolean,
     activeListState: LazyListState?,
     activeGridState: LazyGridState?,
     activeBookSlice: HomeSlice,
     activeBookResetKey: Int,
-    chromePadding: PaddingValues,
     topBarHorizPadDp: Dp,
     expandedOuterHorizPadDp: Dp,
-    rowHorizPadDp: Dp,
     bookScrollColumns: Int,
-    isRefreshingIndicator: Boolean,
-    visibleTopBarBottomPx: () -> Int,
-    activeDownloads: Set<String>,
-    onBooksPageChange: (Int) -> Unit,
-    onSeriesBooksPageChange: (Int) -> Unit,
-    onSyncNow: () -> Unit,
-    onOpenDocument: (ReaderDocumentEntity) -> Unit,
-    onOpenSeriesStack: (String) -> Unit,
-    onOpenBookDetails: (String) -> Unit,
-    peekCachedCover: (String) -> Bitmap?,
-    loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
 ) {
+    val bookShelfFilter = state.bookShelfFilter
+    val bookViewMode = state.bookViewMode
     val emptyMessage = when {
-        tabNeedsReauth -> "${activeProviderLabel ?: activeTabSlot.label} sign-in required."
-        books.isEmpty() || bookShelfFilter == BookShelfFilter.ALL -> "No EPUB books.\nPull down to refresh."
+        chrome.tabNeedsReauth -> "${chrome.activeProviderLabel ?: chrome.activeTabSlot.label} sign-in required."
+        state.books.isEmpty() || bookShelfFilter == BookShelfFilter.ALL -> "No EPUB books.\nPull down to refresh."
         bookShelfFilter == BookShelfFilter.DONE -> "No finished or DNF books."
         else -> "No active books.\nCheck All or Done shelf, or pull down to refresh."
     }
@@ -535,21 +465,21 @@ internal fun HomeBooksTabBody(
         !isInsideSeriesStack &&
         bookShelfFilter != BookShelfFilter.DONE
     ) {
-        continueReadingBook?.id
+        state.continueReadingBook?.id
     } else {
         null
     }
     val onBooksTabPageChange = if (isInsideSeriesStack) {
-        onSeriesBooksPageChange
+        booksActions.onSeriesBooksPageChange
     } else {
-        onBooksPageChange
+        booksActions.onBooksPageChange
     }
-    if (nonEInkMode) {
+    if (state.nonEInkMode) {
         if (activeBookLibraryItems.isEmpty()) {
             HomeTabEmptyBody(
-                isSyncing = isTabSyncing,
-                syncProgress = displayedSyncProgress,
-                syncingMessage = activeSyncingMessage,
+                isSyncing = chrome.isTabSyncing,
+                syncProgress = chrome.displayedSyncProgress,
+                syncingMessage = chrome.activeSyncingMessage,
                 emptyMessage = emptyMessage,
             )
         } else if (bookViewMode == BookViewMode.LIST) {
@@ -558,25 +488,25 @@ internal fun HomeBooksTabBody(
                     EInkScrollableList(
                         items = activeBookLibraryItems,
                         state = activeListState,
-                        contentPadding = chromePadding,
+                        contentPadding = chrome.chromePadding,
                         key = { _, item -> item.stableKey },
-                        onPullToRefresh = onSyncNow,
-                        isRefreshing = isRefreshingIndicator,
-                        refreshBarTopOffsetPx = visibleTopBarBottomPx,
+                        onPullToRefresh = navigationActions.onSyncNow,
+                        isRefreshing = chrome.isRefreshingIndicator,
+                        refreshBarTopOffsetPx = chrome.visibleTopBarBottomPx,
                         modifier = Modifier.fillMaxSize(),
                     ) { _, item ->
                         BookListRow(
                             item = item,
-                            activeDownloads = activeDownloads,
+                            activeDownloads = state.activeDownloads,
                             isInsideSeriesStack = isInsideSeriesStack,
                             titleMaxLines = 2,
                             verticalPadding = 10.dp,
                             rowGap = 3.dp,
-                            horizontalPadding = rowHorizPadDp,
+                            horizontalPadding = chrome.rowHorizPadDp,
                             continueReadingBookId = activeBookContinueId,
-                            onOpenDocument = onOpenDocument,
-                            onOpenSeriesStack = onOpenSeriesStack,
-                            onOpenBookDetails = onOpenBookDetails,
+                            onOpenDocument = navigationActions.onOpenDocument,
+                            onOpenSeriesStack = booksActions.onOpenSeriesStack,
+                            onOpenBookDetails = booksActions.onOpenBookDetails,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -593,27 +523,27 @@ internal fun HomeBooksTabBody(
                         contentPadding = PaddingValues(
                             start = topBarHorizPadDp,
                             end = topBarHorizPadDp,
-                            top = chromePadding.calculateTopPadding() + 8.dp,
-                            bottom = chromePadding.calculateBottomPadding() + 8.dp,
+                            top = chrome.chromePadding.calculateTopPadding() + 8.dp,
+                            bottom = chrome.chromePadding.calculateBottomPadding() + 8.dp,
                         ),
                         horizontalArrangement = Arrangement.spacedBy(if (isCompactGrid) 8.dp else 10.dp),
                         verticalArrangement = Arrangement.spacedBy(if (isCompactGrid) 10.dp else 12.dp),
                         key = { _, item -> item.stableKey },
-                        onPullToRefresh = onSyncNow,
-                        isRefreshing = isRefreshingIndicator,
-                        refreshBarTopOffsetPx = visibleTopBarBottomPx,
+                        onPullToRefresh = navigationActions.onSyncNow,
+                        isRefreshing = chrome.isRefreshingIndicator,
+                        refreshBarTopOffsetPx = chrome.visibleTopBarBottomPx,
                         modifier = Modifier.fillMaxSize(),
                     ) { _, item ->
-                        key(item.stableKey, nonEInkMode) {
+                        key(item.stableKey, state.nonEInkMode) {
                             BookGridItemCell(
                                 item = item,
-                                nonEInkMode = nonEInkMode,
-                                activeDownloads = activeDownloads,
-                                onOpenDocument = onOpenDocument,
-                                onOpenSeriesStack = onOpenSeriesStack,
-                                onOpenBookDetails = onOpenBookDetails,
-                                peekCachedCover = peekCachedCover,
-                                loadCoverBitmap = loadCoverBitmap,
+                                nonEInkMode = state.nonEInkMode,
+                                activeDownloads = state.activeDownloads,
+                                onOpenDocument = navigationActions.onOpenDocument,
+                                onOpenSeriesStack = booksActions.onOpenSeriesStack,
+                                onOpenBookDetails = booksActions.onOpenBookDetails,
+                                peekCachedCover = mediaLoaders.peekCachedCover,
+                                loadCoverBitmap = mediaLoaders.loadCoverBitmap,
                                 scrollable = true,
                                 compact = isCompactGrid,
                                 continueReadingBookId = activeBookContinueId,
@@ -629,9 +559,9 @@ internal fun HomeBooksTabBody(
                 items = activeBookLibraryItems,
                 currentPage = activePage,
                 pageSize = booksPageSize,
-                isSyncing = isTabSyncing,
-                syncProgress = displayedSyncProgress,
-                syncingMessage = activeSyncingMessage,
+                isSyncing = chrome.isTabSyncing,
+                syncProgress = chrome.displayedSyncProgress,
+                syncingMessage = chrome.activeSyncingMessage,
                 emptyMessage = emptyMessage,
                 onPageChange = onBooksTabPageChange,
             ) { pageItems ->
@@ -650,13 +580,13 @@ internal fun HomeBooksTabBody(
                             ) {
                                 BooksThreeByTwoGridPage(
                                     items = pageItems,
-                                    nonEInkMode = nonEInkMode,
-                                    activeDownloads = activeDownloads,
-                                    onOpenDocument = onOpenDocument,
-                                    onOpenSeriesStack = onOpenSeriesStack,
-                                    onOpenBookDetails = onOpenBookDetails,
-                                    peekCachedCover = peekCachedCover,
-                                    loadCoverBitmap = loadCoverBitmap,
+                                    nonEInkMode = state.nonEInkMode,
+                                    activeDownloads = state.activeDownloads,
+                                    onOpenDocument = navigationActions.onOpenDocument,
+                                    onOpenSeriesStack = booksActions.onOpenSeriesStack,
+                                    onOpenBookDetails = booksActions.onOpenBookDetails,
+                                    peekCachedCover = mediaLoaders.peekCachedCover,
+                                    loadCoverBitmap = mediaLoaders.loadCoverBitmap,
                                     continueReadingBookId = activeBookContinueId,
                                 )
                             }
@@ -677,13 +607,13 @@ internal fun HomeBooksTabBody(
                             ) {
                                 BooksTwoByTwoGridPage(
                                     items = pageItems,
-                                    nonEInkMode = nonEInkMode,
-                                    activeDownloads = activeDownloads,
-                                    onOpenDocument = onOpenDocument,
-                                    onOpenSeriesStack = onOpenSeriesStack,
-                                    onOpenBookDetails = onOpenBookDetails,
-                                    peekCachedCover = peekCachedCover,
-                                    loadCoverBitmap = loadCoverBitmap,
+                                    nonEInkMode = state.nonEInkMode,
+                                    activeDownloads = state.activeDownloads,
+                                    onOpenDocument = navigationActions.onOpenDocument,
+                                    onOpenSeriesStack = booksActions.onOpenSeriesStack,
+                                    onOpenBookDetails = booksActions.onOpenBookDetails,
+                                    peekCachedCover = mediaLoaders.peekCachedCover,
+                                    loadCoverBitmap = mediaLoaders.loadCoverBitmap,
                                     continueReadingBookId = activeBookContinueId,
                                 )
                             }
@@ -693,13 +623,13 @@ internal fun HomeBooksTabBody(
                     BookViewMode.LIST -> {
                         BooksSixRowListPage(
                             items = pageItems,
-                            activeDownloads = activeDownloads,
+                            activeDownloads = state.activeDownloads,
                             isInsideSeriesStack = isInsideSeriesStack,
-                            horizontalPadding = rowHorizPadDp,
+                            horizontalPadding = chrome.rowHorizPadDp,
                             continueReadingBookId = activeBookContinueId,
-                            onOpenDocument = onOpenDocument,
-                            onOpenSeriesStack = onOpenSeriesStack,
-                            onOpenBookDetails = onOpenBookDetails,
+                            onOpenDocument = navigationActions.onOpenDocument,
+                            onOpenSeriesStack = booksActions.onOpenSeriesStack,
+                            onOpenBookDetails = booksActions.onOpenBookDetails,
                         )
                     }
                 }

@@ -1,4 +1,4 @@
-package com.epod.reader.ui
+package com.epod.reader.ui.home
 
 import com.epod.reader.backends.model.TabSlot
 

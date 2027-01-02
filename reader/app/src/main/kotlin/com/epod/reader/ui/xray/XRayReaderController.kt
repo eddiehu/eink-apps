@@ -1,4 +1,4 @@
-package com.epod.reader.ui
+package com.epod.reader.ui.xray
 
 import com.epod.eink.system.NetworkMonitor
 import com.epod.reader.data.prefs.AppPreferences
@@ -23,6 +23,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ReaderUiState
+import com.epod.reader.ui.state.WordLookupSheetState
+import com.epod.reader.ui.state.XRayTab
+import com.epod.reader.ui.state.XRayUiState
 
 /**
  * Manages book-level AI X-Ray viewer state, offline Recap & Index queries, online chapter

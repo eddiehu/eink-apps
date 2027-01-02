@@ -1,5 +1,15 @@
-package com.epod.reader.ui
+package com.epod.reader.ui.reader
 
+import com.epod.reader.ui.account.AccountConnectionController
+import com.epod.reader.ui.home.HomeBooksStateHelper
+import com.epod.reader.ui.home.HomeFeedDirectoryHelper
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.HomeTab
+import com.epod.reader.ui.state.ReaderUiState
+import com.epod.reader.ui.state.XRayTab
+import com.epod.reader.ui.state.toTabSlot
+import com.epod.reader.ui.xray.XRayController
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 
@@ -12,7 +22,11 @@ internal class ReaderHardwareKeyAndBackHandler(
     private val xrayController: () -> XRayController,
     private val accountController: () -> AccountConnectionController,
     private val sessionController: ReaderSessionController,
-    private val documentOpenHelper: () -> ReaderDocumentOpenHelper,
+    private val sessionLoader: () -> ReaderDocumentSessionLoader,
+    private val paginationNavigator: () -> ReaderPaginationNavigator,
+    private val overlayController: () -> ReaderOverlayAndViewerController,
+    private val actionsController: () -> ReaderDocumentActionsController,
+    private val remoteProgressController: () -> ReaderRemoteProgressController,
     private val homeBooksStateHelper: () -> HomeBooksStateHelper,
     private val homeFeedDirectoryHelper: () -> HomeFeedDirectoryHelper,
     private val stepActiveHomePage: (Int) -> Unit,
@@ -20,7 +34,10 @@ internal class ReaderHardwareKeyAndBackHandler(
     fun navigateBack() {
         val state = uiState.value
         val xray = xrayController()
-        val openHelper = documentOpenHelper()
+        val loader = sessionLoader()
+        val overlays = overlayController()
+        val actions = actionsController()
+        val remoteProgress = remoteProgressController()
         val booksHelper = homeBooksStateHelper()
         val feedDirHelper = homeFeedDirectoryHelper()
         when (val r = state.route) {
@@ -41,7 +58,7 @@ internal class ReaderHardwareKeyAndBackHandler(
                 if (uiState.value.route.isDocumentSessionRoute()) {
                     sessionController.ensureBookSessionActive(uiState.value)
                     sessionController.notifyReaderVisibilityChanged(uiState.value)
-                    openHelper.consumePendingRemoteBookProgressIfReady()
+                    remoteProgress.consumePendingRemoteBookProgressIfReady()
                 }
             }
             AppRoute.Accounts -> accountController().navigateBackFromAccounts()
@@ -59,7 +76,7 @@ internal class ReaderHardwareKeyAndBackHandler(
                 }
                 sessionController.ensureBookSessionActive(uiState.value)
                 sessionController.notifyReaderVisibilityChanged(uiState.value)
-                openHelper.consumePendingRemoteBookProgressIfReady()
+                remoteProgress.consumePendingRemoteBookProgressIfReady()
             }
             is AppRoute.XRay -> when {
                 state.xrayState.cellularConfirmDocId != null -> xray.dismissCellularConfirm()
@@ -74,27 +91,27 @@ internal class ReaderHardwareKeyAndBackHandler(
                     }
                     sessionController.ensureBookSessionActive(uiState.value)
                     sessionController.notifyReaderVisibilityChanged(uiState.value)
-                    openHelper.consumePendingRemoteBookProgressIfReady()
+                    remoteProgress.consumePendingRemoteBookProgressIfReady()
                 }
             }
             is AppRoute.Reader -> {
                 when {
-                    state.activeImageAlt != null -> openHelper.dismissImageAlt()
-                    state.activeFootnoteId != null -> openHelper.dismissFootnote()
-                    state.selectedLinkUrl != null -> openHelper.dismissLinkActionSheet()
-                    state.shareSheetState != null -> openHelper.dismissShareSheet()
-                    state.activeTableBlockIndex != null -> openHelper.dismissTableViewer()
-                    state.activeImageBlockIndex != null -> openHelper.dismissImageViewer()
+                    state.activeImageAlt != null -> overlays.dismissImageAlt()
+                    state.activeFootnoteId != null -> overlays.dismissFootnote()
+                    state.selectedLinkUrl != null -> actions.dismissLinkActionSheet()
+                    state.shareSheetState != null -> actions.dismissShareSheet()
+                    state.activeTableBlockIndex != null -> overlays.dismissTableViewer()
+                    state.activeImageBlockIndex != null -> overlays.dismissImageViewer()
                     state.wordLookupSheet != null -> xray.dismissWordLookupSheet()
-                    state.remoteProgressSyncSheet != null -> openHelper.dismissRemoteProgressSyncSheet()
-                    state.confirmAction != ConfirmAction.NONE -> openHelper.cancelConfirmAction()
+                    state.remoteProgressSyncSheet != null -> remoteProgress.dismissRemoteProgressSyncSheet()
+                    state.confirmAction != ConfirmAction.NONE -> actions.cancelConfirmAction()
                     state.showFormattingSheet -> {
                         uiState.update { it.copy(showFormattingSheet = false) }
                         sessionController.notifyReaderVisibilityChanged(uiState.value)
-                        openHelper.consumePendingRemoteBookProgressIfReady()
+                        remoteProgress.consumePendingRemoteBookProgressIfReady()
                     }
-                    state.footnoteReturnAnchor != null -> openHelper.returnFromFootnoteJump()
-                    else -> openHelper.closeReaderToHome()
+                    state.footnoteReturnAnchor != null -> overlays.returnFromFootnoteJump()
+                    else -> loader.closeReaderToHome()
                 }
             }
         }
@@ -107,7 +124,10 @@ internal class ReaderHardwareKeyAndBackHandler(
     private fun handleVolumeKey(delta: Int): Boolean {
         val state = uiState.value
         val xray = xrayController()
-        val openHelper = documentOpenHelper()
+        val navigator = paginationNavigator()
+        val overlays = overlayController()
+        val actions = actionsController()
+        val remoteProgress = remoteProgressController()
         return when (state.route) {
             AppRoute.Home -> when {
                 (state.selectedTab == HomeTab.BOOKS && (state.selectedBookForDetails != null || state.showBooksSortSheet)) ||
@@ -121,33 +141,33 @@ internal class ReaderHardwareKeyAndBackHandler(
             }
             is AppRoute.Reader -> {
                 when {
-                    state.activeImageAlt != null -> openHelper.dismissImageAlt()
+                    state.activeImageAlt != null -> overlays.dismissImageAlt()
                     state.activeFootnoteId != null -> {
                         if (state.activeFootnoteTotalPages > 1) {
-                            openHelper.setActiveFootnotePage(state.activeFootnotePage + delta)
+                            overlays.setActiveFootnotePage(state.activeFootnotePage + delta)
                         } else {
-                            openHelper.dismissFootnote()
+                            overlays.dismissFootnote()
                         }
                     }
-                    state.selectedLinkUrl != null -> openHelper.dismissLinkActionSheet()
-                    state.shareSheetState != null -> openHelper.dismissShareSheet()
+                    state.selectedLinkUrl != null -> actions.dismissLinkActionSheet()
+                    state.shareSheetState != null -> actions.dismissShareSheet()
                     state.wordLookupSheet != null -> xray.dismissWordLookupSheet()
-                    state.remoteProgressSyncSheet != null -> openHelper.dismissRemoteProgressSyncSheet()
+                    state.remoteProgressSyncSheet != null -> remoteProgress.dismissRemoteProgressSyncSheet()
                     state.activeTableBlockIndex != null -> {
                         if (delta < 0) {
                             when {
                                 state.activeTableRowPage > 0 ->
-                                    openHelper.setActiveTableRowPage(state.activeTableRowPage - 1)
+                                    overlays.setActiveTableRowPage(state.activeTableRowPage - 1)
                                 state.activeTableColPage > 0 ->
-                                    openHelper.setActiveTableColPage(state.activeTableColPage - 1)
+                                    overlays.setActiveTableColPage(state.activeTableColPage - 1)
                             }
                         } else {
                             when {
                                 state.activeTableRowPage + 1 < state.activeTableTotalRowPages ->
-                                    openHelper.setActiveTableRowPage(state.activeTableRowPage + 1)
+                                    overlays.setActiveTableRowPage(state.activeTableRowPage + 1)
                                 state.activeTableColPage + 1 < state.activeTableTotalColPages -> {
-                                    openHelper.setActiveTableRowPage(0)
-                                    openHelper.setActiveTableColPage(state.activeTableColPage + 1)
+                                    overlays.setActiveTableRowPage(0)
+                                    overlays.setActiveTableColPage(state.activeTableColPage + 1)
                                 }
                             }
                         }
@@ -156,25 +176,25 @@ internal class ReaderHardwareKeyAndBackHandler(
                         if (delta < 0) {
                             when {
                                 state.activeImageRowPage > 0 ->
-                                    openHelper.setActiveImageRowPage(state.activeImageRowPage - 1)
+                                    overlays.setActiveImageRowPage(state.activeImageRowPage - 1)
                                 state.activeImageColPage > 0 -> {
-                                    openHelper.setActiveImageColPage(state.activeImageColPage - 1)
-                                    openHelper.setActiveImageRowPage((state.activeImageTotalRowPages - 1).coerceAtLeast(0))
+                                    overlays.setActiveImageColPage(state.activeImageColPage - 1)
+                                    overlays.setActiveImageRowPage((state.activeImageTotalRowPages - 1).coerceAtLeast(0))
                                 }
                             }
                         } else {
                             when {
                                 state.activeImageRowPage + 1 < state.activeImageTotalRowPages ->
-                                    openHelper.setActiveImageRowPage(state.activeImageRowPage + 1)
+                                    overlays.setActiveImageRowPage(state.activeImageRowPage + 1)
                                 state.activeImageColPage + 1 < state.activeImageTotalColPages -> {
-                                    openHelper.setActiveImageRowPage(0)
-                                    openHelper.setActiveImageColPage(state.activeImageColPage + 1)
+                                    overlays.setActiveImageRowPage(0)
+                                    overlays.setActiveImageColPage(state.activeImageColPage + 1)
                                 }
                             }
                         }
                     }
                     state.showFormattingSheet || state.confirmAction != ConfirmAction.NONE -> Unit
-                    else -> if (delta < 0) openHelper.prevReaderPage() else openHelper.nextReaderPage()
+                    else -> if (delta < 0) navigator.prevReaderPage() else navigator.nextReaderPage()
                 }
                 true
             }
@@ -182,7 +202,7 @@ internal class ReaderHardwareKeyAndBackHandler(
                 if (state.nonEInkMode) {
                     false
                 } else {
-                    openHelper.setTocPage(state.tocPage + delta)
+                    navigator.setTocPage(state.tocPage + delta)
                     true
                 }
             }

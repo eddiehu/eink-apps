@@ -117,6 +117,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.epod.reader.ui.home.HomePaginationHelper
+import com.epod.reader.ui.home.HomeScrollPosition
+import com.epod.reader.ui.home.HomeSlice
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ArticleFilter
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.FeedFilter
+import com.epod.reader.ui.state.HomeTab
 
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -231,13 +239,13 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         // 1. Open article, request confirm, cancel, then request & confirm Archive
         harness.viewModel.openDocument(article)
         advanceUntilIdle()
-        harness.viewModel.requestConfirmAction()
+        harness.viewModel.readerActions.requestConfirmAction()
         assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.cancelConfirmAction()
+        harness.viewModel.readerActions.cancelConfirmAction()
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
 
-        harness.viewModel.requestConfirmAction()
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.requestConfirmAction()
+        harness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
 
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
@@ -247,9 +255,9 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         // 2. Open book, request confirm & finish
         harness.viewModel.openDocument(book)
         advanceUntilIdle()
-        harness.viewModel.requestConfirmAction()
+        harness.viewModel.readerActions.requestConfirmAction()
         assertEquals(ConfirmAction.FINISH_BOOK, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
 
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
@@ -316,7 +324,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(laterArticle)
         advanceUntilIdle()
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals(DocumentLocations.ARCHIVE, harness.documentDao.getById("art_direct_later")?.location)
@@ -326,7 +334,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(archivedArticle)
         advanceUntilIdle()
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals(DocumentLocations.LATER, harness.documentDao.getById("art_direct_arch")?.location)
@@ -336,7 +344,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(book)
         advanceUntilIdle()
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals("finished", harness.documentDao.getById("book_direct_fin")?.shelf)
@@ -412,20 +420,20 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(bookDoc)
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
-        harness.viewModel.toggleFormattingSheet()
+        harness.viewModel.readerActions.toggleFormattingSheet()
         assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
-        harness.viewModel.hideReaderOverlay()
+        harness.viewModel.readerActions.hideReaderOverlay()
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
-        harness.viewModel.toggleReaderOverlay()
-        harness.viewModel.requestConfirmAction()
+        harness.viewModel.readerActions.toggleReaderOverlay()
+        harness.viewModel.readerActions.requestConfirmAction()
         assertEquals(ConfirmAction.FINISH_BOOK, harness.viewModel.uiState.value.confirmAction)
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
 
         harness.viewModel.navigateBack() // Dismiss ConfirmAction
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.toggleFormattingSheet()
+        harness.viewModel.readerActions.toggleFormattingSheet()
         assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
         harness.viewModel.navigateBack() // Dismiss FormattingSheet
@@ -442,7 +450,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         // 2b. Toggling overlay on and pressing Back exits Reader in one step; active footnoteReturnAnchor intercepts first
         harness.viewModel.openDocument(laterDoc)
         advanceUntilIdle()
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
         harness.viewModel.navigateBack()
@@ -469,13 +477,13 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         harness.documentDao.upsertAll(listOf(footnoteDoc))
         harness.viewModel.openDocument(footnoteDoc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
         advanceUntilIdle()
-        harness.viewModel.openFootnote("fn1")
-        harness.viewModel.jumpToActiveFootnote()
+        harness.viewModel.readerActions.openFootnote("fn1")
+        harness.viewModel.readerActions.jumpToActiveFootnote()
         advanceUntilIdle()
         assertNotNull(harness.viewModel.uiState.value.footnoteReturnAnchor)
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         harness.viewModel.navigateBack() // Returns from footnote jump instead of closing Reader
         advanceUntilIdle()
@@ -490,15 +498,15 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         // 3. 400ms debounced goToReaderPage cancelled cleanly on confirmPendingAction (#17)
         harness.viewModel.openDocument(laterDoc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
+        harness.viewModel.readerActions.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
         advanceUntilIdle()
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 2)
-        harness.viewModel.goToReaderPage(0)
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.goToReaderPage(0)
+        harness.viewModel.readerActions.nextReaderPage()
         // Confirm archive before 400ms debounce fires -> must cancel debounce and leave readingProgress = 1f
         advanceTimeBy(150L)
-        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        harness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         val archivedLater = harness.documentDao.getById("art_nav_later")!!
@@ -508,16 +516,16 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         // 4. ConfirmAction.MOVE_TO_LATER moves archived article back to Later
         harness.viewModel.openDocument(archivedDoc)
         advanceUntilIdle()
-        harness.viewModel.requestConfirmAction()
+        harness.viewModel.readerActions.requestConfirmAction()
         assertEquals(ConfirmAction.MOVE_TO_LATER, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals(DocumentLocations.LATER, harness.documentDao.getById("art_nav_arch")?.location)
         assertTrue(laterBackend.movedToLaterCalls.any { it.first == "art_nav_arch" })
 
         // 5. signOutAccount clears account, DB, and stays on Home with unbound tabs
-        harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
+        harness.viewModel.accountActions.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
         advanceUntilIdle()
         assertFalse(accountStore.hasAnyConfiguredTab())
         assertTrue(accountStore.accountsFlow.value.isEmpty())
@@ -573,9 +581,9 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         assertTrue(harness.viewModel.uiState.value.activeDoc?.isFavorite == true)
 
         // 2. Toggling favorite sets isFavorite = false immediately without confirmAction or changing showOverlay
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
-        harness.viewModel.toggleActiveDocumentFavorite()
+        harness.viewModel.readerActions.toggleActiveDocumentFavorite()
         assertFalse(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
         assertTrue(harness.viewModel.uiState.value.showOverlay)
@@ -585,7 +593,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         assertEquals(Triple("art_fav", false, """["favorite","reading"]"""), laterBackend.favoriteCalls[0])
 
         // 3. Toggling again re-adds favorite
-        harness.viewModel.toggleActiveDocumentFavorite()
+        harness.viewModel.readerActions.toggleActiveDocumentFavorite()
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
         advanceUntilIdle()
@@ -596,7 +604,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         // 4. Works identically for books
         harness.viewModel.openDocument(plainBook)
         assertFalse(harness.viewModel.uiState.value.activeDoc?.isFavorite == true)
-        harness.viewModel.toggleActiveDocumentFavorite()
+        harness.viewModel.readerActions.toggleActiveDocumentFavorite()
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
         advanceUntilIdle()
@@ -660,11 +668,11 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
 
         // 1. Rapid double-toggle while first network flush is suspended: false -> true -> false
-        harness.viewModel.toggleActiveDocumentFavorite()
+        harness.viewModel.readerActions.toggleActiveDocumentFavorite()
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
         testDispatcher.scheduler.runCurrent()
 
-        harness.viewModel.toggleActiveDocumentFavorite()
+        harness.viewModel.readerActions.toggleActiveDocumentFavorite()
         assertFalse(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
         testDispatcher.scheduler.runCurrent()
 
@@ -677,7 +685,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         assertEquals("""["reading","deep-work"]""", harness.viewModel.uiState.value.activeDoc!!.tagsJson)
 
         // 2. Toggle ON -> remote merges "deep-work" + "favorite" -> override must clear so later remote updates take effect
-        harness.viewModel.toggleActiveDocumentFavorite()
+        harness.viewModel.readerActions.toggleActiveDocumentFavorite()
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
@@ -693,9 +701,9 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
 
         // 3. Toggle ON -> close and reopen same doc immediately -> openDocument preserves optimistic favorite state
-        harness.viewModel.toggleActiveDocumentFavorite()
+        harness.viewModel.readerActions.toggleActiveDocumentFavorite()
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         harness.viewModel.openDocument(doc) // passing stale doc(isFavorite = false)
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
         advanceUntilIdle()
@@ -752,7 +760,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertEquals(AppRoute.Reader("feed_13"), harness.viewModel.uiState.value.route)
 
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals(
@@ -836,8 +844,8 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         // 1. Save to Later with unconfigured Later tab emits dedicated toast
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
-        harness.viewModel.openLinkActionSheet("https://example.com/reference")
-        harness.viewModel.saveLinkUrlToLater("https://example.com/reference")
+        harness.viewModel.readerActions.openLinkActionSheet("https://example.com/reference")
+        harness.viewModel.readerActions.saveLinkUrlToLater("https://example.com/reference")
         assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
         assertEquals(ReaderViewModel.UNCONFIGURED_LATER_TOAST, harness.viewModel.uiState.value.readerToastMessage)
         harness.viewModel.dismissReaderToast()
@@ -859,12 +867,12 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
             ),
         )
 
-        harness.viewModel.paginateReaderViewport(420, 640, 1.5f, 1.5f, 64)
+        harness.viewModel.readerActions.paginateReaderViewport(420, 640, 1.5f, 1.5f, 64)
         advanceUntilIdle()
         val initialPaginated = harness.viewModel.uiState.value.paginatedDocument
         assertNotNull(initialPaginated)
 
-        harness.viewModel.fetchFullArticleForActiveDoc()
+        harness.viewModel.readerActions.fetchFullArticleForActiveDoc()
         advanceTimeBy(100L)
         runCurrent()
         val afterFetch = harness.viewModel.uiState.value
@@ -894,7 +902,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
             htmlContent = "<article><p>Re-fetched rewritten article body.</p></article>",
             wordCount = 5,
         )
-        harness.viewModel.fetchFullArticleForActiveDoc()
+        harness.viewModel.readerActions.fetchFullArticleForActiveDoc()
         advanceTimeBy(100L)
         runCurrent()
         val afterRefetch = harness.viewModel.uiState.value
@@ -1089,14 +1097,14 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         now += 5_000L
         harness.viewModel.openDocument(laterOldest)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.paginatedDocument!!.pageCount >= 2)
-        harness.viewModel.goToReaderPage(1)
+        harness.viewModel.readerActions.goToReaderPage(1)
         advanceTimeBy(500L)
         val expectedOldestProgress = harness.viewModel.uiState.value.anchoredProgress
         assertTrue(expectedOldestProgress > 0f)
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
 
         assertEquals(
@@ -1127,7 +1135,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         // 4. Opening Feed or Archive article leaves lastReadLaterArticleId and Later pinning untouched
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertEquals("later_oldest", prefs.lastReadLaterArticleIdFlow.value)
         assertEquals("later_oldest", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
@@ -1138,7 +1146,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(archiveDoc)
         advanceUntilIdle()
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertEquals("later_oldest", prefs.lastReadLaterArticleIdFlow.value)
         assertEquals("later_oldest", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
@@ -1151,7 +1159,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         now += 5_000L
         harness.viewModel.openDocument(laterMiddle)
         advanceUntilIdle()
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertEquals(
             listOf("later_middle", "later_newest", "later_oldest"),
@@ -1163,8 +1171,8 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         // 6. Archiving later_middle removes it immediately on Frame 0, clears persisted ID, and clears Continue Reading without falling back to later_oldest
         harness.viewModel.openDocument(laterMiddle)
         advanceUntilIdle()
-        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        harness.viewModel.readerActions.confirmPendingAction()
         val frame0ArchiveState = harness.viewModel.uiState.value
         assertEquals(AppRoute.Home, frame0ArchiveState.route)
         assertEquals(listOf("later_newest", "later_oldest"), frame0ArchiveState.laterArticles.map { it.id })
@@ -1190,11 +1198,11 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         now += 5_000L
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
-        harness.viewModel.saveActiveFeedArticleToLater()
+        harness.viewModel.readerActions.saveActiveFeedArticleToLater()
         advanceUntilIdle()
         assertEquals("feed_1", prefs.lastReadLaterArticleIdFlow.value)
         assertEquals("feed_1", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertEquals(
             listOf("feed_1", "later_newest", "later_oldest"),
@@ -1376,8 +1384,8 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         assertEquals(1, archClampHarness.viewModel.uiState.value.laterPage)
         archClampHarness.viewModel.openDocument(fourLaterDocs[3])
         advanceUntilIdle()
-        archClampHarness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
-        archClampHarness.viewModel.confirmPendingAction()
+        archClampHarness.viewModel.readerActions.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        archClampHarness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
         assertEquals(3, archClampHarness.viewModel.uiState.value.laterArticles.size)
         assertEquals(0, archClampHarness.viewModel.uiState.value.laterPage)
@@ -1566,8 +1574,8 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         runCurrent()
         harness1.viewModel.openDocument(laterDoc)
         advanceUntilIdle()
-        harness1.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
-        harness1.viewModel.confirmPendingAction()
+        harness1.viewModel.readerActions.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        harness1.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
         assertTrue(laterBackend1.archivedCalls.isEmpty())
         assertTrue(harness1.outboxDao.getAllOrdered().any { it.docId == "later_rec_1" })
@@ -1812,7 +1820,7 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         // Passing stale fav_a snapshot (with old isFavorite = true) preserves optimistic false in Reader activeDoc
         harness.viewModel.openDocument(laterA.copy(isFavorite = true))
         assertFalse(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
 
         laterGate.complete(Unit)
         advanceUntilIdle()
@@ -1823,12 +1831,12 @@ class ReaderViewModelLaterAndArchiveTest : ReaderViewModelTestBase() {
         gateLaterFav = false
         harness.viewModel.openDocument(bookD)
         runCurrent()
-        harness.viewModel.toggleActiveDocumentFavorite()
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.toggleActiveDocumentFavorite()
+        harness.viewModel.readerActions.closeReaderToHome()
         harness.viewModel.toggleLaterArticleFavorite(harness.viewModel.uiState.value.laterArticles.first { it.id == "fav_b" })
         runCurrent()
 
-        harness.viewModel.disconnectTab(TabSlot.LATER)
+        harness.viewModel.accountActions.disconnectTab(TabSlot.LATER)
         bookFavoriteGate.complete(Unit)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.laterArticles.isEmpty())

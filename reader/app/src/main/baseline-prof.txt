@@ -3,6 +3,7 @@ HSPLcom/epod/reader/ReaderApplication;->**(**)**
 HSPLcom/epod/reader/AppContainer;->**(**)**
 HSPLcom/epod/reader/MainActivity;->**(**)**
 HSPLcom/epod/reader/MainActivityKt;->**(**)**
+HSPLcom/epod/reader/ReaderAppShellKt;->**(**)**
 Lcom/epod/eink/**;
 HSPLcom/epod/eink/system/PerformanceDiagnostics;->**(**)**
 HSPLcom/epod/eink/system/PerformanceSnapshot;->**(**)**

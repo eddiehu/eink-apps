@@ -1,4 +1,4 @@
-package com.epod.reader.ui
+package com.epod.reader.ui.account
 
 import com.epod.reader.backends.api.AuthSubmission
 import com.epod.reader.backends.api.AuthVerificationResult
@@ -24,6 +24,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.epod.reader.ui.ReaderViewModel
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ConnectSourceUiState
+import com.epod.reader.ui.state.ReaderUiState
+import com.epod.reader.ui.state.ReadwiseTokenMismatchPrompt
 
 /**
  * Coordinates account connection, re-authentication, Readwise rotated-token mismatch prompts,

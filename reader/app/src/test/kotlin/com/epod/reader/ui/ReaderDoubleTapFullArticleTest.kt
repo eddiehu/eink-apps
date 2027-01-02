@@ -39,6 +39,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.screens.ReaderActionCallbacks
+import com.epod.reader.ui.screens.ReaderDocumentInputs
+import com.epod.reader.ui.screens.ReaderFormattingInputs
+import com.epod.reader.ui.screens.ReaderMediaAndChromeInputs
+import com.epod.reader.ui.screens.ReaderOverlayInputs
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
@@ -97,60 +103,70 @@ class ReaderDoubleTapFullArticleTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = nonEInkMode) {
                 ReaderScreen(
-                    doc = docEntity,
-                    parsedDocument = parsed,
-                    paginatedDocument = paginated,
-                    currentPage = 0,
-                    formatting = formatting,
-                    footerMetricMode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
-                    nightModeSetting = NightModeSetting.OFF,
-                    nonEInkMode = nonEInkMode,
-                    paginationEnabled = paginationEnabled,
-                    isDownloading = false,
-                    isLoading = false,
-                    loadError = null,
-                    showOverlay = showOverlay,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    showFetchFullArticle = showFetchFullArticle,
-                    isFetchingFullArticle = isFetchingFullArticle,
-                    onFetchFullArticle = { fetchCalls++ },
-                    onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
-                        paginated = engine.paginate(
-                            doc = parsed,
-                            viewportWidthPx = w,
-                            viewportHeightPx = h,
-                            formatting = formatting,
-                            density = d,
-                            scaledDensity = sd,
-                            finalPageFooterReservePx = footerReserve,
-                            cutoutInsets = cutouts,
-                            dualPane = false,
-                        )
-                    },
-                    onPrevPage = { prevPageCalls++ },
-                    onNextPage = { nextPageCalls++ },
-                    onToggleOverlay = {
-                        toggleOverlayCalls++
-                        showOverlay = !showOverlay
-                    },
-                    onSetOverlayVisible = { showOverlay = it },
-                    onBack = {},
-                    onOpenToc = {},
-                    onToggleFormattingSheet = {},
-                    onRequestConfirmAction = {},
-                    onConfirmPendingAction = {},
-                    onCancelConfirmAction = {},
-                    onRetryLoad = {},
-                    onSetFontSizeSp = {},
-                    onSetLineHeightMultiplier = {},
-                    onSetHorizontalMarginDp = {},
-                    onSetVerticalMarginDp = {},
-                    onSetJustified = {},
-                    onSetNightModeSetting = {},
-                    onCycleFooterMetricMode = {},
-                    peekInlineImageBitmap = { null },
-                    loadInlineImageBitmap = { null },
+                    docInputs = ReaderDocumentInputs(
+                        doc = docEntity,
+                        parsedDocument = parsed,
+                        paginatedDocument = paginated,
+                        currentPage = 0,
+                        isDownloading = false,
+                        isLoading = false,
+                        loadError = null,
+                        showFetchFullArticle = showFetchFullArticle,
+                        isFetchingFullArticle = isFetchingFullArticle,
+                    ),
+                    formattingInputs = ReaderFormattingInputs(
+                        formatting = formatting,
+                        footerMetricMode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = nonEInkMode,
+                        paginationEnabled = paginationEnabled,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    ),
+                    overlayInputs = ReaderOverlayInputs(
+                        showOverlay = showOverlay,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                    ),
+                    mediaInputs = ReaderMediaAndChromeInputs(
+                        peekInlineImageBitmap = { null },
+                        loadInlineImageBitmap = { null },
+                    ),
+                    callbacks = ReaderActionCallbacks(
+                        onFetchFullArticle = { fetchCalls++ },
+                        onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
+                            paginated = engine.paginate(
+                                doc = parsed,
+                                viewportWidthPx = w,
+                                viewportHeightPx = h,
+                                formatting = formatting,
+                                density = d,
+                                scaledDensity = sd,
+                                finalPageFooterReservePx = footerReserve,
+                                cutoutInsets = cutouts,
+                                dualPane = false,
+                            )
+                        },
+                        onPrevPage = { prevPageCalls++ },
+                        onNextPage = { nextPageCalls++ },
+                        onToggleOverlay = {
+                            toggleOverlayCalls++
+                            showOverlay = !showOverlay
+                        },
+                        onSetOverlayVisible = { showOverlay = it },
+                        onBack = {},
+                        onOpenToc = {},
+                        onToggleFormattingSheet = {},
+                        onRequestConfirmAction = {},
+                        onConfirmPendingAction = {},
+                        onCancelConfirmAction = {},
+                        onRetryLoad = {},
+                        onCycleFooterMetricMode = {},
+                    ),
                 )
             }
         }
@@ -454,57 +470,67 @@ class ReaderDoubleTapFullArticleTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = false) {
                 ReaderScreen(
-                    doc = docEntity,
-                    parsedDocument = parsed,
-                    paginatedDocument = paginated,
-                    currentPage = 0,
-                    formatting = formatting,
-                    footerMetricMode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
-                    nightModeSetting = NightModeSetting.OFF,
-                    nonEInkMode = false,
-                    paginationEnabled = true,
-                    isDownloading = false,
-                    isLoading = false,
-                    loadError = null,
-                    showOverlay = false,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    showFetchFullArticle = true,
-                    isFetchingFullArticle = false,
-                    onFetchFullArticle = {},
-                    onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
-                        paginated = engine.paginate(
-                            doc = parsed,
-                            viewportWidthPx = w,
-                            viewportHeightPx = h,
-                            formatting = formatting,
-                            density = d,
-                            scaledDensity = sd,
-                            finalPageFooterReservePx = footerReserve,
-                            cutoutInsets = cutouts,
-                            dualPane = false,
-                        )
-                    },
-                    onPrevPage = {},
-                    onNextPage = { nextPageCalls++ },
-                    onToggleOverlay = {},
-                    onOpenImageAlt = { openedAlt = it },
-                    onBack = {},
-                    onOpenToc = {},
-                    onToggleFormattingSheet = {},
-                    onRequestConfirmAction = {},
-                    onConfirmPendingAction = {},
-                    onCancelConfirmAction = {},
-                    onRetryLoad = {},
-                    onSetFontSizeSp = {},
-                    onSetLineHeightMultiplier = {},
-                    onSetHorizontalMarginDp = {},
-                    onSetVerticalMarginDp = {},
-                    onSetJustified = {},
-                    onSetNightModeSetting = {},
-                    onCycleFooterMetricMode = {},
-                    peekInlineImageBitmap = { Bitmap.createBitmap(8, 8, Bitmap.Config.RGB_565) },
-                    loadInlineImageBitmap = { null },
+                    docInputs = ReaderDocumentInputs(
+                        doc = docEntity,
+                        parsedDocument = parsed,
+                        paginatedDocument = paginated,
+                        currentPage = 0,
+                        isDownloading = false,
+                        isLoading = false,
+                        loadError = null,
+                        showFetchFullArticle = true,
+                        isFetchingFullArticle = false,
+                    ),
+                    formattingInputs = ReaderFormattingInputs(
+                        formatting = formatting,
+                        footerMetricMode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = false,
+                        paginationEnabled = true,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    ),
+                    overlayInputs = ReaderOverlayInputs(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                    ),
+                    mediaInputs = ReaderMediaAndChromeInputs(
+                        peekInlineImageBitmap = { Bitmap.createBitmap(8, 8, Bitmap.Config.RGB_565) },
+                        loadInlineImageBitmap = { null },
+                    ),
+                    callbacks = ReaderActionCallbacks(
+                        onFetchFullArticle = {},
+                        onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
+                            paginated = engine.paginate(
+                                doc = parsed,
+                                viewportWidthPx = w,
+                                viewportHeightPx = h,
+                                formatting = formatting,
+                                density = d,
+                                scaledDensity = sd,
+                                finalPageFooterReservePx = footerReserve,
+                                cutoutInsets = cutouts,
+                                dualPane = false,
+                            )
+                        },
+                        onPrevPage = {},
+                        onNextPage = { nextPageCalls++ },
+                        onToggleOverlay = {},
+                        onOpenImageAlt = { openedAlt = it },
+                        onBack = {},
+                        onOpenToc = {},
+                        onToggleFormattingSheet = {},
+                        onRequestConfirmAction = {},
+                        onConfirmPendingAction = {},
+                        onCancelConfirmAction = {},
+                        onRetryLoad = {},
+                        onCycleFooterMetricMode = {},
+                    ),
                 )
             }
         }

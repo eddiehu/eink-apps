@@ -36,7 +36,7 @@ import com.epod.eink.ui.components.EINK_EXPANDED_MIN_EDGE_GUTTER_DP
 import com.epod.eink.ui.components.computeExpandedOuterHorizontalPaddingDp
 import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
 import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
-import com.epod.reader.ui.ConfirmAction
+import com.epod.reader.ui.state.ConfirmAction
 import com.epod.reader.ui.components.computeAspectPreservingGifTargetSize
 import com.epod.reader.ui.screens.ContinuousScrollAnchor
 import com.epod.reader.ui.screens.ContinuousScrollPageMetrics
@@ -90,6 +90,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.ui.home.HomePaginationHelper
 
 class ResponsiveLayoutHelperTest {
 

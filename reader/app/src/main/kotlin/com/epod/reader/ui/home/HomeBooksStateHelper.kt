@@ -1,4 +1,4 @@
-package com.epod.reader.ui
+package com.epod.reader.ui.home
 
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.data.prefs.AppPreferences
@@ -14,6 +14,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.epod.reader.ui.ReaderViewModel
+import com.epod.reader.ui.reader.isDocumentSessionRoute
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.ReaderUiState
 
 /**
  * Coordinates Books tab shelf/sort/view/series organization, book detail sheets,

@@ -87,7 +87,7 @@ import com.epod.reader.engine.model.InlineStyle
 import com.epod.reader.engine.model.InlineStyleSpan
 import com.epod.reader.engine.model.ReaderFormatting
 import com.epod.reader.engine.model.RichText
-import com.epod.reader.ui.ReaderReturnAnchor
+import com.epod.reader.ui.state.ReaderReturnAnchor
 import kotlin.math.roundToInt
 
 private const val FOOTNOTE_URL_TAG = "FOOTNOTE_URL"

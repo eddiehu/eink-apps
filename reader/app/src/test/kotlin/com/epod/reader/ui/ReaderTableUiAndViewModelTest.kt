@@ -39,6 +39,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.ui.reader.ReaderSessionController
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.ReaderUiState
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReaderTableUiAndViewModelTest : ReaderViewModelTestBase() {
@@ -303,7 +307,7 @@ class ReaderTableUiAndViewModelTest : ReaderViewModelTestBase() {
         vm.openDocument(entity)
         advanceUntilIdle()
 
-        vm.paginateReaderViewport(
+        vm.readerActions.paginateReaderViewport(
             viewportWidthPx = 480,
             viewportHeightPx = 800,
             density = 1.5f,
@@ -325,12 +329,12 @@ class ReaderTableUiAndViewModelTest : ReaderViewModelTestBase() {
         assertEquals(TableRenderMode.STACKED_CARDS, initialTableSlice.renderMode)
 
         // Open viewer & verify reading session tracking pauses
-        vm.openTableViewer(tableIdx)
+        vm.readerActions.openTableViewer(tableIdx)
         assertEquals(tableIdx, vm.uiState.value.activeTableBlockIndex)
         assertEquals("Latency Comparison", vm.uiState.value.activeTableTitle)
         assertTrue(vm.uiState.value.activeTablePinFirstColumn)
 
-        vm.setTableViewerPageBounds(totalColPages = 3, totalRowPages = 2)
+        vm.readerActions.setTableViewerPageBounds(totalColPages = 3, totalRowPages = 2)
         val pageBeforeVolume = vm.uiState.value.currentReaderPage
 
         // Volume down steps rowPage (0->1), then wraps to colPage 1 rowPage 0
@@ -348,14 +352,14 @@ class ReaderTableUiAndViewModelTest : ReaderViewModelTestBase() {
         assertEquals(0, vm.uiState.value.activeTableColPage)
 
         // Pin toggle flips state and resets colPage to 0
-        vm.setActiveTableColPage(2)
+        vm.readerActions.setActiveTableColPage(2)
         assertEquals(2, vm.uiState.value.activeTableColPage)
-        vm.toggleTablePinFirstColumn()
+        vm.readerActions.toggleTablePinFirstColumn()
         assertFalse(vm.uiState.value.activeTablePinFirstColumn)
         assertEquals(0, vm.uiState.value.activeTableColPage)
 
         // openLinkActionSheet layers above table viewer; Back pops link sheet first, then viewer
-        vm.openLinkActionSheet("https://example.com/details")
+        vm.readerActions.openLinkActionSheet("https://example.com/details")
         assertEquals("https://example.com/details", vm.uiState.value.selectedLinkUrl)
         assertEquals(tableIdx, vm.uiState.value.activeTableBlockIndex)
 
@@ -368,8 +372,8 @@ class ReaderTableUiAndViewModelTest : ReaderViewModelTestBase() {
         assertEquals(AppRoute.Reader("tbl_doc"), vm.uiState.value.route)
 
         // Toggling Non-E-Ink mode clears table modal & switches wide tables to WIDE_SCROLL_GRID in scroll mode
-        vm.openTableViewer(tableIdx)
-        vm.setNonEInkMode(true)
+        vm.readerActions.openTableViewer(tableIdx)
+        vm.appearanceActions.setNonEInkMode(true)
         advanceUntilIdle()
 
         assertNull(vm.uiState.value.activeTableBlockIndex)

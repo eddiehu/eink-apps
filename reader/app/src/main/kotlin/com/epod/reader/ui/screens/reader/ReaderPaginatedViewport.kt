@@ -1,7 +1,6 @@
 package com.epod.reader.ui.screens
 
 import android.content.Context
-import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,22 +45,14 @@ import com.epod.eink.ui.components.eInkHorizontalSwipe
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
-import com.epod.reader.data.db.ReaderDocumentEntity
-import com.epod.reader.engine.model.FootnoteDefinition
 import com.epod.reader.engine.model.ImageAltText
 import com.epod.reader.engine.model.PageLayoutMetrics
-import com.epod.reader.engine.xray.PageWordHit
 import com.epod.reader.engine.model.PaginatedDocument
-import com.epod.reader.engine.model.ParsedDocument
-import com.epod.reader.engine.model.ReaderFormatting
 import com.epod.reader.engine.model.RenderedPage
-import com.epod.reader.ui.ReaderImageLoadContext
-import com.epod.reader.ui.WordLookupSheetState
 import com.epod.reader.ui.components.ReaderDrawPaints
 import com.epod.reader.ui.components.ReaderPageView
 import com.epod.reader.ui.components.rememberReaderDrawPaints
 import com.epod.reader.ui.components.tryOpenExternalUrl
-import java.io.File
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -134,71 +125,35 @@ internal fun resolvePaginatedPagerSyncAction(
 internal fun ReaderPaginatedViewport(
     context: Context,
     density: Density,
-    parsedDocument: ParsedDocument? = null,
     paginatedDocument: PaginatedDocument,
-    currentPage: Int,
-    readerJumpSeq: Long,
-    doc: ReaderDocumentEntity?,
-    formatting: ReaderFormatting,
-    nonEInkMode: Boolean,
+    docInputs: ReaderDocumentInputs,
+    formattingInputs: ReaderFormattingInputs,
+    overlayInputs: ReaderOverlayInputs,
+    mediaInputs: ReaderMediaAndChromeInputs,
+    callbacks: ReaderActionCallbacks,
+    hitSlop: ReaderHitSlopPx,
     shouldPlayAnimation: Boolean,
     canOpenExternalUrls: Boolean,
-    showOverlay: Boolean,
-    showFormattingSheet: Boolean,
-    selectedLinkUrl: String?,
-    activeFootnote: FootnoteDefinition?,
-    activeTableBlockIndex: Int?,
-    activeImageBlockIndex: Int? = null,
     effectiveActiveImageAlt: ImageAltText?,
-    wordLookupSheet: WordLookupSheetState? = null,
-    hasRemoteProgressSyncSheet: Boolean = false,
-    linkHorizontalSlopPx: Float,
-    linkVerticalSlopPx: Float,
-    footnoteHorizontalSlopPx: Float,
-    footnoteVerticalSlopPx: Float,
     showFinalFetchFullArticle: Boolean,
-    isFetchingFullArticle: Boolean,
     symHorizontalCutoutDp: Dp,
-    onGoToPage: (Int) -> Unit,
-    onPrevPage: () -> Unit,
-    onNextPage: () -> Unit,
-    onToggleOverlay: () -> Unit,
-    onOpenLinkActionSheet: (String) -> Unit,
-    onDismissLinkActionSheet: () -> Unit,
-    onOpenFootnote: (String) -> Unit,
-    onDismissFootnote: () -> Unit,
-    onJumpToBacklink: (Int, Int) -> Unit,
-    onOpenTableViewer: (Int) -> Unit,
-    onDismissTableViewer: () -> Unit,
-    onOpenImageViewer: (Int) -> Unit = {},
-    onDismissImageViewer: () -> Unit = {},
     onOpenImageAlt: (ImageAltText) -> Unit,
     onDismissImageAlt: () -> Unit,
-    onBookWordLongPressed: (PageWordHit) -> Unit = {},
-    onDismissWordLookup: () -> Unit = {},
-    peekInlineImageBitmap: (String) -> Bitmap?,
-    loadInlineImageBitmap: suspend (String) -> Bitmap?,
-    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
-    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
-    loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
-    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
-    onConfirmPendingAction: () -> Unit,
-    onMarkFeedUnseen: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onFetchFullArticle: () -> Unit,
 ) {
     val colors = EInkTheme.colors
     val metrics = paginatedDocument.layoutMetrics
     val isSpreadMode = metrics.dualPane
     val animationsEnabled = LocalEInkAnimationsEnabled.current
-    val latestOnGoToPage by rememberUpdatedState(onGoToPage)
-    val latestOnPrevPage by rememberUpdatedState(onPrevPage)
-    val latestOnNextPage by rememberUpdatedState(onNextPage)
+    val currentPage = docInputs.currentPage
+    val readerJumpSeq = docInputs.readerJumpSeq
+    val latestOnGoToPage by rememberUpdatedState(callbacks.onGoToPage)
+    val latestOnPrevPage by rememberUpdatedState(callbacks.onPrevPage)
+    val latestOnNextPage by rememberUpdatedState(callbacks.onNextPage)
     val paints = rememberReaderDrawPaints(
         inkArgb = colors.ink.toArgb(),
         secondaryInkArgb = colors.inkSecondary.toArgb(),
         accentArgb = colors.accent.toArgb(),
-        formatting = formatting,
+        formatting = formattingInputs.formatting,
     )
 
     @Composable
@@ -216,43 +171,19 @@ internal fun ReaderPaginatedViewport(
         metrics = metrics,
         leftPage = leftPage,
         rightPage = rightPage,
-        parsedDocument = parsedDocument,
-        isBook = doc?.isBook == true,
-        showOverlay = showOverlay,
-        showFormattingSheet = showFormattingSheet,
-        nonEInkMode = nonEInkMode,
+        docInputs = docInputs,
+        formattingInputs = formattingInputs,
+        overlayInputs = overlayInputs,
+        callbacks = callbacks,
+        hitSlop = hitSlop,
         canOpenExternalUrls = canOpenExternalUrls,
-        selectedLinkUrl = selectedLinkUrl,
-        activeFootnote = activeFootnote,
-        activeTableBlockIndex = activeTableBlockIndex,
-        activeImageBlockIndex = activeImageBlockIndex,
         activeImageAlt = effectiveActiveImageAlt,
-        wordLookupSheet = wordLookupSheet,
-        linkHorizontalSlopPx = linkHorizontalSlopPx,
-        linkVerticalSlopPx = linkVerticalSlopPx,
-        footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
-        footnoteVerticalSlopPx = footnoteVerticalSlopPx,
         enableDiscreteHorizontalSwipe = enableDiscreteHorizontalSwipe,
-        canDoubleTapFetchFullArticle = showFinalFetchFullArticle && !isFetchingFullArticle,
-        onPrevPage = onPrevPage,
-        onNextPage = onNextPage,
+        canDoubleTapFetchFullArticle = showFinalFetchFullArticle && !docInputs.isFetchingFullArticle,
         onTapPrevPage = onTapPrevPage,
         onTapNextPage = onTapNextPage,
-        onToggleOverlay = onToggleOverlay,
-        onFetchFullArticle = onFetchFullArticle,
-        onOpenLinkActionSheet = onOpenLinkActionSheet,
-        onDismissLinkActionSheet = onDismissLinkActionSheet,
-        onOpenFootnote = onOpenFootnote,
-        onDismissFootnote = onDismissFootnote,
-        onJumpToBacklink = onJumpToBacklink,
-        onOpenTableViewer = onOpenTableViewer,
-        onDismissTableViewer = onDismissTableViewer,
-        onOpenImageViewer = onOpenImageViewer,
-        onDismissImageViewer = onDismissImageViewer,
         onOpenImageAlt = onOpenImageAlt,
         onDismissImageAlt = onDismissImageAlt,
-        onBookWordLongPressed = onBookWordLongPressed,
-        onDismissWordLookup = onDismissWordLookup,
     )
 
     @Composable
@@ -262,23 +193,14 @@ internal fun ReaderPaginatedViewport(
             metrics = metrics,
             leftPage = leftPage,
             rightPage = rightPage,
-            doc = doc,
-            nonEInkMode = nonEInkMode,
+            docInputs = docInputs,
+            formattingInputs = formattingInputs,
+            mediaInputs = mediaInputs,
+            callbacks = callbacks,
             shouldPlayAnimation = shouldPlayAnimation,
             canOpenExternalUrls = canOpenExternalUrls,
             paints = paints,
-            peekInlineImageBitmap = peekInlineImageBitmap,
-            loadInlineImageBitmap = loadInlineImageBitmap,
-            peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
-            loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
-            loadAnimatedMediaFile = loadAnimatedMediaFile,
-            imageLoadContext = imageLoadContext,
-            onConfirmPendingAction = onConfirmPendingAction,
-            onMarkFeedUnseen = onMarkFeedUnseen,
-            onToggleFavorite = onToggleFavorite,
             showFinalFetchFullArticle = showFinalFetchFullArticle,
-            isFetchingFullArticle = isFetchingFullArticle,
-            onFetchFullArticle = onFetchFullArticle,
             symHorizontalCutoutDp = symHorizontalCutoutDp,
         )
     }
@@ -299,15 +221,15 @@ internal fun ReaderPaginatedViewport(
         val latestPaginatedDoc by rememberUpdatedState(paginatedDocument)
         val latestReaderJumpSeq by rememberUpdatedState(readerJumpSeq)
         val userScrollEnabled = !(
-            showOverlay ||
-                showFormattingSheet ||
-                activeFootnote != null ||
-                activeTableBlockIndex != null ||
-                activeImageBlockIndex != null ||
-                selectedLinkUrl != null ||
+            overlayInputs.showOverlay ||
+                overlayInputs.showFormattingSheet ||
+                overlayInputs.activeFootnote != null ||
+                overlayInputs.activeTableBlockIndex != null ||
+                overlayInputs.activeImageBlockIndex != null ||
+                overlayInputs.selectedLinkUrl != null ||
                 effectiveActiveImageAlt != null ||
-                wordLookupSheet != null ||
-                hasRemoteProgressSyncSheet
+                overlayInputs.wordLookupSheet != null ||
+                overlayInputs.remoteProgressSyncSheet != null
             )
         val latestUserScrollEnabled by rememberUpdatedState(userScrollEnabled)
 
@@ -552,8 +474,8 @@ internal fun ReaderPaginatedViewport(
                         leftPage = leftPage,
                         rightPage = rightPage,
                         enableDiscreteHorizontalSwipe = true,
-                        onTapPrevPage = onPrevPage,
-                        onTapNextPage = onNextPage,
+                        onTapPrevPage = callbacks.onPrevPage,
+                        onTapNextPage = callbacks.onNextPage,
                     ),
                 ),
         ) {
@@ -570,83 +492,56 @@ private fun paginatedReaderInputModifier(
     metrics: PageLayoutMetrics,
     leftPage: RenderedPage,
     rightPage: RenderedPage?,
-    parsedDocument: ParsedDocument?,
-    isBook: Boolean,
-    showOverlay: Boolean,
-    showFormattingSheet: Boolean,
-    nonEInkMode: Boolean,
+    docInputs: ReaderDocumentInputs,
+    formattingInputs: ReaderFormattingInputs,
+    overlayInputs: ReaderOverlayInputs,
+    callbacks: ReaderActionCallbacks,
+    hitSlop: ReaderHitSlopPx,
     canOpenExternalUrls: Boolean,
-    selectedLinkUrl: String?,
-    activeFootnote: FootnoteDefinition?,
-    activeTableBlockIndex: Int?,
-    activeImageBlockIndex: Int?,
     activeImageAlt: ImageAltText?,
-    wordLookupSheet: WordLookupSheetState?,
-    linkHorizontalSlopPx: Float,
-    linkVerticalSlopPx: Float,
-    footnoteHorizontalSlopPx: Float,
-    footnoteVerticalSlopPx: Float,
     enableDiscreteHorizontalSwipe: Boolean,
     canDoubleTapFetchFullArticle: Boolean,
-    onPrevPage: () -> Unit,
-    onNextPage: () -> Unit,
     onTapPrevPage: () -> Unit,
     onTapNextPage: () -> Unit,
-    onToggleOverlay: () -> Unit,
-    onFetchFullArticle: () -> Unit,
-    onOpenLinkActionSheet: (String) -> Unit,
-    onDismissLinkActionSheet: () -> Unit,
-    onOpenFootnote: (String) -> Unit,
-    onDismissFootnote: () -> Unit,
-    onJumpToBacklink: (Int, Int) -> Unit,
-    onOpenTableViewer: (Int) -> Unit,
-    onDismissTableViewer: () -> Unit,
-    onOpenImageViewer: (Int) -> Unit,
-    onDismissImageViewer: () -> Unit,
     onOpenImageAlt: (ImageAltText) -> Unit,
     onDismissImageAlt: () -> Unit,
-    onBookWordLongPressed: (PageWordHit) -> Unit,
-    onDismissWordLookup: () -> Unit,
 ): Modifier {
     val latestMetrics by rememberUpdatedState(metrics)
     val latestLeftPage by rememberUpdatedState(leftPage)
     val latestRightPage by rememberUpdatedState(rightPage)
-    val latestParsedDocument by rememberUpdatedState(parsedDocument)
-    val latestIsBook by rememberUpdatedState(isBook)
-    val latestLinkHorizontalSlopPx by rememberUpdatedState(linkHorizontalSlopPx)
-    val latestLinkVerticalSlopPx by rememberUpdatedState(linkVerticalSlopPx)
-    val latestFootnoteHorizontalSlopPx by rememberUpdatedState(footnoteHorizontalSlopPx)
-    val latestFootnoteVerticalSlopPx by rememberUpdatedState(footnoteVerticalSlopPx)
-    val latestShowOverlay by rememberUpdatedState(showOverlay)
-    val latestShowFormattingSheet by rememberUpdatedState(showFormattingSheet)
-    val latestNonEInkMode by rememberUpdatedState(nonEInkMode)
+    val latestParsedDocument by rememberUpdatedState(docInputs.parsedDocument)
+    val latestIsBook by rememberUpdatedState(docInputs.doc?.isBook == true)
+    val latestHitSlop by rememberUpdatedState(hitSlop)
+    val latestShowOverlay by rememberUpdatedState(overlayInputs.showOverlay)
+    val latestShowFormattingSheet by rememberUpdatedState(overlayInputs.showFormattingSheet)
+    val latestNonEInkMode by rememberUpdatedState(formattingInputs.nonEInkMode)
     val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
-    val latestSelectedLinkUrl by rememberUpdatedState(selectedLinkUrl)
-    val latestActiveFootnote by rememberUpdatedState(activeFootnote)
-    val latestActiveTableBlockIndex by rememberUpdatedState(activeTableBlockIndex)
-    val latestActiveImageBlockIndex by rememberUpdatedState(activeImageBlockIndex)
+    val latestSelectedLinkUrl by rememberUpdatedState(overlayInputs.selectedLinkUrl)
+    val latestActiveFootnote by rememberUpdatedState(overlayInputs.activeFootnote)
+    val latestActiveTableBlockIndex by rememberUpdatedState(overlayInputs.activeTableBlockIndex)
+    val latestActiveImageBlockIndex by rememberUpdatedState(overlayInputs.activeImageBlockIndex)
     val latestActiveImageAlt by rememberUpdatedState(activeImageAlt)
-    val latestWordLookupSheet by rememberUpdatedState(wordLookupSheet)
-    val latestOnPrevPage by rememberUpdatedState(onPrevPage)
-    val latestOnNextPage by rememberUpdatedState(onNextPage)
+    val latestWordLookupSheet by rememberUpdatedState(overlayInputs.wordLookupSheet)
+    val latestOnPrevPage by rememberUpdatedState(callbacks.onPrevPage)
+    val latestOnNextPage by rememberUpdatedState(callbacks.onNextPage)
     val latestOnTapPrevPage by rememberUpdatedState(onTapPrevPage)
     val latestOnTapNextPage by rememberUpdatedState(onTapNextPage)
-    val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
+    val latestOnToggleOverlay by rememberUpdatedState(callbacks.onToggleOverlay)
     val latestCanDoubleTapFetchFullArticle by rememberUpdatedState(canDoubleTapFetchFullArticle)
-    val latestOnFetchFullArticle by rememberUpdatedState(onFetchFullArticle)
-    val latestOnOpenLinkActionSheet by rememberUpdatedState(onOpenLinkActionSheet)
-    val latestOnDismissLinkActionSheet by rememberUpdatedState(onDismissLinkActionSheet)
-    val latestOnOpenFootnote by rememberUpdatedState(onOpenFootnote)
-    val latestOnDismissFootnote by rememberUpdatedState(onDismissFootnote)
-    val latestOnJumpToBacklink by rememberUpdatedState(onJumpToBacklink)
-    val latestOnOpenTableViewer by rememberUpdatedState(onOpenTableViewer)
-    val latestOnDismissTableViewer by rememberUpdatedState(onDismissTableViewer)
-    val latestOnOpenImageViewer by rememberUpdatedState(onOpenImageViewer)
-    val latestOnDismissImageViewer by rememberUpdatedState(onDismissImageViewer)
+    val latestOnFetchFullArticle by rememberUpdatedState(callbacks.onFetchFullArticle)
+    val latestOnOpenLinkActionSheet by rememberUpdatedState(callbacks.onOpenLinkActionSheet)
+    val latestOnDismissLinkActionSheet by rememberUpdatedState(callbacks.onDismissLinkActionSheet)
+    val latestOnOpenFootnote by rememberUpdatedState(callbacks.onOpenFootnote)
+    val latestOnDismissFootnote by rememberUpdatedState(callbacks.onDismissFootnote)
+    val latestOnJumpToBacklink by rememberUpdatedState(callbacks.onJumpToBacklink)
+    val latestOnOpenTableViewer by rememberUpdatedState(callbacks.onOpenTableViewer)
+    val latestOnDismissTableViewer by rememberUpdatedState(callbacks.onDismissTableViewer)
+    val latestOnOpenImageViewer by rememberUpdatedState(callbacks.onOpenImageViewer)
+    val latestOnDismissImageViewer by rememberUpdatedState(callbacks.onDismissImageViewer)
     val latestOnOpenImageAlt by rememberUpdatedState(onOpenImageAlt)
     val latestOnDismissImageAlt by rememberUpdatedState(onDismissImageAlt)
-    val latestOnBookWordLongPressed by rememberUpdatedState(onBookWordLongPressed)
-    val latestOnDismissWordLookup by rememberUpdatedState(onDismissWordLookup)
+    val latestOnBookWordLongPressed by rememberUpdatedState(callbacks.onBookWordLongPressed)
+    val latestOnDismissWordLookup by rememberUpdatedState(callbacks.onDismissWordLookup)
 
     return Modifier
         .semantics {
@@ -759,10 +654,10 @@ private fun paginatedReaderInputModifier(
                     showImageAltBox = latestActiveImageAlt != null,
                     showWordLookupSheet = latestWordLookupSheet != null,
                     allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
-                    horizontalSlopPx = latestLinkHorizontalSlopPx,
-                    verticalSlopPx = latestLinkVerticalSlopPx,
-                    footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
-                    footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
+                    horizontalSlopPx = latestHitSlop.linkHorizontalPx,
+                    verticalSlopPx = latestHitSlop.linkVerticalPx,
+                    footnoteHorizontalSlopPx = latestHitSlop.footnoteHorizontalPx,
+                    footnoteVerticalSlopPx = latestHitSlop.footnoteVerticalPx,
                     density = density.density,
                 )
 
@@ -894,23 +789,14 @@ private fun ReaderPaginatedSpreadContent(
     metrics: PageLayoutMetrics,
     leftPage: RenderedPage,
     rightPage: RenderedPage?,
-    doc: ReaderDocumentEntity?,
-    nonEInkMode: Boolean,
+    docInputs: ReaderDocumentInputs,
+    formattingInputs: ReaderFormattingInputs,
+    mediaInputs: ReaderMediaAndChromeInputs,
+    callbacks: ReaderActionCallbacks,
     shouldPlayAnimation: Boolean,
     canOpenExternalUrls: Boolean,
     paints: ReaderDrawPaints,
-    peekInlineImageBitmap: (String) -> Bitmap?,
-    loadInlineImageBitmap: suspend (String) -> Bitmap?,
-    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
-    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
-    loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
-    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
-    onConfirmPendingAction: () -> Unit,
-    onMarkFeedUnseen: () -> Unit,
-    onToggleFavorite: () -> Unit,
     showFinalFetchFullArticle: Boolean,
-    isFetchingFullArticle: Boolean,
-    onFetchFullArticle: () -> Unit,
     symHorizontalCutoutDp: Dp,
 ) {
     val density = LocalDensity.current
@@ -925,23 +811,14 @@ private fun ReaderPaginatedSpreadContent(
         ) {
             ReaderPaneSlot(
                 page = leftPage,
-                doc = doc,
-                nonEInkMode = nonEInkMode,
+                docInputs = docInputs,
+                formattingInputs = formattingInputs,
+                mediaInputs = mediaInputs,
+                callbacks = callbacks,
                 shouldPlayAnimation = shouldPlayAnimation,
                 canOpenExternalUrls = canOpenExternalUrls,
                 paints = paints,
-                peekInlineImageBitmap = peekInlineImageBitmap,
-                loadInlineImageBitmap = loadInlineImageBitmap,
-                peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
-                loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
-                loadAnimatedMediaFile = loadAnimatedMediaFile,
-                imageLoadContext = imageLoadContext,
-                onConfirmPendingAction = onConfirmPendingAction,
-                onMarkFeedUnseen = onMarkFeedUnseen,
-                onToggleFavorite = onToggleFavorite,
                 showFetchFullArticle = showFinalFetchFullArticle,
-                isFetchingFullArticle = isFetchingFullArticle,
-                onFetchFullArticle = onFetchFullArticle,
                 horizontalActionBarInset = 0.dp,
                 modifier = Modifier
                     .width(paneWidthDp)
@@ -956,23 +833,14 @@ private fun ReaderPaginatedSpreadContent(
                 if (rightPage != null) {
                     ReaderPaneSlot(
                         page = rightPage,
-                        doc = doc,
-                        nonEInkMode = nonEInkMode,
+                        docInputs = docInputs,
+                        formattingInputs = formattingInputs,
+                        mediaInputs = mediaInputs,
+                        callbacks = callbacks,
                         shouldPlayAnimation = shouldPlayAnimation,
                         canOpenExternalUrls = canOpenExternalUrls,
                         paints = paints,
-                        peekInlineImageBitmap = peekInlineImageBitmap,
-                        loadInlineImageBitmap = loadInlineImageBitmap,
-                        peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
-                        loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
-                        loadAnimatedMediaFile = loadAnimatedMediaFile,
-                        imageLoadContext = imageLoadContext,
-                        onConfirmPendingAction = onConfirmPendingAction,
-                        onMarkFeedUnseen = onMarkFeedUnseen,
-                        onToggleFavorite = onToggleFavorite,
                         showFetchFullArticle = showFinalFetchFullArticle,
-                        isFetchingFullArticle = isFetchingFullArticle,
-                        onFetchFullArticle = onFetchFullArticle,
                         horizontalActionBarInset = 0.dp,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -982,23 +850,14 @@ private fun ReaderPaginatedSpreadContent(
     } else {
         ReaderPaneSlot(
             page = leftPage,
-            doc = doc,
-            nonEInkMode = nonEInkMode,
+            docInputs = docInputs,
+            formattingInputs = formattingInputs,
+            mediaInputs = mediaInputs,
+            callbacks = callbacks,
             shouldPlayAnimation = shouldPlayAnimation,
             canOpenExternalUrls = canOpenExternalUrls,
             paints = paints,
-            peekInlineImageBitmap = peekInlineImageBitmap,
-            loadInlineImageBitmap = loadInlineImageBitmap,
-            peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
-            loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
-            loadAnimatedMediaFile = loadAnimatedMediaFile,
-            imageLoadContext = imageLoadContext,
-            onConfirmPendingAction = onConfirmPendingAction,
-            onMarkFeedUnseen = onMarkFeedUnseen,
-            onToggleFavorite = onToggleFavorite,
             showFetchFullArticle = showFinalFetchFullArticle,
-            isFetchingFullArticle = isFetchingFullArticle,
-            onFetchFullArticle = onFetchFullArticle,
             horizontalActionBarInset = symHorizontalCutoutDp,
             modifier = Modifier.fillMaxSize(),
         )
@@ -1008,51 +867,43 @@ private fun ReaderPaginatedSpreadContent(
 @Composable
 private fun ReaderPaneSlot(
     page: RenderedPage,
-    doc: ReaderDocumentEntity?,
-    nonEInkMode: Boolean,
+    docInputs: ReaderDocumentInputs,
+    formattingInputs: ReaderFormattingInputs,
+    mediaInputs: ReaderMediaAndChromeInputs,
+    callbacks: ReaderActionCallbacks,
     shouldPlayAnimation: Boolean,
     canOpenExternalUrls: Boolean,
     paints: ReaderDrawPaints,
-    peekInlineImageBitmap: (String) -> Bitmap?,
-    loadInlineImageBitmap: suspend (String) -> Bitmap?,
-    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
-    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
-    loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
-    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
-    onConfirmPendingAction: () -> Unit,
-    onMarkFeedUnseen: () -> Unit,
-    onToggleFavorite: () -> Unit,
     showFetchFullArticle: Boolean,
-    isFetchingFullArticle: Boolean,
-    onFetchFullArticle: () -> Unit,
     horizontalActionBarInset: Dp,
     modifier: Modifier = Modifier,
 ) {
+    val doc = docInputs.doc
     Box(modifier = modifier) {
         ReaderPageView(
             page = page,
             trimTopPx = 0,
-            nonEInkMode = nonEInkMode,
+            nonEInkMode = formattingInputs.nonEInkMode,
             shouldPlayAnimation = shouldPlayAnimation,
             canOpenExternalUrls = canOpenExternalUrls,
             paints = paints,
-            peekInlineImageBitmap = peekInlineImageBitmap,
-            loadInlineImageBitmap = loadInlineImageBitmap,
-            peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
-            loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
-            loadAnimatedMediaFile = loadAnimatedMediaFile,
-            imageLoadContext = imageLoadContext,
+            peekInlineImageBitmap = mediaInputs.peekInlineImageBitmap,
+            loadInlineImageBitmap = mediaInputs.loadInlineImageBitmap,
+            peekInlineImageRegionBitmap = mediaInputs.peekInlineImageRegionBitmap,
+            loadInlineImageRegionBitmap = mediaInputs.loadInlineImageRegionBitmap,
+            loadAnimatedMediaFile = mediaInputs.loadAnimatedMediaFile,
+            imageLoadContext = mediaInputs.imageLoadContext,
             modifier = Modifier.fillMaxSize(),
         )
         if (page.isFinalPage && doc != null) {
             FinalPageInlineActionBar(
                 doc = doc,
-                onCompleteAction = onConfirmPendingAction,
-                onMarkFeedUnseen = onMarkFeedUnseen,
-                onToggleFavorite = onToggleFavorite,
+                onCompleteAction = callbacks.onConfirmPendingAction,
+                onMarkFeedUnseen = callbacks.onMarkFeedUnseen,
+                onToggleFavorite = callbacks.onToggleFavorite,
                 showFetchFullArticle = showFetchFullArticle,
-                isFetchingFullArticle = isFetchingFullArticle,
-                onFetchFullArticle = onFetchFullArticle,
+                isFetchingFullArticle = docInputs.isFetchingFullArticle,
+                onFetchFullArticle = callbacks.onFetchFullArticle,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()

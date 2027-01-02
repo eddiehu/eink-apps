@@ -1,4 +1,4 @@
-package com.epod.reader.ui
+package com.epod.reader.ui.home
 
 import com.epod.reader.backends.api.BackendRegistry
 import com.epod.reader.backends.api.capabilitiesFor
@@ -18,6 +18,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.epod.reader.ui.ReaderViewModel
+import com.epod.reader.ui.state.FeedToLaterPlan
+import com.epod.reader.ui.state.ReaderUiState
+import com.epod.reader.ui.state.resolveFeedToLaterPlan
 
 /**
  * Handles optimistic Home Feed and Saved/Archive article mutations (seen toggles, save-to-later,

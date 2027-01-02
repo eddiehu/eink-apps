@@ -3,25 +3,30 @@
 Multi-backend RSS, Read-Later & EPUB e-reader depending on `:core-eink` (`core-eink/AGENTS.md`), `:core-common` (`core-common/AGENTS.md`), and `:reader-backends` (`reader/backends/AGENTS.md`).
 
 ## Map (`reader/app/src/main/kotlin/com/epod/reader/`)
-- Root: `ReaderApplication`, `AppContainer` (DI + async prewarm), `MainActivity`, `baseline-prof.txt`.
-- `data/db/` (`data.db`): Room v14 schema, DAOs, Feed directory & Book library organizers (`ReaderDatabase`, `ReaderDaos`).
-- `data/prefs/`: Sub-interfaces (`ReaderFormattingPreferences`, `FeedNavigationPreferences`, `BookLibraryPreferences`, `XRayPreferences`) behind `AppPreferences`, credentials, legacy Readwise migration, pace/session trackers (`data.prefs`).
-- `data/sync/`: Multi-tab sync, integrity/cleanup helper, article & book/account mutation delegates, outbox flush, catalog reconciler, feed management, JobServices (`SyncCoordinator`, `SyncMutationDelegate`, `SyncOutboxProcessor`, `FeedManagementDelegate`).
-- `data/content/`: HTML/EPUB downloaders, `ArticleHtmlPersistenceHelper`, inline/prefetch/animated/viewer caches (`ContentDownloadManager`, `ArticleInlineImageDownloader`, `RssFeedImagePrefetcher`, `AnimatedMediaCache`, `ViewerHighResImageCache`), monochrome artwork repo.
-- `data/favicon/`: Favicon resolution, ICO decoder, transcoder, disk store & cache (`FaviconCacheRepository`, `FaviconDiskStore`).
-- `data/xray/`: Gemini X-Ray client + prompt/schema & parser helpers, encrypted key store, retry executor, rolling book indexer & JobService (`GeminiXRayLlmClient`, `XRayBookIndexer`, `XRayIndexRepository`).
-- `engine/model/`: Document blocks, page layout models, formatting config (`DocModels`, `PageLayoutModels`, `ReaderFormatting`).
-- `engine/html/`: Tokenizer, HTML block parser (`HtmlBlockParseSession` + media/social, table-bridge, inline-text helpers), CSS cascade, footnotes, social embeds, GIF frame extractor.
-- `engine/epub/`: Streaming ZIP/OPF/TOC/CSS/SVG EPUB parser (`EpubParser`, `EpubOpfAndTocParser`, `EpubStylesheetAndSvgHelper`, `EpubXmlLite`) & remote OPF sniffer.
-- `engine/table/`: HTML table parser (`HtmlTableParser`, `HtmlTableCellAndMatrixHelper`) + grid/stacked inline & viewer engines (`TableLayoutEngine`, `TableGridLayoutEngine`, `TableStackedCardLayoutEngine`).
-- `engine/layout/`: `StaticLayout` measurer (`AndroidStaticLayoutMeasurer`, `StaticLayoutSpannableBuilder`), pagination (`PageLayoutEngine`, `PageImageLayoutHelper`, `PageEmbedLayoutHelper`), span hit-testing, gutter detector.
-- `engine/xray/`: X-Ray domain models, deterministic chapter chunker, local search, word hit-tester (`XRayChunker`, `XRayLocalSearch`).
-- `ui/`: `ReaderViewModel` and domain helpers (document open, feeds, books, X-Ray, accounts, hardware keys, sessions).
-- `ui/components/`: Canvas icons, favicon badges, formatters, table/embed canvases (`ReaderIcons`, `ReaderTableCanvas`).
-- `ui/screens/home/`: Home tabs (`Feed`/`Later`/`Archive`/`Books`), feed directory, book grids/lists, management sheets (`HomeScreen`, `FeedDirectoryTabBody`).
-- `ui/screens/reader/`: Reader host, paginated & continuous viewports, page canvas, overlays/sheets, TOC, formatting (`ReaderScreen`, `ReaderImageViewerSheet`, `FormattingSheet`).
-- `ui/screens/xray/`: X-Ray config, tabs (`Chapters`/`Recap`/`Index`), entity card, cellular confirm, word lookup (`XRayScreen`, `XRayEntityCardSheet`, `WordLookupSheet`).
-- `ui/screens/settings/`: Settings, connected accounts, backend auth (`SettingsScreen`, `AccountsScreen`, `ConnectSourceScreen`).
+- Root: `ReaderApplication`, `AppContainer` (DI + prewarm), `MainActivity`, `ReaderAppShell`, `baseline-prof.txt`.
+- `data/db/`: Room v14 schema, DAOs, feed/book organizers (`ReaderDatabase`, `ReaderDaos`).
+- `data/prefs/`: Sub-interfaces behind `AppPreferences`, credentials, Readwise migration, pace/session trackers.
+- `data/sync/`: Multi-tab sync, mutation/feed-mgmt delegates, outbox flush, reconciler, JobServices (`SyncCoordinator`).
+- `data/content/`: HTML/EPUB downloaders, persistence, inline/prefetch/animated/viewer caches, monochrome artwork repo (`ContentDownloadManager`).
+- `data/favicon/`: Favicon resolver, ICO decoder, transcoder, disk store & cache (`FaviconCacheRepository`).
+- `data/xray/`: Gemini X-Ray client (+ prompts/parser), encrypted key store, retry, rolling indexer & JobService (`XRayBookIndexer`).
+- `engine/model/`: Document blocks, page layout models, formatting (`DocModels`, `PageLayoutModels`, `ReaderFormatting`).
+- `engine/html/`: Tokenizer, HTML block parser (+ media/table/inline helpers), CSS cascade, footnotes, embeds, GIF frames.
+- `engine/epub/`: Streaming ZIP/OPF/TOC/CSS/SVG EPUB parser (`EpubParser`, `EpubXmlLite`) & remote OPF sniffer.
+- `engine/table/`: HTML table parser + grid/stacked inline & viewer engines (`HtmlTableParser`, `TableLayoutEngine`).
+- `engine/layout/`: `StaticLayout` measurer + spannable builder, pagination (+ image/embed helpers), hit-testing, gutter detector (`PageLayoutEngine`).
+- `engine/xray/`: X-Ray models, deterministic chunker, local search, word hit-tester (`XRayChunker`).
+- `ui/`: `ReaderViewModel` exposing facades (`readerActions`, `feedDirectoryActions`, `booksActions`, `xrayActions`, `accountActions`, `appearanceActions`, `media`).
+- `ui/state/`: `ReaderUiModels`, `ReaderStateObserver`, `ReaderMediaFacade`.
+- `ui/home/`: Home delegates, feed directory/books/pagination/scroll helpers, seen & favorite queues.
+- `ui/reader/`: Split reader controllers (`ReaderDocumentSessionLoader`, `ReaderPaginationNavigator`, `ReaderOverlayAndViewerController`, `ReaderDocumentActionsController`, `ReaderRemoteProgressController`), actions/appearance facades, session & hardware-key handlers.
+- `ui/xray/`: `XRayController`, `XRayConfigController`, `XRayReaderController`.
+- `ui/account/`: `AccountConnectionController`.
+- `ui/components/`: Icons, favicon badges, formatters, embed & table canvases (+ hit-test, wide overlay, `*Previews.kt`).
+- `ui/screens/home/`: `HomeScreenContracts`, `HomeScreen`, `HomeTabBodies`, `HomeOverlaySheetsHost`, `FeedDirectoryTabBody`, book grids/lists, sheets (`*Previews.kt`).
+- `ui/screens/reader/`: `ReaderScreenContracts`, `ReaderScreen`, viewports, `ReaderOverlaysHost`, `ReaderPageCanvas` (+ hit-test/GIF), overlay/status/action bars, `ReaderImageViewerSheet` & `ReaderTableViewerSheet` (+ EInk/Tonal bodies), TOC, `FormattingSheet` (`*Previews.kt`).
+- `ui/screens/xray/`: X-Ray config, tabs, entity card, cellular confirm, word lookup (`XRayScreen`, `WordLookupSheet`, `*Previews.kt`).
+- `ui/screens/settings/`: Settings, accounts, backend auth (`SettingsScreen`, `AccountsScreen`, `ConnectSourceScreen`, `*Previews.kt`).
 - `test/`: Unit, Compose UI, and Roborazzi suites (`com.epod.reader.{data,engine,ui,xray,screenshot}`).
 
 ## Invariants

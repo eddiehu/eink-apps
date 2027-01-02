@@ -47,6 +47,16 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.epod.reader.ui.state.ArticleFilter
+import com.epod.reader.ui.state.FeedFilter
+import com.epod.reader.ui.state.FeedManageSheetState
+import com.epod.reader.ui.state.HomeTab
+import com.epod.reader.ui.screens.HomeBooksActions
+import com.epod.reader.ui.screens.HomeFeedActions
+import com.epod.reader.ui.screens.HomeLaterActions
+import com.epod.reader.ui.screens.HomeMediaLoaders
+import com.epod.reader.ui.screens.HomeNavigationActions
+import com.epod.reader.ui.screens.HomeScreenState
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
@@ -124,57 +134,69 @@ class FeedDirectoryUiTest {
             )
             EInkTheme(nightModeSetting = NightModeSetting.OFF) {
                 HomeScreen(
-                    selectedTab = HomeTab.FEED,
-                    feedFilter = FeedFilter.UNSEEN,
-                    articleFilter = ArticleFilter.LATER,
-                    feedUnseenArticles = docs,
-                    feedSeenArticles = emptyList(),
-                    feedCapabilities = minifluxCaps,
-                    feedDestination = destination,
-                    feedDirectoryRows = rows,
-                    feedSortOrder = sortOrder,
-                    feedAutoMarkRead = autoMarkRead,
-                    feedHideReadFeeds = hideRead,
-                    feedFolders = listOf(folder),
-                    activeFeedDestinationTitle = when (val d = destination) {
-                        FeedDestination.All -> "All"
-                        is FeedDestination.Folder -> "Tech"
-                        is FeedDestination.Feed -> "Daring Fireball"
-                        FeedDestination.Directory -> "Feeds"
-                    },
-                    showFeedSortSheet = showSortSheet,
-                    laterArticles = emptyList(),
-                    archiveArticles = emptyList(),
-                    books = emptyList(),
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    onSelectTab = {},
-                    onOpenFeedDestination = { destination = it },
-                    onNavigateBackToFeedDirectory = {
-                        backTapped++
-                        destination = FeedDestination.Directory
-                    },
-                    onToggleFeedFolderExpanded = { id ->
-                        expandedIds = if (id in expandedIds) expandedIds - id else expandedIds + id
-                    },
-                    onToggleFeedHideReadFeeds = { hideRead = !hideRead },
-                    onOpenAddFeedOrFolder = { addTapped++ },
-                    onSetFeedSortSheetVisible = { showSortSheet = it },
-                    onSelectFeedSortOrder = { sortOrder = it },
-                    onSetFeedAutoMarkRead = { autoMarkRead = it },
-                    onSelectArticleFilter = {},
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
+                    state = HomeScreenState(
+                        selectedTab = HomeTab.FEED,
+                        feedFilter = FeedFilter.UNSEEN,
+                        articleFilter = ArticleFilter.LATER,
+                        feedUnseenArticles = docs,
+                        feedSeenArticles = emptyList(),
+                        feedCapabilities = minifluxCaps,
+                        feedDestination = destination,
+                        feedDirectoryRows = rows,
+                        feedSortOrder = sortOrder,
+                        feedAutoMarkRead = autoMarkRead,
+                        feedHideReadFeeds = hideRead,
+                        feedFolders = listOf(folder),
+                        activeFeedDestinationTitle = when (val d = destination) {
+                            FeedDestination.All -> "All"
+                            is FeedDestination.Folder -> "Tech"
+                            is FeedDestination.Feed -> "Daring Fireball"
+                            FeedDestination.Directory -> "Feeds"
+                        },
+                        showFeedSortSheet = showSortSheet,
+                        laterArticles = emptyList(),
+                        archiveArticles = emptyList(),
+                        books = emptyList(),
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = {},
+                        onResetPageToZero = {},
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    feedActions = HomeFeedActions(
+                        onOpenFeedDestination = { destination = it },
+                        onNavigateBackToFeedDirectory = {
+                            backTapped++
+                            destination = FeedDestination.Directory
+                        },
+                        onToggleFeedFolderExpanded = { id ->
+                            expandedIds = if (id in expandedIds) expandedIds - id else expandedIds + id
+                        },
+                        onToggleFeedHideReadFeeds = { hideRead = !hideRead },
+                        onOpenAddFeedOrFolder = { addTapped++ },
+                        onSetFeedSortSheetVisible = { showSortSheet = it },
+                        onSelectFeedSortOrder = { sortOrder = it },
+                        onSetFeedAutoMarkRead = { autoMarkRead = it },
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = {},
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
                 )
             }
         }
@@ -236,31 +258,43 @@ class FeedDirectoryUiTest {
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF) {
                 HomeScreen(
-                    selectedTab = HomeTab.FEED,
-                    articleFilter = ArticleFilter.LATER,
-                    feedCapabilities = minifluxCaps,
-                    feedDestination = FeedDestination.Directory,
-                    feedManageSheet = sheet,
-                    laterArticles = emptyList(),
-                    archiveArticles = emptyList(),
-                    books = emptyList(),
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    onSelectTab = {},
-                    onSubmitAddFeed = { pickedUrls += it },
-                    onSelectArticleFilter = {},
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
+                    state = HomeScreenState(
+                        selectedTab = HomeTab.FEED,
+                        articleFilter = ArticleFilter.LATER,
+                        feedCapabilities = minifluxCaps,
+                        feedDestination = FeedDestination.Directory,
+                        feedManageSheet = sheet,
+                        laterArticles = emptyList(),
+                        archiveArticles = emptyList(),
+                        books = emptyList(),
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = {},
+                        onResetPageToZero = {},
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    feedActions = HomeFeedActions(
+                        onSubmitAddFeed = { pickedUrls += it },
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = {},
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
                 )
             }
         }
@@ -291,32 +325,44 @@ class FeedDirectoryUiTest {
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF) {
                 HomeScreen(
-                    selectedTab = HomeTab.FEED,
-                    articleFilter = ArticleFilter.LATER,
-                    feedCapabilities = currentCaps,
-                    feedDestination = FeedDestination.Directory,
-                    feedFolders = folders,
-                    feedManageSheet = currentSheet,
-                    laterArticles = emptyList(),
-                    archiveArticles = emptyList(),
-                    books = emptyList(),
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    onSelectTab = {},
-                    onUpdateFeedManageSheet = { transform -> currentSheet = transform(currentSheet) },
-                    onSelectArticleFilter = {},
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
+                    state = HomeScreenState(
+                        selectedTab = HomeTab.FEED,
+                        articleFilter = ArticleFilter.LATER,
+                        feedCapabilities = currentCaps,
+                        feedDestination = FeedDestination.Directory,
+                        feedFolders = folders,
+                        feedManageSheet = currentSheet,
+                        laterArticles = emptyList(),
+                        archiveArticles = emptyList(),
+                        books = emptyList(),
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = {},
+                        onResetPageToZero = {},
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    feedActions = HomeFeedActions(
+                        onUpdateFeedManageSheet = { transform -> currentSheet = transform(currentSheet) },
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = {},
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
                 )
             }
         }
@@ -385,37 +431,49 @@ class FeedDirectoryUiTest {
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF) {
                 HomeScreen(
-                    selectedTab = HomeTab.FEED,
-                    feedFilter = filter,
-                    articleFilter = ArticleFilter.LATER,
-                    feedUnseenArticles = docs,
-                    feedSeenArticles = docs,
-                    feedCapabilities = minifluxCaps,
-                    feedDestination = destination,
-                    feedDirectoryRows = rows,
-                    feedDirectoryRowsPerPage = 8,
-                    feedArticlesPerPage = 4,
-                    activeFeedDestinationTitle = if (destination == FeedDestination.Directory) "Feeds" else "All",
-                    laterArticles = emptyList(),
-                    archiveArticles = emptyList(),
-                    books = emptyList(),
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    onSelectTab = {},
-                    onSelectFeedFilter = { filter = it },
-                    onSelectArticleFilter = {},
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onResetPageToZero = { resetClicks++ },
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
+                    state = HomeScreenState(
+                        selectedTab = HomeTab.FEED,
+                        feedFilter = filter,
+                        articleFilter = ArticleFilter.LATER,
+                        feedUnseenArticles = docs,
+                        feedSeenArticles = docs,
+                        feedCapabilities = minifluxCaps,
+                        feedDestination = destination,
+                        feedDirectoryRows = rows,
+                        feedDirectoryRowsPerPage = 8,
+                        feedArticlesPerPage = 4,
+                        activeFeedDestinationTitle = if (destination == FeedDestination.Directory) "Feeds" else "All",
+                        laterArticles = emptyList(),
+                        archiveArticles = emptyList(),
+                        books = emptyList(),
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = {},
+                        onResetPageToZero = { resetClicks++ },
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    feedActions = HomeFeedActions(
+                        onSelectFeedFilter = { filter = it },
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = {},
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
                 )
             }
         }

@@ -10,6 +10,7 @@ import com.epod.reader.ui.screens.resolveImagePlaceholderText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import com.epod.reader.ui.state.ReaderImageLoadContext
 
 class ReaderImagePlaceholderTest {
 

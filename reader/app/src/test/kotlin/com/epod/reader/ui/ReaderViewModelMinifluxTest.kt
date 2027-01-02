@@ -40,6 +40,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.ui.reader.ReaderSessionController
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.PendingExternalShareEvent
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
@@ -129,9 +132,9 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         assertEquals("", newConnect.token)
         assertFalse(newConnect.isIdentityLocked)
 
-        harness.viewModel.updateConnectSourceServerUrl("https://miniflux.custom.org/")
-        harness.viewModel.updateConnectSourceToken("mf_secret_key_123")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceServerUrl("https://miniflux.custom.org/")
+        harness.viewModel.accountActions.updateConnectSourceToken("mf_secret_key_123")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
 
         assertEquals(
@@ -152,11 +155,11 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         assertEquals("https://rss.example.com", reauthConnect.serverUrl)
         assertEquals("", reauthConnect.token)
 
-        harness.viewModel.updateConnectSourceServerUrl("https://attacker.example.com")
+        harness.viewModel.accountActions.updateConnectSourceServerUrl("https://attacker.example.com")
         assertEquals("https://rss.example.com", harness.viewModel.uiState.value.connectSourceState!!.serverUrl)
 
-        harness.viewModel.updateConnectSourceToken("rotated_key_456")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("rotated_key_456")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
 
         assertEquals(
@@ -207,7 +210,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(docEnabled)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.canToggleFeedAutoFullText)
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.canToggleFeedAutoFullText)
         assertFalse(harness.viewModel.uiState.value.isActiveFeedAutoFullText)
@@ -236,7 +239,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
 
-        harness.viewModel.setActiveFeedAutoFullText(true)
+        harness.viewModel.readerActions.setActiveFeedAutoFullText(true)
         runCurrent()
 
         val state = harness.viewModel.uiState.value
@@ -279,7 +282,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.isActiveFeedAutoFullText)
         assertFalse(harness.viewModel.uiState.value.activeDoc!!.isFullTextFetched)
 
-        harness.viewModel.setActiveFeedAutoFullText(true)
+        harness.viewModel.readerActions.setActiveFeedAutoFullText(true)
         advanceTimeBy(100L)
         runCurrent()
 
@@ -328,7 +331,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
 
         // Enable on already-full-text doc -> updates state without redundant fetch
-        harness.viewModel.setActiveFeedAutoFullText(true)
+        harness.viewModel.readerActions.setActiveFeedAutoFullText(true)
         advanceTimeBy(100L)
         runCurrent()
 
@@ -339,7 +342,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
 
         // Turn off -> updates state to false and preserves local full-text HTML
-        harness.viewModel.setActiveFeedAutoFullText(false)
+        harness.viewModel.readerActions.setActiveFeedAutoFullText(false)
         advanceTimeBy(100L)
         runCurrent()
 
@@ -374,7 +377,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(docA)
         advanceUntilIdle()
-        harness.viewModel.setActiveFeedAutoFullText(true)
+        harness.viewModel.readerActions.setActiveFeedAutoFullText(true)
         advanceTimeBy(100L)
         runCurrent()
 
@@ -416,7 +419,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(docA)
         advanceUntilIdle()
-        harness.viewModel.setActiveFeedAutoFullText(true)
+        harness.viewModel.readerActions.setActiveFeedAutoFullText(true)
         runCurrent()
         started.await()
         assertTrue(harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
@@ -475,8 +478,8 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
             reauthAccountId = existingAccount.id,
             returnToAccounts = true,
         )
-        harness.viewModel.updateConnectSourceToken("bob_key")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("bob_key")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
 
         val afterWrongUser = harness.viewModel.uiState.value
@@ -494,8 +497,8 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         assertEquals("alice_old_key", (untouched.credentials as AuthCredentials.MinifluxAuth).apiToken)
 
         // Same user rotating API key on same server succeeds in place
-        harness.viewModel.updateConnectSourceToken("alice_rotated_key")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("alice_rotated_key")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
 
         assertEquals(AppRoute.Accounts, harness.viewModel.uiState.value.route)
@@ -569,14 +572,14 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         // 1. Start job1, reopen docA (cancels job1, which parks in NonCancellable cleanup), immediately start job2
         harness.viewModel.openDocument(docA)
         advanceUntilIdle()
-        harness.viewModel.setActiveFeedAutoFullText(true)
+        harness.viewModel.readerActions.setActiveFeedAutoFullText(true)
         assertTrue("Expected synchronous isUpdatingFeedAutoFullText=true", harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
         runCurrent()
         call1Started.await()
 
         harness.viewModel.openDocument(docA)
         assertFalse(harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
-        harness.viewModel.setActiveFeedAutoFullText(true)
+        harness.viewModel.readerActions.setActiveFeedAutoFullText(true)
         assertTrue(harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
         runCurrent()
         call2Started.await()
@@ -596,7 +599,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         assertTrue(harness.viewModel.uiState.value.isActiveFeedAutoFullText)
 
         // 2. Dropping capabilities mid-flight (unbinding FEED tab) clears isUpdatingFeedAutoFullText immediately
-        harness.viewModel.setActiveFeedAutoFullText(false)
+        harness.viewModel.readerActions.setActiveFeedAutoFullText(false)
         runCurrent()
         capDropStarted.await()
         assertTrue(harness.viewModel.uiState.value.isUpdatingFeedAutoFullText)
@@ -674,8 +677,8 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
             reauthAccountId = existingBlank.id,
             returnToAccounts = true,
         )
-        harness.viewModel.updateConnectSourceToken("blank_user_key")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("blank_user_key")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
 
         val afterBlankVerified = harness.viewModel.uiState.value
@@ -690,8 +693,8 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         assertEquals("legacy_old_key", (untouchedBlank.credentials as AuthCredentials.MinifluxAuth).apiToken)
 
         // 2. Stored account with blank username also rejects non-blank mismatched verified username
-        harness.viewModel.updateConnectSourceToken("bob_key")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("bob_key")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
 
         val afterBlankStoredMismatch = harness.viewModel.uiState.value
@@ -710,8 +713,8 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
             reauthAccountId = existingNamed.id,
             returnToAccounts = true,
         )
-        harness.viewModel.updateConnectSourceToken("blank_user_key")
-        harness.viewModel.submitConnectSource()
+        harness.viewModel.accountActions.updateConnectSourceToken("blank_user_key")
+        harness.viewModel.accountActions.submitConnectSource()
         advanceUntilIdle()
 
         val afterNamedBlankVerified = harness.viewModel.uiState.value
@@ -748,7 +751,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         // Uncached doc with original URL
         harness.viewModel.openDocument(docWithOriginal)
         advanceUntilIdle()
-        harness.viewModel.openShareSheet()
+        harness.viewModel.readerActions.openShareSheet()
         val sheet1 = harness.viewModel.uiState.value.shareSheetState
         assertNotNull(sheet1)
         assertEquals(docWithOriginal.id, sheet1!!.docId)
@@ -759,7 +762,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(docCachedNoOriginal)
         advanceUntilIdle()
         assertNull(harness.viewModel.uiState.value.shareSheetState)
-        harness.viewModel.openShareSheet()
+        harness.viewModel.readerActions.openShareSheet()
         val sheet2 = harness.viewModel.uiState.value.shareSheetState
         assertNotNull(sheet2)
         assertNull(sheet2!!.originalUrl)
@@ -780,7 +783,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         unsupportedHarness.viewModel.openDocument(docWithOriginal)
         advanceUntilIdle()
-        unsupportedHarness.viewModel.openShareSheet()
+        unsupportedHarness.viewModel.readerActions.openShareSheet()
         assertNull(unsupportedHarness.viewModel.uiState.value.shareSheetState)
     }
 
@@ -802,14 +805,14 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.openShareSheet()
+        harness.viewModel.readerActions.openShareSheet()
 
         // 1. Original link emits PendingExternalShareEvent; consume(launched=false) keeps sheet + error
-        harness.viewModel.shareActiveOriginalLink()
+        harness.viewModel.readerActions.shareActiveOriginalLink()
         val origEvent = harness.viewModel.uiState.value.pendingExternalShare
         assertNotNull(origEvent)
         assertEquals("https://blog.example.com/401", origEvent!!.url)
-        harness.viewModel.consumePendingExternalShare(origEvent.seq, launched = false)
+        harness.viewModel.readerActions.consumePendingExternalShare(origEvent.seq, launched = false)
         assertNull(harness.viewModel.uiState.value.pendingExternalShare)
         assertEquals(
             "No share app found on this device.",
@@ -817,7 +820,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         )
 
         // 2. Public share link creates link, caches URL, emits event; consume(launched=false) keeps sheet + Copy hint
-        harness.viewModel.shareActivePublicLink()
+        harness.viewModel.readerActions.shareActivePublicLink()
         advanceUntilIdle()
         assertEquals(listOf("401"), feedBackend.createPublicShareCalls)
         val createdEvent = harness.viewModel.uiState.value.pendingExternalShare
@@ -827,29 +830,29 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
             "https://reader.miniflux.app/share/code_401",
             harness.viewModel.uiState.value.shareSheetState?.publicShareUrl,
         )
-        harness.viewModel.consumePendingExternalShare(createdEvent.seq, launched = false)
+        harness.viewModel.readerActions.consumePendingExternalShare(createdEvent.seq, launched = false)
         assertEquals(
             "No share app found. Use Copy Miniflux Link.",
             harness.viewModel.uiState.value.shareSheetState?.errorMessage,
         )
 
         // 3. Subsequent shareActivePublicLink uses cached publicShareUrl with zero network calls; consume(launched=true) dismisses
-        harness.viewModel.shareActivePublicLink()
+        harness.viewModel.readerActions.shareActivePublicLink()
         runCurrent()
         assertEquals(1, feedBackend.createPublicShareCalls.size)
         val cachedEvent = harness.viewModel.uiState.value.pendingExternalShare
         assertNotNull(cachedEvent)
-        harness.viewModel.consumePendingExternalShare(cachedEvent!!.seq, launched = true)
+        harness.viewModel.readerActions.consumePendingExternalShare(cachedEvent!!.seq, launched = true)
         assertNull(harness.viewModel.uiState.value.pendingExternalShare)
         assertNull(harness.viewModel.uiState.value.shareSheetState)
 
         // 4. Reopen sheet sees cached URL; onPublicShareLinkCopied dismisses sheet + shows toast
-        harness.viewModel.openShareSheet()
+        harness.viewModel.readerActions.openShareSheet()
         assertEquals(
             "https://reader.miniflux.app/share/code_401",
             harness.viewModel.uiState.value.shareSheetState?.publicShareUrl,
         )
-        harness.viewModel.onPublicShareLinkCopied()
+        harness.viewModel.readerActions.onPublicShareLinkCopied()
         assertNull(harness.viewModel.uiState.value.shareSheetState)
         assertEquals("Miniflux link copied", harness.viewModel.uiState.value.readerToastMessage)
         advanceUntilIdle()
@@ -875,10 +878,10 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(doc1)
         advanceUntilIdle()
-        harness.viewModel.openShareSheet()
+        harness.viewModel.readerActions.openShareSheet()
 
         // Offline
-        harness.viewModel.shareActivePublicLink()
+        harness.viewModel.readerActions.shareActivePublicLink()
         advanceUntilIdle()
         assertEquals(
             "Connect to the internet to create a Miniflux link.",
@@ -889,7 +892,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         // Online + 404 Unsupported
         harness.networkMonitor.setState(isConnected = true, isUnmeteredWifi = true)
         feedBackend.createPublicShareHandler = { _, _ -> throw BackendException.PermanentProtocol(404, "Not Found") }
-        harness.viewModel.shareActivePublicLink()
+        harness.viewModel.readerActions.shareActivePublicLink()
         advanceUntilIdle()
         assertEquals(
             "Miniflux server requires v2.3.6+ for public share links.",
@@ -898,13 +901,13 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
 
         // Generic Failed (before 401 marks needsReauth on the account)
         feedBackend.createPublicShareHandler = { _, _ -> throw BackendException.TransientServer(500, "Server exploded") }
-        harness.viewModel.shareActivePublicLink()
+        harness.viewModel.readerActions.shareActivePublicLink()
         advanceUntilIdle()
         assertEquals("Server exploded", harness.viewModel.uiState.value.shareSheetState?.errorMessage)
 
         // 401 Unauthorized
         feedBackend.createPublicShareHandler = { _, _ -> throw BackendException.Unauthorized(401, "Expired") }
-        harness.viewModel.shareActivePublicLink()
+        harness.viewModel.readerActions.shareActivePublicLink()
         advanceUntilIdle()
         assertEquals(
             "Miniflux sign-in expired. Re-authenticate in Accounts.",
@@ -923,7 +926,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
             gate.await()
             "https://reader.miniflux.app/share/late_$remoteId"
         }
-        harness.viewModel.shareActivePublicLink()
+        harness.viewModel.readerActions.shareActivePublicLink()
         runCurrent()
         started.await()
         assertTrue(harness.viewModel.uiState.value.shareSheetState!!.isCreatingLink)
@@ -962,7 +965,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
+        harness.viewModel.readerActions.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
         advanceUntilIdle()
 
         // ReaderSessionController pauses while shareSheetState != null
@@ -977,14 +980,14 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         val baseReaderState = harness.viewModel.uiState.value
         assertTrue(sessionController.isReaderPageActivelyVisible(baseReaderState))
 
-        harness.viewModel.openShareSheet()
+        harness.viewModel.readerActions.openShareSheet()
         val sheetState = harness.viewModel.uiState.value
         assertNotNull(sheetState.shareSheetState)
         assertFalse(sessionController.isReaderPageActivelyVisible(sheetState))
 
         // Revoke failure preserves publicShareUrl and sets inline errorMessage
         feedBackend.revokePublicShareHandler = { _, _ -> throw BackendException.TransientServer(503, "Temp error") }
-        harness.viewModel.revokeActivePublicLink()
+        harness.viewModel.readerActions.revokeActivePublicLink()
         advanceUntilIdle()
         assertEquals(
             "https://reader.miniflux.app/share/code_601",
@@ -994,7 +997,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
 
         // Revoke success clears publicShareUrl and shows toast
         feedBackend.revokePublicShareHandler = null
-        harness.viewModel.revokeActivePublicLink()
+        harness.viewModel.readerActions.revokeActivePublicLink()
         runCurrent()
         assertNull(harness.viewModel.uiState.value.shareSheetState?.publicShareUrl)
         assertNull(harness.viewModel.uiState.value.shareSheetState?.errorMessage)
@@ -1007,12 +1010,12 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         assertEquals(AppRoute.Reader(doc.id), harness.viewModel.uiState.value.route)
 
         // Volume Down / Up dismiss share sheet without turning page
-        harness.viewModel.openShareSheet()
+        harness.viewModel.readerActions.openShareSheet()
         assertTrue(harness.viewModel.onVolumeDownPressed())
         assertNull(harness.viewModel.uiState.value.shareSheetState)
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
 
-        harness.viewModel.openShareSheet()
+        harness.viewModel.readerActions.openShareSheet()
         assertTrue(harness.viewModel.onVolumeUpPressed())
         assertNull(harness.viewModel.uiState.value.shareSheetState)
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
@@ -1056,24 +1059,24 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         // 1. dismissShareSheet() clears pendingExternalShare
         harness.viewModel.openDocument(doc1)
         advanceUntilIdle()
-        harness.viewModel.openShareSheet()
-        harness.viewModel.shareActiveOriginalLink()
+        harness.viewModel.readerActions.openShareSheet()
+        harness.viewModel.readerActions.shareActiveOriginalLink()
         assertNotNull(harness.viewModel.uiState.value.pendingExternalShare)
-        harness.viewModel.dismissShareSheet()
+        harness.viewModel.readerActions.dismissShareSheet()
         assertNull(harness.viewModel.uiState.value.shareSheetState)
         assertNull(harness.viewModel.uiState.value.pendingExternalShare)
 
         // 2. onPublicShareLinkCopied() clears pendingExternalShare
-        harness.viewModel.openShareSheet()
-        harness.viewModel.shareActiveOriginalLink()
+        harness.viewModel.readerActions.openShareSheet()
+        harness.viewModel.readerActions.shareActiveOriginalLink()
         assertNotNull(harness.viewModel.uiState.value.pendingExternalShare)
-        harness.viewModel.onPublicShareLinkCopied()
+        harness.viewModel.readerActions.onPublicShareLinkCopied()
         assertNull(harness.viewModel.uiState.value.shareSheetState)
         assertNull(harness.viewModel.uiState.value.pendingExternalShare)
 
         // 3. openDocument(...) clears pendingExternalShare
-        harness.viewModel.openShareSheet()
-        harness.viewModel.shareActiveOriginalLink()
+        harness.viewModel.readerActions.openShareSheet()
+        harness.viewModel.readerActions.shareActiveOriginalLink()
         assertNotNull(harness.viewModel.uiState.value.pendingExternalShare)
         harness.viewModel.openDocument(doc2)
         advanceUntilIdle()
@@ -1084,8 +1087,8 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         // 4. Capability drop via account snapshot clears shareSheetState and pendingExternalShare
         harness.viewModel.openDocument(doc1)
         advanceUntilIdle()
-        harness.viewModel.openShareSheet()
-        harness.viewModel.shareActiveOriginalLink()
+        harness.viewModel.readerActions.openShareSheet()
+        harness.viewModel.readerActions.shareActiveOriginalLink()
         assertNotNull(harness.viewModel.uiState.value.shareSheetState)
         assertNotNull(harness.viewModel.uiState.value.pendingExternalShare)
         harness.accountStore.upsertAndBindAccount(greaderAccount, TabSlot.FEED)
@@ -1098,11 +1101,11 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         harness.viewModel.openDocument(doc1)
         advanceUntilIdle()
-        harness.viewModel.openShareSheet()
-        harness.viewModel.shareActiveOriginalLink()
+        harness.viewModel.readerActions.openShareSheet()
+        harness.viewModel.readerActions.shareActiveOriginalLink()
         assertNotNull(harness.viewModel.uiState.value.shareSheetState)
         assertNotNull(harness.viewModel.uiState.value.pendingExternalShare)
-        harness.viewModel.disconnectTab(TabSlot.FEED)
+        harness.viewModel.accountActions.disconnectTab(TabSlot.FEED)
         advanceUntilIdle()
         assertNull(harness.viewModel.uiState.value.shareSheetState)
         assertNull(harness.viewModel.uiState.value.pendingExternalShare)
@@ -1145,7 +1148,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
             )
 
             // 1. Offline -> keeps saved full-text copy and shows saved-article toast
-            harness.viewModel.fetchFullArticleForActiveDoc()
+            harness.viewModel.readerActions.fetchFullArticleForActiveDoc()
             runCurrent()
             assertEquals("Offline — showing saved article", harness.viewModel.uiState.value.readerToastMessage)
             assertTrue(feedBackend.fetchFullArticleCalls.isEmpty())
@@ -1155,7 +1158,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
             // 2. Online failure -> keeps saved full-text copy and shows saved-copy toast
             harness.networkMonitor.setState(isConnected = true)
             feedBackend.failFetchIds.add("901")
-            harness.viewModel.fetchFullArticleForActiveDoc()
+            harness.viewModel.readerActions.fetchFullArticleForActiveDoc()
             advanceTimeBy(100L)
             runCurrent()
             assertEquals(
@@ -1170,7 +1173,7 @@ class ReaderViewModelMinifluxTest : ReaderViewModelTestBase() {
             feedBackend.failFetchIds.remove("901")
             val updatedHtml = "<article><p>Rewritten Miniflux full article body.</p></article>"
             feedBackend.fullArticleById["901"] = ExtractedArticleContent(htmlContent = updatedHtml, wordCount = 5)
-            harness.viewModel.fetchFullArticleForActiveDoc()
+            harness.viewModel.readerActions.fetchFullArticleForActiveDoc()
             advanceTimeBy(100L)
             runCurrent()
 

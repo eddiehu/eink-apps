@@ -16,7 +16,7 @@ import com.epod.reader.engine.model.RenderedPage
 import com.epod.reader.engine.model.RichText
 import com.epod.reader.engine.model.TocEntry
 import com.epod.reader.testutil.DeterministicTestMeasurer
-import com.epod.reader.ui.FeedFilter
+import com.epod.reader.ui.state.FeedFilter
 import com.epod.reader.ui.screens.formatTocHeaderTitle
 import com.epod.reader.ui.screens.resolveReaderBottomProgressFraction
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex

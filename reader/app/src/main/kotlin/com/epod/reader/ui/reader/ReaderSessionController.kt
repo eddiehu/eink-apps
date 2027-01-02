@@ -1,4 +1,4 @@
-package com.epod.reader.ui
+package com.epod.reader.ui.reader
 
 import com.epod.reader.data.prefs.AppPreferences
 import com.epod.reader.data.db.DocumentKinds
@@ -10,6 +10,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ReaderUiState
+import com.epod.reader.ui.state.footerItemType
+import com.epod.reader.ui.state.updatesReadingPace
 
 /**
  * Coordinates active book/article reading sessions, EWMA pace tracking, screen-lock session split

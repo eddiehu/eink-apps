@@ -125,6 +125,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.epod.reader.ui.state.AppRoute
 
 
 
@@ -173,7 +174,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertNotNull(state.parsedDocument)
         assertTrue(state.activeDoc?.isDownloaded == true)
 
-        harness.viewModel.paginateReaderViewport(
+        harness.viewModel.readerActions.paginateReaderViewport(
             viewportWidthPx = 480,
             viewportHeightPx = 700,
             density = 1.5f,
@@ -192,7 +193,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         // Tap right / Volume down turns page and persists progress
         val beforePage = paginatedState.currentReaderPage
         if (beforePage < paginated.pageCount - 1) {
-            harness.viewModel.nextReaderPage()
+            harness.viewModel.readerActions.nextReaderPage()
             advanceUntilIdle()
             assertEquals(beforePage + 1, harness.viewModel.uiState.value.currentReaderPage)
         }
@@ -237,7 +238,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
 
         // Allow fetch & retry
         booksBackend.failFetchIds.remove("offline_book")
-        harness.viewModel.retryOpenActiveDocument()
+        harness.viewModel.readerActions.retryOpenActiveDocument()
         advanceUntilIdle()
 
         assertNull(harness.viewModel.uiState.value.documentLoadError)
@@ -314,7 +315,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
             .filterIsInstance<com.epod.reader.engine.model.DocBlock.ImageBlock>().single()
         assertNull(initialImgBlock.localPath)
 
-        harness.viewModel.paginateReaderViewport(
+        harness.viewModel.readerActions.paginateReaderViewport(
             viewportWidthPx = 480,
             viewportHeightPx = 700,
             density = 1.5f,
@@ -416,7 +417,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
             (articleParsed.blocks[3] as com.epod.reader.engine.model.DocBlock.Paragraph).text.plainText,
         )
 
-        harness.viewModel.paginateReaderViewport(
+        harness.viewModel.readerActions.paginateReaderViewport(
             viewportWidthPx = 480,
             viewportHeightPx = 700,
             density = 1.5f,
@@ -546,7 +547,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
 
         // E-Ink mode: Home and Reader are always paginated
         assertTrue(harness.viewModel.uiState.value.isPaginatedScreen)
-        harness.viewModel.setNonEInkMode(true)
+        harness.viewModel.appearanceActions.setNonEInkMode(true)
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.isPaginatedScreen)
 
@@ -558,7 +559,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.isPaginatedScreen)
 
         // Enable pagination for Feed -> only Feed changes
-        harness.viewModel.setReaderPaginationEnabled(true)
+        harness.viewModel.appearanceActions.setReaderPaginationEnabled(true)
         assertTrue(harness.viewModel.uiState.value.readerPaginationEnabled)
         assertTrue(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
         assertTrue(harness.viewModel.uiState.value.isPaginatedScreen)
@@ -577,11 +578,11 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(bookDoc)
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.readerPaginationEnabled)
-        harness.viewModel.openToc()
+        harness.viewModel.readerActions.openToc()
         assertFalse(harness.viewModel.uiState.value.isPaginatedScreen)
         assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
         harness.viewModel.navigateBack()
-        harness.viewModel.setReaderPaginationEnabled(true)
+        harness.viewModel.appearanceActions.setReaderPaginationEnabled(true)
         assertTrue(harness.preferences.isReaderPaginationEnabled(HomeTabKey.BOOKS))
         assertFalse(harness.preferences.isReaderPaginationEnabled(HomeTabKey.LATER))
 
@@ -589,7 +590,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(laterDoc)
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
-        harness.viewModel.setNonEInkMode(false)
+        harness.viewModel.appearanceActions.setNonEInkMode(false)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
         assertTrue(harness.viewModel.uiState.value.isPaginatedScreen)
@@ -624,7 +625,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
 
         // EXPANDED_LANDSCAPE with nonEInkMode=true & paginationEnabled=false -> single-pane scroll metrics
-        harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
         advanceUntilIdle()
         assertEquals(DisplayConfigBucket.EXPANDED_LANDSCAPE, harness.viewModel.uiState.value.activeConfigBucket)
         assertTrue(harness.viewModel.uiState.value.formatting.dualPane)
@@ -632,35 +633,35 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.paginatedDocument!!.layoutMetrics.dualPane)
 
         // Stepping in single-pane mode moves by 1
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
 
         // Enabling pagination in EXPANDED_LANDSCAPE immediately repaginates into dual-pane
-        harness.viewModel.setReaderPaginationEnabled(true)
+        harness.viewModel.appearanceActions.setReaderPaginationEnabled(true)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.isEffectiveDualPane)
         assertTrue(harness.viewModel.uiState.value.paginatedDocument!!.layoutMetrics.dualPane)
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage % 2)
         val dualStart = harness.viewModel.uiState.value.currentReaderPage
         if (harness.viewModel.uiState.value.paginatedDocument!!.pageCount > dualStart + 2) {
-            harness.viewModel.nextReaderPage()
+            harness.viewModel.readerActions.nextReaderPage()
             advanceUntilIdle()
             assertEquals(dualStart + 2, harness.viewModel.uiState.value.currentReaderPage)
         }
 
         // Disabling pagination flips layoutMetrics.dualPane back to false and steps by 1
-        harness.viewModel.setReaderPaginationEnabled(false)
+        harness.viewModel.appearanceActions.setReaderPaginationEnabled(false)
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.isEffectiveDualPane)
         assertFalse(harness.viewModel.uiState.value.paginatedDocument!!.layoutMetrics.dualPane)
         val beforeSingleStep = harness.viewModel.uiState.value.currentReaderPage
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertEquals(beforeSingleStep + 1, harness.viewModel.uiState.value.currentReaderPage)
 
         // Disabling nonEInkMode while paginationEnabled=false immediately activates dual-pane layoutMetrics
-        harness.viewModel.setNonEInkMode(false)
+        harness.viewModel.appearanceActions.setNonEInkMode(false)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.isEffectiveDualPane)
         assertTrue(harness.viewModel.uiState.value.paginatedDocument!!.layoutMetrics.dualPane)
@@ -691,7 +692,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         // Open directly into EXPANDED_LANDSCAPE (anchoredCharOffset == null)
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
         advanceUntilIdle()
 
         val initialState = harness.viewModel.uiState.value
@@ -703,23 +704,23 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         var dualPaginated = initialState.paginatedDocument!!
         for (candidateSize in listOf(14, 16, 18, 20, 22, 24, 26)) {
             if (dualPaginated.pageCount >= 3 && dualPaginated.pageCount % 2 == 1) break
-            harness.viewModel.setFontSizeSp(candidateSize)
+            harness.viewModel.appearanceActions.setFontSizeSp(candidateSize)
             advanceUntilIdle()
-            harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+            harness.viewModel.readerActions.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
             advanceUntilIdle()
             dualPaginated = harness.viewModel.uiState.value.paginatedDocument!!
         }
         assertTrue("Expected odd dual-pane pageCount >= 3, got ${dualPaginated.pageCount}", dualPaginated.pageCount >= 3 && dualPaginated.pageCount % 2 == 1)
 
         val lastSpreadStart = dualPaginated.pageCount - 1
-        harness.viewModel.goToReaderPage(lastSpreadStart)
+        harness.viewModel.readerActions.goToReaderPage(lastSpreadStart)
         advanceUntilIdle()
         assertEquals(lastSpreadStart, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(1f, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
         val expectedAnchorChar = dualPaginated.pages[lastSpreadStart].startCharOffset
 
         // Fold back into COMPACT_PORTRAIT from the odd final spread
-        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         val foldedState = harness.viewModel.uiState.value
         assertFalse(foldedState.isEffectiveDualPane)
@@ -754,7 +755,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
         advanceUntilIdle()
 
         val initial = harness.viewModel.uiState.value
@@ -765,7 +766,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertEquals(0f, initial.anchoredProgress, 0.0001f)
 
         // Advance to spread 2..3 -> anchoredProgress uses spread start (page 2), not end of page 3
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         val spread2State = harness.viewModel.uiState.value
         assertEquals(2, spread2State.currentReaderPage)
@@ -782,7 +783,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
 
         // Jump to final spread -> anchoredProgress is 1f
         val lastSpreadStart = (dualPaginated.pageCount - 1).let { it - (it % 2) }
-        harness.viewModel.goToReaderPage(lastSpreadStart)
+        harness.viewModel.readerActions.goToReaderPage(lastSpreadStart)
         advanceUntilIdle()
         assertEquals(lastSpreadStart, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(1f, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
@@ -811,15 +812,15 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         vm.openDocument(doc)
         advanceUntilIdle()
 
-        vm.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        vm.readerActions.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
         // Call again immediately with identical parameters while in-flight
-        vm.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        vm.readerActions.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         val afterFirst = recordingMeasurer.callCount
         assertTrue(afterFirst > 0)
 
         // Calling again after completion with identical parameters must be a no-op
-        vm.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        vm.readerActions.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertEquals(afterFirst, recordingMeasurer.callCount)
     }
@@ -865,7 +866,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         testScheduler.runCurrent()
 
         gate.armForNextPartial(null) { vm.uiState.value.paginatedDocument }
-        vm.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        vm.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         testScheduler.runCurrent()
 
         val partialState = vm.uiState.value
@@ -878,7 +879,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         val initialCpm = vm.uiState.value.readingCharsPerMinute
         val partialPageBefore = vm.uiState.value.currentReaderPage
         now += 20_000L
-        vm.nextReaderPage()
+        vm.readerActions.nextReaderPage()
         testScheduler.runCurrent()
         val partialPageAfter = vm.uiState.value.currentReaderPage
         assertEquals(partialPageBefore + 1, partialPageAfter)
@@ -909,7 +910,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         // Dwell another 10s and turn page -> preserved activeMs (20s total) updates EWMA pace
         now += 10_000L
         val reindexedPage = completeState.currentReaderPage
-        vm.nextReaderPage()
+        vm.readerActions.nextReaderPage()
         testScheduler.runCurrent()
         assertEquals(reindexedPage + 1, vm.uiState.value.currentReaderPage)
         assertTrue(
@@ -957,7 +958,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         vm.openDocument(wtrBook)
         testScheduler.runCurrent()
         gate.armForNextPartial(null) { vm.uiState.value.paginatedDocument }
-        vm.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        vm.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         testScheduler.runCurrent()
 
         val partial0 = vm.uiState.value.paginatedDocument!!
@@ -967,7 +968,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertTrue(partial0.progressForPage(0) < 1f)
 
         // Forward boundary on 1-page Cover chapter -> promotes WTR -> READING and retargets to Chapter 1
-        vm.nextReaderPage()
+        vm.readerActions.nextReaderPage()
         gate.armForNextPartial(partial0) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
 
@@ -980,7 +981,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertTrue(partial1.pages.first().startCharOffset > 0)
 
         // Backward boundary on Chapter 1 -> retargets back to Cover chapter
-        vm.prevReaderPage()
+        vm.readerActions.prevReaderPage()
         gate.armForNextPartial(partial1) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
 
@@ -990,11 +991,11 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertEquals(partialBack.pageCount - 1, vm.uiState.value.currentReaderPage)
 
         // Step forward twice to reach final Chapter 2 (isFinalPage = true)
-        vm.nextReaderPage()
+        vm.readerActions.nextReaderPage()
         gate.armForNextPartial(partialBack) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
         val partial1Again = vm.uiState.value.paginatedDocument!!
-        vm.nextReaderPage()
+        vm.readerActions.nextReaderPage()
         gate.armForNextPartial(partial1Again) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
 
@@ -1022,13 +1023,13 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
             localContentPath = dualEpub.absolutePath,
         )
         gate.releaseAll()
-        vm.setNonEInkMode(true)
-        vm.setReaderPaginationEnabled(true)
-        vm.setDualPane(true)
+        vm.appearanceActions.setNonEInkMode(true)
+        vm.appearanceActions.setReaderPaginationEnabled(true)
+        vm.appearanceActions.setDualPane(true)
         vm.openDocument(dualBook)
         testScheduler.runCurrent()
         gate.armForNextPartial(null) { vm.uiState.value.paginatedDocument }
-        vm.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+        vm.readerActions.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
         testScheduler.runCurrent()
 
         val dualPartial0 = vm.uiState.value.paginatedDocument!!
@@ -1036,12 +1037,12 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertTrue(vm.uiState.value.isEffectiveDualPane)
         // Advance to last spread of Part 1
         while (vm.uiState.value.currentReaderPage + 2 < dualPartial0.pageCount) {
-            vm.nextReaderPage()
+            vm.readerActions.nextReaderPage()
             testScheduler.runCurrent()
         }
         assertTrue(vm.uiState.value.paginatedDocument === dualPartial0)
         // One more nextReaderPage at last spread crosses to Part 2
-        vm.nextReaderPage()
+        vm.readerActions.nextReaderPage()
         gate.armForNextPartial(dualPartial0) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
 
@@ -1051,7 +1052,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertEquals(0, vm.uiState.value.currentReaderPage)
 
         // prevReaderPage at spread 0 steps back to Part 1's last spread (even-aligned)
-        vm.prevReaderPage()
+        vm.readerActions.prevReaderPage()
         gate.armForNextPartial(dualPartial1) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
         val dualBack = vm.uiState.value.paginatedDocument!!
@@ -1144,7 +1145,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         vm.openDocument(book)
         testScheduler.runCurrent()
         gate.armForNextPartial(null) { vm.uiState.value.paginatedDocument }
-        vm.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        vm.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         testScheduler.runCurrent()
 
         val partialCh1 = vm.uiState.value.paginatedDocument!!
@@ -1159,7 +1160,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         )
 
         // 1. jumpToTocEntry at exact pages.last().endCharOffset must re-target to Ch 2 (half-open interval)
-        vm.jumpToTocEntry(ch2Toc)
+        vm.readerActions.jumpToTocEntry(ch2Toc)
         gate.armForNextPartial(partialCh1) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
         val partialCh2 = vm.uiState.value.paginatedDocument!!
@@ -1169,7 +1170,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
 
         // Jump back to Ch 1 TOC
         val ch1Toc = parsed.toc.first { it.title == "Ch 1" }
-        vm.jumpToTocEntry(ch1Toc)
+        vm.readerActions.jumpToTocEntry(ch1Toc)
         gate.armForNextPartial(partialCh2) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
         val partialCh1Again = vm.uiState.value.paginatedDocument!!
@@ -1180,8 +1181,8 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         val preJumpProgress = vm.uiState.value.anchoredProgress
         val expectedSourcePage = (partialCh1Again.provisionalBookPageEstimate?.pageOffset ?: 0) +
             vm.uiState.value.currentReaderPage + 1
-        vm.openFootnote(fnId)
-        vm.jumpToActiveFootnote()
+        vm.readerActions.openFootnote(fnId)
+        vm.readerActions.jumpToActiveFootnote()
         gate.armForNextPartial(partialCh1Again) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
 
@@ -1191,7 +1192,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertEquals(preJumpProgress, vm.uiState.value.anchoredProgress, 1e-6f)
 
         // 3. returnFromFootnoteJump out-of-chapter returns to Ch 1 preserving preJumpProgress
-        vm.returnFromFootnoteJump()
+        vm.readerActions.returnFromFootnoteJump()
         gate.armForNextPartial(partialNotes) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
         val partialReturned = vm.uiState.value.paginatedDocument!!
@@ -1200,16 +1201,16 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertEquals(preJumpProgress, vm.uiState.value.anchoredProgress, 1e-6f)
 
         // 4. Jump to footnote again, dismiss return anchor, then jumpToBacklink out-of-chapter to Ch 1
-        vm.openFootnote(fnId)
-        vm.jumpToActiveFootnote()
+        vm.readerActions.openFootnote(fnId)
+        vm.readerActions.jumpToActiveFootnote()
         gate.armForNextPartial(partialReturned) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
         val partialNotes2 = vm.uiState.value.paginatedDocument!!
-        vm.dismissFootnoteReturnAnchor()
+        vm.readerActions.dismissFootnoteReturnAnchor()
         val noteBlockIdx = parsed.footnotes.getValue(fnId).targetBlockIndex!!
         val noteBlock = parsed.blocks[noteBlockIdx] as com.epod.reader.engine.model.DocBlock.ListItem
         val backlink = noteBlock.text.backlinks.single()
-        vm.jumpToBacklink(backlink.targetBlockIndex, backlink.targetCharOffset)
+        vm.readerActions.jumpToBacklink(backlink.targetBlockIndex, backlink.targetCharOffset)
         gate.armForNextPartial(partialNotes2) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
         val partialBacklink = vm.uiState.value.paginatedDocument!!
@@ -1217,7 +1218,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertNull(vm.uiState.value.footnoteReturnAnchor)
 
         // 5. Formatting change cancels background pass and re-layouts current chapter immediately
-        vm.setFontSizeSp(22)
+        vm.appearanceActions.setFontSizeSp(22)
         gate.armForNextPartial(partialBacklink) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
         val partialLargerFont = vm.uiState.value.paginatedDocument!!
@@ -1275,7 +1276,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         vm.openDocument(wtrBook)
         testScheduler.runCurrent()
         gate.armForNextPartial(null) { vm.uiState.value.paginatedDocument }
-        vm.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        vm.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         testScheduler.runCurrent()
 
         val partialCh1 = vm.uiState.value.paginatedDocument!!
@@ -1286,7 +1287,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         // 1. Out-of-window forward TOC jump on WANT_TO_READ book while !isComplete promotes to READING & sets lastReadBookId
         val parsed = vm.uiState.value.parsedDocument!!
         val ch2Toc = parsed.toc.first { it.title == "Chapter 2" }
-        vm.jumpToTocEntry(ch2Toc)
+        vm.readerActions.jumpToTocEntry(ch2Toc)
         gate.armForNextPartial(partialCh1) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
 
@@ -1310,15 +1311,15 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
 
         // 2. Accumulate a qualifying reading session (2 forward turns, 140s active), then jump out-of-window to Chapter 3
         now += 70_000L
-        vm.nextReaderPage()
+        vm.readerActions.nextReaderPage()
         testScheduler.runCurrent()
         now += 70_000L
-        vm.nextReaderPage()
+        vm.readerActions.nextReaderPage()
         testScheduler.runCurrent()
         assertTrue("Expected zero recorded sessions before jump", booksBackend.recordedSessions.isEmpty())
 
         val ch3Toc = parsed.toc.first { it.title == "Chapter 3" }
-        vm.jumpToTocEntry(ch3Toc)
+        vm.readerActions.jumpToTocEntry(ch3Toc)
         gate.armForNextPartial(partialCh2) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
 
@@ -1434,7 +1435,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         testScheduler.runCurrent()
 
         // 1. Start pagination WITHOUT running/releasing partial -> paginatedDocument == null && paginateJob?.isActive == true
-        vm.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        vm.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         assertNull(vm.uiState.value.paginatedDocument)
 
         val parsed = vm.uiState.value.parsedDocument!!
@@ -1442,7 +1443,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         val ch2Offset = parsed.globalCharOffset(ch2Toc.blockIndex, ch2Toc.charOffset)
 
         // jumpToTocEntry before first partial arrives cancels active job and targets Ch 2 directly
-        vm.jumpToTocEntry(ch2Toc)
+        vm.readerActions.jumpToTocEntry(ch2Toc)
         gate.armForNextPartial(null) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
 
@@ -1453,25 +1454,25 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
 
         // 2. retargetAcrossChapterBoundary with footnoteReturnAnchor != null & showOverlay == true
         val ch1Toc = parsed.toc.first { it.title == "Ch 1" }
-        vm.jumpToTocEntry(ch1Toc)
+        vm.readerActions.jumpToTocEntry(ch1Toc)
         gate.armForNextPartial(partialCh2) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
         val partialCh1 = vm.uiState.value.paginatedDocument!!
 
         val preFootnoteProgress = vm.uiState.value.anchoredProgress
         val cpmBeforeFootnote = vm.uiState.value.readingCharsPerMinute
-        vm.openFootnote("oebps/xhtml/notes.xhtml#n1")
-        vm.jumpToActiveFootnote()
+        vm.readerActions.openFootnote("oebps/xhtml/notes.xhtml#n1")
+        vm.readerActions.jumpToActiveFootnote()
         gate.armForNextPartial(partialCh1) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
         val partialNotes = vm.uiState.value.paginatedDocument!!
         assertNotNull(vm.uiState.value.footnoteReturnAnchor)
 
         // Advance to end of Notes (or prev across boundary to Ch 3) with overlay visible
-        vm.toggleReaderOverlay()
+        vm.readerActions.toggleReaderOverlay()
         assertTrue(vm.uiState.value.showOverlay)
         now += 20_000L
-        vm.prevReaderPage() // boundary backward from Notes -> Ch 3 while footnoteReturnAnchor != null
+        vm.readerActions.prevReaderPage() // boundary backward from Notes -> Ch 3 while footnoteReturnAnchor != null
         gate.armForNextPartial(partialNotes) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
 
@@ -1482,8 +1483,8 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertEquals(cpmBeforeFootnote, vm.uiState.value.readingCharsPerMinute)
 
         // 3. Dismiss return anchor, return to Ch 2, dwell 20s on last page with overlay open -> boundary step updates CPM (paceUpdated == true)
-        vm.dismissFootnoteReturnAnchor()
-        vm.jumpToTocEntry(ch2Toc)
+        vm.readerActions.dismissFootnoteReturnAnchor()
+        vm.readerActions.jumpToTocEntry(ch2Toc)
         gate.armForNextPartial(partialCh3FromFootnote) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
         val partialCh2Again = vm.uiState.value.paginatedDocument!!
@@ -1491,14 +1492,14 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         // Walk to last page of Ch 2, dwell 65s while actively reading, open overlay, then cross boundary -> chrome dismissed + paceUpdated == true
         while (vm.uiState.value.currentReaderPage < partialCh2Again.pageCount - 1) {
             now += 15_000L
-            vm.nextReaderPage()
+            vm.readerActions.nextReaderPage()
             testScheduler.runCurrent()
         }
         val cpmBeforeBoundaryTurn = vm.uiState.value.readingCharsPerMinute
         now += 20_000L
-        vm.toggleReaderOverlay()
+        vm.readerActions.toggleReaderOverlay()
         assertTrue(vm.uiState.value.showOverlay)
-        vm.nextReaderPage()
+        vm.readerActions.nextReaderPage()
         gate.armForNextPartial(partialCh2Again) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
 
@@ -1553,18 +1554,18 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         vm.openDocument(book)
         testScheduler.runCurrent()
         gate.armForNextPartial(null) { vm.uiState.value.paginatedDocument }
-        vm.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        vm.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         testScheduler.runCurrent()
 
         val partial1 = vm.uiState.value.paginatedDocument!!
         assertFalse(partial1.isComplete)
         assertTrue("Expected multi-page Chapter 1, was ${partial1.pageCount}", partial1.pageCount >= 2)
         // Navigate to page 0 (not last page), then invoke nextChapter() directly
-        vm.goToReaderPage(0)
+        vm.readerActions.goToReaderPage(0)
         testScheduler.runCurrent()
         assertEquals(0, vm.uiState.value.currentReaderPage)
 
-        vm.nextChapter()
+        vm.readerActions.nextChapter()
         gate.armForNextPartial(partial1) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
 
@@ -1575,11 +1576,11 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertTrue("Expected multi-page Chapter 2, was ${partial2.pageCount}", partial2.pageCount >= 2)
 
         // Move to last page of Chapter 2 (not page 0), then invoke prevChapter() directly
-        vm.goToReaderPage(partial2.pageCount - 1)
+        vm.readerActions.goToReaderPage(partial2.pageCount - 1)
         testScheduler.runCurrent()
         assertTrue(vm.uiState.value.currentReaderPage > 0)
 
-        vm.prevChapter()
+        vm.readerActions.prevChapter()
         gate.armForNextPartial(partial2) { vm.uiState.value.paginatedDocument }
         testScheduler.runCurrent()
 

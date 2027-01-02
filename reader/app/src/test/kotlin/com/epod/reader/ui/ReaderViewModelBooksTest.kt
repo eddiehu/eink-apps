@@ -114,6 +114,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.epod.reader.ui.home.HomeScrollPosition
+import com.epod.reader.ui.home.HomeSlice
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.HomeTab
+import com.epod.reader.ui.state.ReaderUiState
 
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -156,21 +162,21 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(bookEntity)
         advanceUntilIdle()
 
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
 
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
 
         // Read for 65 seconds and turn page 1
         clockMs += 65_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
 
         // Read 65 more seconds, turn page 2, and close back to Home
         clockMs += 65_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
 
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
@@ -242,8 +248,8 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(activeOldest)
         advanceUntilIdle()
         now = 30_000L
-        harness.viewModel.requestConfirmAction()
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.requestConfirmAction()
+        harness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
 
         assertEquals(
@@ -311,28 +317,28 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(finishedBook)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 2)
 
         // Finish confirmation is suppressed on already-finished books; default confirmation is READ_BOOK_AGAIN and cancelable
-        harness.viewModel.requestConfirmAction(ConfirmAction.FINISH_BOOK)
+        harness.viewModel.readerActions.requestConfirmAction(ConfirmAction.FINISH_BOOK)
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.requestConfirmAction()
+        harness.viewModel.readerActions.requestConfirmAction()
         assertEquals(ConfirmAction.READ_BOOK_AGAIN, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.cancelConfirmAction()
+        harness.viewModel.readerActions.cancelConfirmAction()
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
         assertEquals(AppRoute.Reader("book_fin_reopen"), harness.viewModel.uiState.value.route)
         assertTrue("Reopened finished EPUB must not be pruned", epubFile.exists())
 
         // Browse back to page 0, spend 90s, background and close back to Home
-        harness.viewModel.goToReaderPage(0)
+        harness.viewModel.readerActions.goToReaderPage(0)
         assertTrue(harness.viewModel.uiState.value.anchoredProgress < 1f)
         now += 90_000L
         harness.viewModel.onBackgroundStop()
         advanceUntilIdle()
         now += 10_000L
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
 
         // Remote progress and MCP sessions/shelves must never be overwritten when browsing a finished book
@@ -408,15 +414,15 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         // 1. Open finished book on final page -> 2-step overlay confirm Read Again -> stays open at page 1 (0%)
         harness.viewModel.openDocument(finishedTwoStep)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.currentReaderPage > 0)
 
-        harness.viewModel.toggleReaderOverlay()
-        harness.viewModel.requestConfirmAction()
+        harness.viewModel.readerActions.toggleReaderOverlay()
+        harness.viewModel.readerActions.requestConfirmAction()
         assertEquals(ConfirmAction.READ_BOOK_AGAIN, harness.viewModel.uiState.value.confirmAction)
         now = 60_000L
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
 
         val stateAfter2Step = harness.viewModel.uiState.value
@@ -443,12 +449,12 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
 
         // Reading >=120s and >=2 forward turns after restarting and closing records session and syncs new progress upstream
         now += 65_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         now += 65_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
 
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
@@ -460,13 +466,13 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         // 2. 1-tap final-page Read Again button executes directly without prior requestConfirmAction()
         harness.viewModel.openDocument(finishedDirect)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.currentReaderPage > 0)
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
 
         now += 10_000L
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
 
         val stateAfterDirect = harness.viewModel.uiState.value
@@ -486,9 +492,9 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals(0f, stateAfterDirect.books.first().bookListProgress, 0.0001f)
 
         // 3. READ_BOOK_AGAIN confirm request on an active (unfinished) book must stay NONE
-        harness.viewModel.requestConfirmAction(ConfirmAction.READ_BOOK_AGAIN)
+        harness.viewModel.readerActions.requestConfirmAction(ConfirmAction.READ_BOOK_AGAIN)
         assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
 
         // 4. Restarting while an initial paginateJob is in flight must stay on page 0 (0%) once pagination completes
@@ -507,11 +513,11 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
             testScheduler.runCurrent()
         }
         // Start pagination (anchoredProgress = 1f) and restart BEFORE the in-flight paginateJob settles
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
-        harness.viewModel.toggleReaderOverlay()
-        harness.viewModel.requestConfirmAction()
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.toggleReaderOverlay()
+        harness.viewModel.readerActions.requestConfirmAction()
         assertEquals(ConfirmAction.READ_BOOK_AGAIN, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
 
         val stateInFlight = harness.viewModel.uiState.value
@@ -654,29 +660,29 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         // Page 2 of 2-GRID (4/page -> 9 items -> pages 0..2). Set page 2 (offset 8), switch to 3-GRID (6/page -> page 1), then LIST (6/page -> page 1)
         harness.viewModel.setBooksPage(2)
         assertEquals(2, harness.viewModel.uiState.value.booksPage)
-        harness.viewModel.selectBookViewMode(BookViewMode.GRID_3)
+        harness.viewModel.booksActions.selectBookViewMode(BookViewMode.GRID_3)
         advanceUntilIdle()
         assertEquals(BookViewMode.GRID_3, harness.viewModel.uiState.value.bookViewMode)
         assertEquals(1, harness.viewModel.uiState.value.booksPage)
         assertEquals(BookViewMode.GRID_3, harness.preferences.bookViewModeFlow.value)
-        harness.viewModel.selectBookViewMode(BookViewMode.LIST)
+        harness.viewModel.booksActions.selectBookViewMode(BookViewMode.LIST)
         advanceUntilIdle()
         assertEquals(BookViewMode.LIST, harness.viewModel.uiState.value.bookViewMode)
         assertEquals(1, harness.viewModel.uiState.value.booksPage)
         assertEquals(BookViewMode.LIST, harness.preferences.bookViewModeFlow.value)
 
         // Switching from 2-GRID page 1 (offset 4) to LIST (6/page) re-anchors to page 0
-        harness.viewModel.selectBookViewMode(BookViewMode.GRID)
+        harness.viewModel.booksActions.selectBookViewMode(BookViewMode.GRID)
         harness.viewModel.setBooksPage(1)
         assertEquals(1, harness.viewModel.uiState.value.booksPage)
-        harness.viewModel.selectBookViewMode(BookViewMode.LIST)
+        harness.viewModel.booksActions.selectBookViewMode(BookViewMode.LIST)
         advanceUntilIdle()
         assertEquals(0, harness.viewModel.uiState.value.booksPage)
 
         // Open series stack preserves booksPage and shows all books in #1..#N order; back navigation closes stack
-        harness.viewModel.selectBookViewMode(BookViewMode.GRID)
+        harness.viewModel.booksActions.selectBookViewMode(BookViewMode.GRID)
         harness.viewModel.setBooksPage(1)
-        harness.viewModel.openSeriesStack("alpha")
+        harness.viewModel.booksActions.openSeriesStack("alpha")
         advanceUntilIdle()
         assertEquals("alpha", harness.viewModel.uiState.value.openedSeriesKey)
         assertEquals(listOf("alpha_1", "alpha_2", "alpha_3"), harness.viewModel.uiState.value.openedSeriesBooks.map { it.id })
@@ -685,12 +691,12 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals(1, harness.viewModel.uiState.value.booksPage)
 
         // Sort sheet & preference controls
-        harness.viewModel.setBooksSortSheetVisible(true)
+        harness.viewModel.booksActions.setBooksSortSheetVisible(true)
         assertTrue(harness.viewModel.uiState.value.showBooksSortSheet)
-        harness.viewModel.selectBookSortOption(BookSortOption.TITLE)
-        harness.viewModel.setBookPinReadingFirst(false)
-        harness.viewModel.setBookStackSeries(false)
-        harness.viewModel.setBooksSortSheetVisible(false)
+        harness.viewModel.booksActions.selectBookSortOption(BookSortOption.TITLE)
+        harness.viewModel.booksActions.setBookPinReadingFirst(false)
+        harness.viewModel.booksActions.setBookStackSeries(false)
+        harness.viewModel.booksActions.setBooksSortSheetVisible(false)
         advanceUntilIdle()
         val afterPrefs = harness.viewModel.uiState.value
         assertEquals(BookSortOption.TITLE, afterPrefs.bookSortOption)
@@ -702,7 +708,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals("alpha_2", (afterPrefs.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
 
         // Done shelf shows DNF preserving 60% alongside Finished at 100%
-        harness.viewModel.selectBookShelfFilter(BookShelfFilter.DONE)
+        harness.viewModel.booksActions.selectBookShelfFilter(BookShelfFilter.DONE)
         advanceUntilIdle()
         val doneBooks = harness.viewModel.uiState.value.organizedBooks
             .filterIsInstance<BookLibraryItem.SingleBook>()
@@ -713,27 +719,27 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals(1f, doneBooks.getValue("done_fin").bookListProgress, 0.001f)
 
         // Details sheet, downloadBookNow, removeBookDownload, and setBookStatus -> DNF
-        harness.viewModel.openBookDetails("wtr_dl")
+        harness.viewModel.booksActions.openBookDetails("wtr_dl")
         assertEquals("wtr_dl", harness.viewModel.uiState.value.selectedBookForDetails?.id)
-        harness.viewModel.downloadBookNow("wtr_dl")
+        harness.viewModel.booksActions.downloadBookNow("wtr_dl")
         advanceUntilIdle()
         val downloadedDoc = harness.documentDao.getById("wtr_dl")!!
         assertTrue(downloadedDoc.isDownloaded)
         val cachedEpub = File(downloadedDoc.localContentPath!!)
         assertTrue(cachedEpub.exists())
 
-        harness.viewModel.removeBookDownload("wtr_dl")
+        harness.viewModel.booksActions.removeBookDownload("wtr_dl")
         advanceUntilIdle()
         assertFalse(cachedEpub.exists())
         assertFalse(harness.documentDao.getById("wtr_dl")!!.isDownloaded)
 
-        harness.viewModel.setBookStatus("alpha_2", BookStatus.DID_NOT_FINISH)
+        harness.viewModel.booksActions.setBookStatus("alpha_2", BookStatus.DID_NOT_FINISH)
         advanceUntilIdle()
         val updatedAlpha2 = harness.documentDao.getById("alpha_2")!!
         assertEquals(BookStatus.DID_NOT_FINISH, updatedAlpha2.resolvedBookStatus)
         assertEquals(0.40f, updatedAlpha2.readingProgress, 0.001f)
         assertNull(harness.viewModel.uiState.value.continueReadingBook)
-        harness.viewModel.closeBookDetails()
+        harness.viewModel.booksActions.closeBookDetails()
         assertNull(harness.viewModel.uiState.value.selectedBookForDetails)
     }
 
@@ -770,19 +776,19 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         // 1. Opening at page 0 must NOT auto-promote WANT_TO_READ -> READING
         harness.viewModel.openDocument(wtrDoc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(BookStatus.WANT_TO_READ, harness.documentDao.getById("b_wtr")!!.resolvedBookStatus)
 
         // 2. Backward turn at page 0 must NOT auto-promote
-        harness.viewModel.prevReaderPage()
+        harness.viewModel.readerActions.prevReaderPage()
         advanceUntilIdle()
         assertEquals(BookStatus.WANT_TO_READ, harness.documentDao.getById("b_wtr")!!.resolvedBookStatus)
 
         // 3. Forward turn past page 0 immediately promotes WANT_TO_READ -> READING
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
         val promoted = harness.documentDao.getById("b_wtr")!!
@@ -793,7 +799,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         // 3b. Moving Reading -> Want to Read while open preserves >0% progress; forward turn promotes back keeping progress
         val progressAtPage1 = harness.viewModel.uiState.value.anchoredProgress
         assertTrue(progressAtPage1 > 0f)
-        harness.viewModel.setBookStatus("b_wtr", BookStatus.WANT_TO_READ)
+        harness.viewModel.booksActions.setBookStatus("b_wtr", BookStatus.WANT_TO_READ)
         advanceUntilIdle()
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(BookStatus.WANT_TO_READ, harness.viewModel.uiState.value.activeDoc?.resolvedBookStatus)
@@ -803,12 +809,12 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals(progressAtPage1, movedToWtr.readingProgress, 0.001f)
 
         // Backward turn on WTR with >0% bookmark does NOT auto-promote; forward turn DOES promote keeping progress
-        harness.viewModel.prevReaderPage()
+        harness.viewModel.readerActions.prevReaderPage()
         advanceUntilIdle()
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(BookStatus.WANT_TO_READ, harness.documentDao.getById("b_wtr")!!.resolvedBookStatus)
 
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
         val rePromoted = harness.documentDao.getById("b_wtr")!!
@@ -816,7 +822,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertTrue(rePromoted.readingProgress >= progressAtPage1 - 0.001f)
 
         // 4. Marking DID_NOT_FINISH from active Reader overlay preserves bookmark > 0%, deletes EPUB, and closes to Home
-        harness.viewModel.setBookStatus("b_wtr", BookStatus.DID_NOT_FINISH)
+        harness.viewModel.booksActions.setBookStatus("b_wtr", BookStatus.DID_NOT_FINISH)
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         val dnfDoc = harness.documentDao.getById("b_wtr")!!
@@ -837,11 +843,11 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         harness.documentDao.upsert(reopenedDnf)
         harness.viewModel.openDocument(reopenedDnf)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.currentReaderPage >= 1)
 
-        harness.viewModel.setBookStatus("b_wtr", BookStatus.READING)
+        harness.viewModel.booksActions.setBookStatus("b_wtr", BookStatus.READING)
         advanceUntilIdle()
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
         val restarted = harness.documentDao.getById("b_wtr")!!
@@ -857,11 +863,11 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         harness.documentDao.upsert(finishedDoc)
         harness.viewModel.openDocument(finishedDoc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.currentReaderPage >= 1)
 
-        harness.viewModel.setBookStatus("b_wtr", BookStatus.WANT_TO_READ)
+        harness.viewModel.booksActions.setBookStatus("b_wtr", BookStatus.WANT_TO_READ)
         advanceUntilIdle()
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(0f, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
@@ -933,7 +939,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals(HomeScrollPosition(14, 72), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
 
         // Opening series stack starts BOOKS_SERIES at (0, 0) while keeping BOOKS at (14, 72)
-        harness.viewModel.openSeriesStack("alpha")
+        harness.viewModel.booksActions.openSeriesStack("alpha")
         assertEquals("alpha", harness.viewModel.uiState.value.openedSeriesKey)
         assertEquals(HomeScrollPosition.ZERO, harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS_SERIES))
         assertEquals(HomeScrollPosition(14, 72), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
@@ -952,7 +958,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(alphaBooks[4])
         advanceUntilIdle()
         assertEquals(AppRoute.Reader("alpha_5"), harness.viewModel.uiState.value.route)
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
         assertEquals("alpha", harness.viewModel.uiState.value.openedSeriesKey)
@@ -975,7 +981,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals(HomeScrollPosition(14, 72), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
 
         // Re-opening another series stack starts at (0, 0) while BOOKS still stays (14, 72)
-        harness.viewModel.openSeriesStack("beta")
+        harness.viewModel.booksActions.openSeriesStack("beta")
         assertEquals("beta", harness.viewModel.uiState.value.openedSeriesKey)
         assertEquals(HomeScrollPosition.ZERO, harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS_SERIES))
         assertEquals(HomeScrollPosition(14, 72), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
@@ -1024,7 +1030,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals(2, harness.viewModel.uiState.value.booksPage)
 
         // Open series stack: seriesBooksPage starts at 0, booksPage remains 2
-        harness.viewModel.openSeriesStack("alpha")
+        harness.viewModel.booksActions.openSeriesStack("alpha")
         assertEquals("alpha", harness.viewModel.uiState.value.openedSeriesKey)
         assertEquals(0, harness.viewModel.uiState.value.seriesBooksPage)
         assertEquals(2, harness.viewModel.uiState.value.booksPage)
@@ -1038,7 +1044,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         // Open book from series & return -> both seriesBooksPage (1) and booksPage (2) preserved
         harness.viewModel.openDocument(alphaBooks[4])
         advanceUntilIdle()
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         assertEquals("alpha", harness.viewModel.uiState.value.openedSeriesKey)
         assertEquals(1, harness.viewModel.uiState.value.seriesBooksPage)
@@ -1109,14 +1115,14 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         )
 
         // Re-selecting same shelf filter and sort option preserves booksPage, scroll position, and generation
-        harness.viewModel.selectBookShelfFilter(BookShelfFilter.ACTIVE)
-        harness.viewModel.selectBookSortOption(BookSortOption.RECENT_ACTIVITY)
+        harness.viewModel.booksActions.selectBookShelfFilter(BookShelfFilter.ACTIVE)
+        harness.viewModel.booksActions.selectBookSortOption(BookSortOption.RECENT_ACTIVITY)
         assertEquals(2, harness.viewModel.uiState.value.booksPage)
         assertEquals(HomeScrollPosition(8, 55), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
         assertEquals(initialGen, harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS))
 
         // Switching Grid <-> List keeps firstVisibleItemIndex while zeroing firstVisibleItemScrollOffset
-        harness.viewModel.openSeriesStack("alpha")
+        harness.viewModel.booksActions.openSeriesStack("alpha")
         val seriesGen = harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS_SERIES)
         harness.viewModel.saveHomeScrollPosition(
             slice = HomeSlice.BOOKS_SERIES,
@@ -1124,12 +1130,12 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
             firstVisibleItemScrollOffset = 42,
             generation = seriesGen,
         )
-        harness.viewModel.selectBookViewMode(BookViewMode.LIST)
+        harness.viewModel.booksActions.selectBookViewMode(BookViewMode.LIST)
         assertEquals(HomeScrollPosition(8, 0), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
         assertEquals(HomeScrollPosition(3, 0), harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS_SERIES))
 
         // Changing sort option resets booksPage to 0, resets BOOKS scroll, and increments booksScrollResetGeneration
-        harness.viewModel.closeSeriesStack()
+        harness.viewModel.booksActions.closeSeriesStack()
         val genBeforeSortChange = harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS)
         harness.viewModel.setBooksPage(1)
         harness.viewModel.saveHomeScrollPosition(
@@ -1138,7 +1144,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
             firstVisibleItemScrollOffset = 20,
             generation = genBeforeSortChange,
         )
-        harness.viewModel.selectBookSortOption(BookSortOption.TITLE)
+        harness.viewModel.booksActions.selectBookSortOption(BookSortOption.TITLE)
         val genAfterSortChange = harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS)
         assertEquals(0, harness.viewModel.uiState.value.booksPage)
         assertEquals(HomeScrollPosition.ZERO, harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
@@ -1153,7 +1159,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
             firstVisibleItemScrollOffset = 18,
             generation = genAfterSortChange,
         )
-        harness.viewModel.selectBookShelfFilter(BookShelfFilter.ALL)
+        harness.viewModel.booksActions.selectBookShelfFilter(BookShelfFilter.ALL)
         val genAfterShelfChange = harness.viewModel.getHomeScrollGeneration(HomeSlice.BOOKS)
         assertEquals(0, harness.viewModel.uiState.value.booksPage)
         assertEquals(HomeScrollPosition.ZERO, harness.viewModel.getHomeScrollPosition(HomeSlice.BOOKS))
@@ -1208,7 +1214,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         )
         advanceUntilIdle()
         harness.viewModel.selectHomeTab(HomeTab.BOOKS)
-        harness.viewModel.openSeriesStack("ghost series")
+        harness.viewModel.booksActions.openSeriesStack("ghost series")
 
         harness.viewModel.openDocument(bookGhost)
         advanceUntilIdle()
@@ -1327,16 +1333,16 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
             // 1. Grid (4/page) -> List (6/page) re-anchors booksPage (3 -> 2) and List -> Grid re-anchors both booksPage (2 -> 3) & seriesBooksPage (1 -> 1)
             viewModelRef.setBooksPage(3)
             assertEquals(3, viewModelRef.uiState.value.booksPage)
-            viewModelRef.selectBookViewMode(BookViewMode.LIST)
+            viewModelRef.booksActions.selectBookViewMode(BookViewMode.LIST)
             assertEquals(BookViewMode.LIST, viewModelRef.uiState.value.bookViewMode)
             assertEquals(2, viewModelRef.uiState.value.booksPage)
             assertEquals(BookViewMode.LIST, preWriteStates.last().second.bookViewMode)
             assertEquals(2, preWriteStates.last().second.booksPage)
 
-            viewModelRef.openSeriesStack("alpha")
+            viewModelRef.booksActions.openSeriesStack("alpha")
             viewModelRef.setSeriesBooksPage(1)
             assertEquals(1, viewModelRef.uiState.value.seriesBooksPage)
-            viewModelRef.selectBookViewMode(BookViewMode.GRID)
+            viewModelRef.booksActions.selectBookViewMode(BookViewMode.GRID)
             assertEquals(BookViewMode.GRID, viewModelRef.uiState.value.bookViewMode)
             assertEquals(3, viewModelRef.uiState.value.booksPage)
             assertEquals(1, viewModelRef.uiState.value.seriesBooksPage)
@@ -1346,7 +1352,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
             // 2. Shelf filter change resets booksPage = 0, increments booksScrollResetGeneration, closes opened series
             val genBeforeShelf = viewModelRef.uiState.value.booksScrollResetGeneration
             val seriesGenBeforeShelf = viewModelRef.uiState.value.seriesBooksScrollResetGeneration
-            viewModelRef.selectBookShelfFilter(BookShelfFilter.ALL)
+            viewModelRef.booksActions.selectBookShelfFilter(BookShelfFilter.ALL)
             val afterShelf = viewModelRef.uiState.value
             assertEquals(BookShelfFilter.ALL, afterShelf.bookShelfFilter)
             assertEquals(0, afterShelf.booksPage)
@@ -1361,7 +1367,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
             // 3. Sort option change resets booksPage = 0 and increments booksScrollResetGeneration
             viewModelRef.setBooksPage(2)
             val genBeforeSort = viewModelRef.uiState.value.booksScrollResetGeneration
-            viewModelRef.selectBookSortOption(BookSortOption.TITLE)
+            viewModelRef.booksActions.selectBookSortOption(BookSortOption.TITLE)
             assertEquals(BookSortOption.TITLE, viewModelRef.uiState.value.bookSortOption)
             assertEquals(0, viewModelRef.uiState.value.booksPage)
             assertTrue(viewModelRef.uiState.value.booksScrollResetGeneration > genBeforeSort)
@@ -1371,7 +1377,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
             // 4. Pin Reading First toggle resets booksPage = 0 and increments booksScrollResetGeneration
             viewModelRef.setBooksPage(2)
             val genBeforePin = viewModelRef.uiState.value.booksScrollResetGeneration
-            viewModelRef.setBookPinReadingFirst(false)
+            viewModelRef.booksActions.setBookPinReadingFirst(false)
             assertFalse(viewModelRef.uiState.value.bookPinReadingFirst)
             assertEquals(0, viewModelRef.uiState.value.booksPage)
             assertTrue(viewModelRef.uiState.value.booksScrollResetGeneration > genBeforePin)
@@ -1380,10 +1386,10 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
 
             // 5. Stack Series false resets booksPage = 0, increments booksScrollResetGeneration, and closes opened series
             viewModelRef.setBooksPage(2)
-            viewModelRef.openSeriesStack("alpha")
+            viewModelRef.booksActions.openSeriesStack("alpha")
             val genBeforeStack = viewModelRef.uiState.value.booksScrollResetGeneration
             val seriesGenBeforeStack = viewModelRef.uiState.value.seriesBooksScrollResetGeneration
-            viewModelRef.setBookStackSeries(false)
+            viewModelRef.booksActions.setBookStackSeries(false)
             val afterStack = viewModelRef.uiState.value
             assertFalse(afterStack.bookStackSeries)
             assertEquals(0, afterStack.booksPage)
@@ -1432,34 +1438,34 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(wtrDoc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 4)
 
         // Move to page 1 (auto-promotes WTR -> READING), then move back to WTR (closes <60s session cleanly)
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         val progressAtPage1 = harness.viewModel.uiState.value.anchoredProgress
         assertTrue(progressAtPage1 > 0f)
-        harness.viewModel.setBookStatus("b_sess", BookStatus.WANT_TO_READ)
+        harness.viewModel.booksActions.setBookStatus("b_sess", BookStatus.WANT_TO_READ)
         advanceUntilIdle()
         assertEquals(0, harness.outboxDao.getAllOrdered().count { it.mutationType == MutationTypes.CREATE_BOOK_SESSION })
 
         // 1. Manual overlay WANT_TO_READ -> READING starts session telemetry and preserves anchored progress
-        harness.viewModel.setBookStatus("b_sess", BookStatus.READING)
+        harness.viewModel.booksActions.setBookStatus("b_sess", BookStatus.READING)
         advanceUntilIdle()
         assertEquals(BookStatus.READING, harness.documentDao.getById("b_sess")!!.resolvedBookStatus)
         assertEquals(progressAtPage1, harness.documentDao.getById("b_sess")!!.readingProgress, 0.001f)
 
         now += 65_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         now += 65_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         val progressAtPage3 = harness.viewModel.uiState.value.anchoredProgress
         assertTrue(progressAtPage3 > progressAtPage1)
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
         val manualSessions = harness.outboxDao.getAllOrdered().filter {
             it.docId == "b_sess" && it.mutationType == MutationTypes.CREATE_BOOK_SESSION
@@ -1470,22 +1476,22 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         val reopened = harness.documentDao.getById("b_sess")!!
         harness.viewModel.openDocument(reopened)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
-        harness.viewModel.setBookStatus("b_sess", BookStatus.WANT_TO_READ)
+        harness.viewModel.booksActions.setBookStatus("b_sess", BookStatus.WANT_TO_READ)
         advanceUntilIdle()
-        harness.viewModel.prevReaderPage()
+        harness.viewModel.readerActions.prevReaderPage()
         advanceUntilIdle()
         assertEquals(BookStatus.WANT_TO_READ, harness.viewModel.uiState.value.activeDoc?.resolvedBookStatus)
 
-        harness.viewModel.nextReaderPage() // Forward-turn auto-promotion -> READING (turn 1)
+        harness.viewModel.readerActions.nextReaderPage() // Forward-turn auto-promotion -> READING (turn 1)
         advanceUntilIdle()
         assertEquals(BookStatus.READING, harness.viewModel.uiState.value.activeDoc?.resolvedBookStatus)
         now += 65_000L
-        harness.viewModel.nextReaderPage() // turn 2
+        harness.viewModel.readerActions.nextReaderPage() // turn 2
         advanceUntilIdle()
         now += 65_000L
-        harness.viewModel.nextReaderPage() // turn 3
+        harness.viewModel.readerActions.nextReaderPage() // turn 3
         advanceUntilIdle()
         harness.viewModel.onBackgroundStop()
         advanceUntilIdle()
@@ -1555,7 +1561,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         // Open Finished book and immediately transition to WANT_TO_READ before loadDocumentJob runs mergeLoadedActiveDoc
         harness.viewModel.openDocument(finishedDoc)
         observedFinShelves.clear()
-        harness.viewModel.setBookStatus("b_fin_wtr", BookStatus.WANT_TO_READ)
+        harness.viewModel.booksActions.setBookStatus("b_fin_wtr", BookStatus.WANT_TO_READ)
         advanceUntilIdle()
         assertTrue(observedFinShelves.isNotEmpty())
         assertTrue("Expected all post-WTR emissions to stay want_to_read, got $observedFinShelves", observedFinShelves.all { it == "want_to_read" })
@@ -1565,7 +1571,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         // Open DNF book and immediately transition to WANT_TO_READ before loadDocumentJob runs mergeLoadedActiveDoc
         harness.viewModel.openDocument(dnfDoc)
         observedDnfShelves.clear()
-        harness.viewModel.setBookStatus("b_dnf_wtr", BookStatus.WANT_TO_READ)
+        harness.viewModel.booksActions.setBookStatus("b_dnf_wtr", BookStatus.WANT_TO_READ)
         advanceUntilIdle()
         assertTrue(observedDnfShelves.isNotEmpty())
         assertTrue("Expected all post-WTR emissions to stay want_to_read, got $observedDnfShelves", observedDnfShelves.all { it == "want_to_read" })
@@ -1651,18 +1657,18 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals("cr_wtr", (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
 
         // Pinning holds regardless of bookStackSeries, bookSortOption, and bookPinReadingFirst
-        harness.viewModel.setBookPinReadingFirst(false)
-        harness.viewModel.setBookStackSeries(false)
+        harness.viewModel.booksActions.setBookPinReadingFirst(false)
+        harness.viewModel.booksActions.setBookStackSeries(false)
         for (sortOption in BookSortOption.entries) {
-            harness.viewModel.selectBookSortOption(sortOption)
+            harness.viewModel.booksActions.selectBookSortOption(sortOption)
             assertEquals(
                 "cr_wtr",
                 (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id,
             )
         }
-        harness.viewModel.setBookPinReadingFirst(true)
-        harness.viewModel.setBookStackSeries(true)
-        harness.viewModel.selectBookSortOption(BookSortOption.RECENT_ACTIVITY)
+        harness.viewModel.booksActions.setBookPinReadingFirst(true)
+        harness.viewModel.booksActions.setBookStackSeries(true)
+        harness.viewModel.booksActions.selectBookSortOption(BookSortOption.RECENT_ACTIVITY)
 
         // 2. Opening a Finished/DNF book must NOT overwrite lastReadBookId
         harness.viewModel.openDocument(doneBook)
@@ -1671,16 +1677,16 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals("cr_wtr", harness.viewModel.uiState.value.continueReadingBook?.id)
 
         // 3. Restarting a Finished book sets lastReadBookId and surfaces it in continueReadingBook & organizedBooks[0]
-        harness.viewModel.requestConfirmAction(ConfirmAction.READ_BOOK_AGAIN)
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.requestConfirmAction(ConfirmAction.READ_BOOK_AGAIN)
+        harness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
         assertEquals("cr_done", prefs.lastReadBookIdFlow.value)
         assertEquals("cr_done", harness.viewModel.uiState.value.continueReadingBook?.id)
         assertEquals("cr_done", (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
 
         // 4. Marking active book Finished via confirmPendingAction clears lastReadBookId and clears Continue Reading without falling back
-        harness.viewModel.requestConfirmAction(ConfirmAction.FINISH_BOOK)
-        harness.viewModel.confirmPendingAction()
+        harness.viewModel.readerActions.requestConfirmAction(ConfirmAction.FINISH_BOOK)
+        harness.viewModel.readerActions.confirmPendingAction()
         advanceUntilIdle()
         assertNull(prefs.lastReadBookIdFlow.value)
         assertNull(harness.viewModel.uiState.value.lastReadBookId)
@@ -1692,12 +1698,12 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(wtrBook)
         advanceUntilIdle()
         assertEquals("cr_wtr", prefs.lastReadBookIdFlow.value)
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         val expectedProgress = harness.viewModel.uiState.value.anchoredProgress
         assertTrue(expectedProgress > 0f)
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         val frame0HomeState = harness.viewModel.uiState.value
         assertEquals(AppRoute.Home, frame0HomeState.route)
         assertEquals("cr_wtr", frame0HomeState.continueReadingBook?.id)
@@ -1707,18 +1713,18 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
 
         // 6. setBookStatus -> WANT_TO_READ & DID_NOT_FINISH clear Continue Reading without falling back; READING pins it
-        harness.viewModel.setBookStatus("cr_wtr", BookStatus.WANT_TO_READ)
+        harness.viewModel.booksActions.setBookStatus("cr_wtr", BookStatus.WANT_TO_READ)
         advanceUntilIdle()
         assertNull(prefs.lastReadBookIdFlow.value)
         assertNull(harness.viewModel.uiState.value.continueReadingBook)
 
-        harness.viewModel.setBookStatus("cr_wtr", BookStatus.READING)
+        harness.viewModel.booksActions.setBookStatus("cr_wtr", BookStatus.READING)
         advanceUntilIdle()
         assertEquals("cr_wtr", prefs.lastReadBookIdFlow.value)
         assertEquals("cr_wtr", harness.viewModel.uiState.value.continueReadingBook?.id)
         assertEquals("cr_wtr", (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
 
-        harness.viewModel.setBookStatus("cr_wtr", BookStatus.DID_NOT_FINISH)
+        harness.viewModel.booksActions.setBookStatus("cr_wtr", BookStatus.DID_NOT_FINISH)
         advanceUntilIdle()
         assertNull(prefs.lastReadBookIdFlow.value)
         assertNull(harness.viewModel.uiState.value.continueReadingBook)
@@ -1773,11 +1779,11 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertNull(remoteHarness.viewModel.uiState.value.continueReadingBook)
 
         // 9. signOutAccount clears lastReadBookId and continueReadingBook
-        harness.viewModel.setBookStatus("cr_other", BookStatus.READING)
+        harness.viewModel.booksActions.setBookStatus("cr_other", BookStatus.READING)
         advanceUntilIdle()
         assertEquals("cr_other", prefs.lastReadBookIdFlow.value)
         assertEquals("cr_other", harness.viewModel.uiState.value.continueReadingBook?.id)
-        harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
+        harness.viewModel.accountActions.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
         advanceUntilIdle()
         assertNull(prefs.lastReadBookIdFlow.value)
         assertNull(harness.viewModel.uiState.value.lastReadBookId)
@@ -1823,9 +1829,9 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
 
         // Restart the finished book and immediately return to Home BEFORE Room sync completes
         now += 5_000L
-        harness.viewModel.requestConfirmAction(ConfirmAction.READ_BOOK_AGAIN)
-        harness.viewModel.confirmPendingAction()
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.requestConfirmAction(ConfirmAction.READ_BOOK_AGAIN)
+        harness.viewModel.readerActions.confirmPendingAction()
+        harness.viewModel.readerActions.closeReaderToHome()
 
         val frame0State = harness.viewModel.uiState.value
         assertEquals(AppRoute.Home, frame0State.route)
@@ -1953,18 +1959,18 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals(3, initialPinned.seriesTotalCount)
 
         // Opening series stack while BookDetailsSheet is open clears selectedBookForDetails atomically and reveals Done siblings
-        harness.viewModel.openBookDetails("tri_1")
+        harness.viewModel.booksActions.openBookDetails("tri_1")
         assertEquals("tri_1", harness.viewModel.uiState.value.selectedBookForDetails?.id)
-        harness.viewModel.openSeriesStack("trilogy")
+        harness.viewModel.booksActions.openSeriesStack("trilogy")
         val afterOpenTrilogy = harness.viewModel.uiState.value
         assertNull(afterOpenTrilogy.selectedBookForDetails)
         assertEquals("trilogy", afterOpenTrilogy.openedSeriesKey)
         assertEquals(listOf("tri_1", "tri_2", "tri_3"), afterOpenTrilogy.openedSeriesBooks.map { it.id })
 
         // Back closes series stack; 2-book series still expands cleanly when tapped
-        harness.viewModel.closeSeriesStack()
+        harness.viewModel.booksActions.closeSeriesStack()
         assertNull(harness.viewModel.uiState.value.openedSeriesKey)
-        harness.viewModel.openSeriesStack("duology")
+        harness.viewModel.booksActions.openSeriesStack("duology")
         assertEquals("duology", harness.viewModel.uiState.value.openedSeriesKey)
         assertEquals(listOf("duo_1", "duo_2"), harness.viewModel.uiState.value.openedSeriesBooks.map { it.id })
     }
@@ -1989,13 +1995,13 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         val harness = createHarness(initialDocs = listOf(book))
         advanceUntilIdle()
         harness.viewModel.selectHomeTab(HomeTab.BOOKS)
-        harness.viewModel.openBookDetails(book.id)
+        harness.viewModel.booksActions.openBookDetails(book.id)
         advanceUntilIdle()
 
         // Rapid 3x toggle (false -> true -> false -> true) before coroutines drain
-        harness.viewModel.toggleBookFavorite(book.id)
-        harness.viewModel.toggleBookFavorite(book.id)
-        harness.viewModel.toggleBookFavorite(book.id)
+        harness.viewModel.booksActions.toggleBookFavorite(book.id)
+        harness.viewModel.booksActions.toggleBookFavorite(book.id)
+        harness.viewModel.booksActions.toggleBookFavorite(book.id)
 
         assertTrue(harness.viewModel.uiState.value.selectedBookForDetails!!.isFavorite)
         assertTrue(harness.viewModel.uiState.value.books.single { it.id == book.id }.isFavorite)
@@ -2045,30 +2051,30 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals(0, harness.viewModel.uiState.value.booksPage)
 
         // 1. BookDetailsSheet open -> Volume Down/Up consumed without paging
-        harness.viewModel.openBookDetails("vol_book_1")
+        harness.viewModel.booksActions.openBookDetails("vol_book_1")
         assertTrue(harness.viewModel.onVolumeDownPressed())
         assertEquals(0, harness.viewModel.uiState.value.booksPage)
         assertTrue(harness.viewModel.onVolumeUpPressed())
         assertEquals(0, harness.viewModel.uiState.value.booksPage)
-        harness.viewModel.closeBookDetails()
+        harness.viewModel.booksActions.closeBookDetails()
 
         // 2. BooksSortAndViewSheet open -> Volume Down/Up consumed without paging
-        harness.viewModel.setBooksSortSheetVisible(true)
+        harness.viewModel.booksActions.setBooksSortSheetVisible(true)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         assertEquals(0, harness.viewModel.uiState.value.booksPage)
         assertTrue(harness.viewModel.onVolumeUpPressed())
         assertEquals(0, harness.viewModel.uiState.value.booksPage)
-        harness.viewModel.setBooksSortSheetVisible(false)
+        harness.viewModel.booksActions.setBooksSortSheetVisible(false)
 
         // 3. Cellular confirm dialog open -> Volume Down/Up consumed without paging
         harness.networkMonitor.setState(isConnected = true, isUnmeteredWifi = false)
-        harness.viewModel.prepareOrResumeXRay("vol_book_1")
+        harness.viewModel.xrayActions.prepareOrResumeXRay("vol_book_1")
         assertEquals("vol_book_1", harness.viewModel.uiState.value.xrayState.cellularConfirmDocId)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         assertEquals(0, harness.viewModel.uiState.value.booksPage)
         assertTrue(harness.viewModel.onVolumeUpPressed())
         assertEquals(0, harness.viewModel.uiState.value.booksPage)
-        harness.viewModel.dismissXRayCellularConfirm()
+        harness.viewModel.xrayActions.dismissCellularConfirm()
 
         // Baseline: once sheets/dialogs are closed, Volume Down advances page
         assertTrue(harness.viewModel.onVolumeDownPressed())
