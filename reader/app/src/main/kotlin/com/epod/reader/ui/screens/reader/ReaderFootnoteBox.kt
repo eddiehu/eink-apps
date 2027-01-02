@@ -80,13 +80,13 @@ import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.engine.AndroidStaticLayoutMeasurer
-import com.epod.reader.engine.FootnoteDefinition
-import com.epod.reader.engine.InlineLinkSpan
-import com.epod.reader.engine.InlineStyle
-import com.epod.reader.engine.InlineStyleSpan
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.RichText
+import com.epod.reader.engine.layout.AndroidStaticLayoutMeasurer
+import com.epod.reader.engine.model.FootnoteDefinition
+import com.epod.reader.engine.model.InlineLinkSpan
+import com.epod.reader.engine.model.InlineStyle
+import com.epod.reader.engine.model.InlineStyleSpan
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RichText
 import com.epod.reader.ui.ReaderReturnAnchor
 import kotlin.math.roundToInt
 

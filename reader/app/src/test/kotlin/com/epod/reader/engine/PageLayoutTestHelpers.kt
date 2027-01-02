@@ -1,6 +1,8 @@
 package com.epod.reader.engine
 
 import org.junit.Assert.assertEquals
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.PaginatedDocument
 
 internal fun assertPaginatedDocumentsEqual(
     expected: PaginatedDocument,

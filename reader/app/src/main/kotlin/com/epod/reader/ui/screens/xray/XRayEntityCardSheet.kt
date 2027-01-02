@@ -71,9 +71,9 @@ import com.epod.eink.ui.components.eInkHorizontalSwipe
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.engine.XRayEntityCard
-import com.epod.reader.engine.XRayEntityCategory
-import com.epod.reader.engine.XRayEntityTimelineEntry
+import com.epod.reader.engine.xray.XRayEntityCard
+import com.epod.reader.engine.xray.XRayEntityCategory
+import com.epod.reader.engine.xray.XRayEntityTimelineEntry
 import kotlin.math.ceil
 
 private val SHEET_PARAGRAPH_BREAK_REGEX = Regex("\\r?\\n\\s*\\r?\\n")

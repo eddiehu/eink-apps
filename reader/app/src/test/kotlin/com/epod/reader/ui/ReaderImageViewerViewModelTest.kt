@@ -2,15 +2,15 @@ package com.epod.reader.ui
 
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.ContentDownloadManager
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.ReadingPaceTracker
-import com.epod.reader.data.ReadingSessionTracker
-import com.epod.reader.data.ResolvedTabBackend
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.ImageUnavailableReason
+import com.epod.reader.data.content.ContentDownloadManager
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.prefs.ReadingPaceTracker
+import com.epod.reader.data.prefs.ReadingSessionTracker
+import com.epod.reader.data.content.ResolvedTabBackend
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.ImageUnavailableReason
 import com.epod.reader.hasActiveReaderOverlay
 import com.epod.reader.isReaderSwipeBackEnabled
 import com.epod.reader.resolveReaderStatusBarVisible

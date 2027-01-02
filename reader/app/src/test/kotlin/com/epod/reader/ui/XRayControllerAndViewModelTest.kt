@@ -5,37 +5,37 @@ import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.NetworkState
 import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.AndroidXRayCredentialStore
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.HomeTabKey
-import com.epod.reader.data.ReaderDocumentDao
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.ReadingPaceTracker
-import com.epod.reader.data.ReadingSessionTracker
-import com.epod.reader.data.XRayAvailableModel
-import com.epod.reader.data.XRayBookStateEntity
-import com.epod.reader.data.XRayDao
-import com.epod.reader.data.XRayIndexRepository
-import com.epod.reader.data.XRayLlmBlockResult
-import com.epod.reader.data.XRayLlmEntityDelta
-import com.epod.reader.data.XRayModelCatalog
-import com.epod.reader.data.XRayModelPresetKind
-import com.epod.reader.data.XRayThinkingLevel
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.EpubParser
-import com.epod.reader.engine.PageLayoutEngine
-import com.epod.reader.engine.PageLayoutMetrics
-import com.epod.reader.engine.PageWordHit
-import com.epod.reader.engine.PaginatedDocument
-import com.epod.reader.engine.ParsedDocument
-import com.epod.reader.engine.RenderedPage
-import com.epod.reader.engine.RichText
-import com.epod.reader.engine.TocEntry
-import com.epod.reader.engine.XRayBookIndexStatus
-import com.epod.reader.engine.XRayChunker
-import com.epod.reader.engine.XRayEntityCard
-import com.epod.reader.engine.XRayEntityCategory
+import com.epod.reader.data.xray.AndroidXRayCredentialStore
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.prefs.HomeTabKey
+import com.epod.reader.data.db.ReaderDocumentDao
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.prefs.ReadingPaceTracker
+import com.epod.reader.data.prefs.ReadingSessionTracker
+import com.epod.reader.data.xray.XRayAvailableModel
+import com.epod.reader.data.db.XRayBookStateEntity
+import com.epod.reader.data.db.XRayDao
+import com.epod.reader.data.xray.XRayIndexRepository
+import com.epod.reader.data.xray.XRayLlmBlockResult
+import com.epod.reader.data.xray.XRayLlmEntityDelta
+import com.epod.reader.data.xray.XRayModelCatalog
+import com.epod.reader.data.xray.XRayModelPresetKind
+import com.epod.reader.data.xray.XRayThinkingLevel
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.epub.EpubParser
+import com.epod.reader.engine.layout.PageLayoutEngine
+import com.epod.reader.engine.model.PageLayoutMetrics
+import com.epod.reader.engine.xray.PageWordHit
+import com.epod.reader.engine.model.PaginatedDocument
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.RenderedPage
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TocEntry
+import com.epod.reader.engine.xray.XRayBookIndexStatus
+import com.epod.reader.engine.xray.XRayChunker
+import com.epod.reader.engine.xray.XRayEntityCard
+import com.epod.reader.engine.xray.XRayEntityCategory
 import com.epod.reader.hasActiveReaderOverlay
 import com.epod.reader.isReaderSwipeBackEnabled
 import com.epod.reader.resolveReaderMuditaDisplayMode
@@ -111,7 +111,7 @@ class XRayControllerAndViewModelTest {
                 ),
                 nowMs = { now },
             )
-            val completedSessions = mutableListOf<com.epod.reader.data.CompletedBookSession>()
+            val completedSessions = mutableListOf<com.epod.reader.data.prefs.CompletedBookSession>()
             val tracker = ReadingSessionTracker(
                 nowMs = { now },
                 onSessionCompleted = { completedSessions += it },

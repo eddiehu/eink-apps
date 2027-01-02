@@ -32,29 +32,29 @@ import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
-import com.epod.reader.data.AppPreferences
-import com.epod.reader.data.BookLibraryItem
-import com.epod.reader.data.BookShelfFilter
-import com.epod.reader.data.BookSortOption
-import com.epod.reader.data.BookStatus
-import com.epod.reader.data.BookViewMode
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.HomeTabKey
-import com.epod.reader.data.MutationTypes
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.ReadingPaceTracker
-import com.epod.reader.data.ReadingSessionTracker
-import com.epod.reader.data.SessionCheckpointStore
-import com.epod.reader.data.SharedPrefsAppPreferences
-import com.epod.reader.data.SyncCoordinator
-import com.epod.reader.data.AndroidXRayCredentialStore
-import com.epod.reader.engine.DisplayConfigBucket
-import com.epod.reader.engine.DisplayCutoutInsets
-import com.epod.reader.engine.PageLayoutEngine
-import com.epod.reader.engine.ReaderFontFamily
-import com.epod.reader.engine.ReaderFooterMetricMode
-import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.data.prefs.AppPreferences
+import com.epod.reader.data.db.BookLibraryItem
+import com.epod.reader.data.db.BookShelfFilter
+import com.epod.reader.data.db.BookSortOption
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.BookViewMode
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.prefs.HomeTabKey
+import com.epod.reader.data.db.MutationTypes
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.prefs.ReadingPaceTracker
+import com.epod.reader.data.prefs.ReadingSessionTracker
+import com.epod.reader.data.prefs.SessionCheckpointStore
+import com.epod.reader.data.prefs.SharedPrefsAppPreferences
+import com.epod.reader.data.sync.SyncCoordinator
+import com.epod.reader.data.xray.AndroidXRayCredentialStore
+import com.epod.reader.engine.model.DisplayConfigBucket
+import com.epod.reader.engine.model.DisplayCutoutInsets
+import com.epod.reader.engine.layout.PageLayoutEngine
+import com.epod.reader.engine.model.ReaderFontFamily
+import com.epod.reader.engine.model.ReaderFooterMetricMode
+import com.epod.reader.engine.model.ReaderFormatting
 import com.epod.reader.ui.screens.READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP
 import com.epod.reader.ui.screens.READER_SETTINGS_GAP_COUNT
 import com.epod.reader.ui.screens.TabConnectOption
@@ -1197,7 +1197,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
             sessionTracker = tracker,
         )
         harness.outboxDao.insert(
-            com.epod.reader.data.OutboxMutationEntity(
+            com.epod.reader.data.db.OutboxMutationEntity(
                 tabSlot = TabSlot.BOOKS.name,
                 accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
                 docId = "ghost_open_book",

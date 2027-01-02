@@ -7,12 +7,12 @@ import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.ParsedDocument
-import com.epod.reader.engine.RichText
-import com.epod.reader.engine.TocEntry
-import com.epod.reader.engine.XRayBookIndexStatus
-import com.epod.reader.engine.XRayEntityCategory
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TocEntry
+import com.epod.reader.engine.xray.XRayBookIndexStatus
+import com.epod.reader.engine.xray.XRayEntityCategory
 import com.epod.reader.testutil.FakeBackendProvider
 import com.epod.reader.testutil.FakeBackendRegistry
 import com.epod.reader.testutil.FakeBooksBackend
@@ -48,6 +48,32 @@ import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.MutationTypes
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.db.ReadingSessionHistoryEntity
+import com.epod.reader.data.db.XRayBlockEntity
+import com.epod.reader.data.db.XRayDao
+import com.epod.reader.data.prefs.CompletedBookSession
+import com.epod.reader.data.prefs.ReadingSessionTracker
+import com.epod.reader.data.prefs.persistCompletedBookSessionHistory
+import com.epod.reader.data.xray.PendingXRayJobSpec
+import com.epod.reader.data.xray.XRayBatchRunOutcome
+import com.epod.reader.data.xray.XRayBookIndexer
+import com.epod.reader.data.xray.XRayEnqueueResult
+import com.epod.reader.data.xray.XRayError
+import com.epod.reader.data.xray.XRayIndexJobService
+import com.epod.reader.data.xray.XRayIndexRepository
+import com.epod.reader.data.xray.XRayIndexScheduler
+import com.epod.reader.data.xray.XRayJobSchedulerOps
+import com.epod.reader.data.xray.XRayLlmAliasMerge
+import com.epod.reader.data.xray.XRayLlmBlockResult
+import com.epod.reader.data.xray.XRayLlmEntityDelta
+import com.epod.reader.data.xray.XRayModelCatalog
+import com.epod.reader.data.xray.XRayPendingScheduleTarget
+import com.epod.reader.data.xray.XRayThinkingLevel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class XRayIndexRepositoryAndSchedulerTest {
@@ -466,7 +492,7 @@ class XRayIndexRepositoryAndSchedulerTest {
     @Test
     fun schedulerAndJobService_enforceActiveRunGuardConstraintSwitchAndPermanentNoReschedule() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val component = "com.epod.reader/com.epod.reader.data.XRayIndexJobService"
+        val component = "com.epod.reader/com.epod.reader.data.xray.XRayIndexJobService"
         val ops = FakeXRayJobSchedulerOps()
 
         // 1. Deduplicates identical Wi-Fi schedule; replaces when switching to cellular-approved (NETWORK_TYPE_ANY)
@@ -1280,7 +1306,7 @@ class XRayIndexRepositoryAndSchedulerTest {
 
         // Direct lexical pre-matching negative check: lowercase "din and chaos" does NOT promote "Din" over 40 newer cards
         val manyCards = (1..45).map { idx ->
-            com.epod.reader.engine.XRayEntityCard(
+            com.epod.reader.engine.xray.XRayEntityCard(
                 entityId = "c_%02d".format(idx),
                 category = XRayEntityCategory.CHARACTER,
                 canonicalName = if (idx == 45) "Dinios Kol" else "Person %02d".format(idx),

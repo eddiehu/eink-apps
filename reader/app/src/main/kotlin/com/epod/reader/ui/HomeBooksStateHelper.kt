@@ -1,14 +1,14 @@
 package com.epod.reader.ui
 
 import com.epod.reader.backends.model.BackendException
-import com.epod.reader.data.AppPreferences
-import com.epod.reader.data.BookLibraryOrganizer
-import com.epod.reader.data.BookShelfFilter
-import com.epod.reader.data.BookSortOption
-import com.epod.reader.data.BookStatus
-import com.epod.reader.data.BookViewMode
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.data.prefs.AppPreferences
+import com.epod.reader.data.db.BookLibraryOrganizer
+import com.epod.reader.data.db.BookShelfFilter
+import com.epod.reader.data.db.BookSortOption
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.BookViewMode
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.sync.SyncCoordinator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow

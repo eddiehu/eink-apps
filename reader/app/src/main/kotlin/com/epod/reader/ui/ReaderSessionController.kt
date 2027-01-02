@@ -1,11 +1,11 @@
 package com.epod.reader.ui
 
-import com.epod.reader.data.AppPreferences
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.ReadingPaceTracker
-import com.epod.reader.data.ReadingSessionTracker
-import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.data.prefs.AppPreferences
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.prefs.ReadingPaceTracker
+import com.epod.reader.data.prefs.ReadingSessionTracker
+import com.epod.reader.data.sync.SyncCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay

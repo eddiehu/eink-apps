@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.favicon
 
 import com.epod.eink.storage.SafeKey
 import com.epod.reader.backends.common.PlainTextSanitizer
@@ -8,6 +8,10 @@ import java.net.IDN
 import java.text.Normalizer
 import java.util.Locale
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.FeedSubscriptionEntity
+import com.epod.reader.data.db.ReaderDocumentEntity
 
 sealed interface FaviconSource {
     val cacheKey: String

@@ -33,8 +33,8 @@ import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.data.BookSortOption
-import com.epod.reader.data.BookViewMode
+import com.epod.reader.data.db.BookSortOption
+import com.epod.reader.data.db.BookViewMode
 
 @Composable
 internal fun BooksSortAndViewSheet(

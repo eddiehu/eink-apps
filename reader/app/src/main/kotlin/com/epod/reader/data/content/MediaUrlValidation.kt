@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.content
 
 internal const val MAX_SUPPORTED_MEDIA_URL_CHARS = 2048
 

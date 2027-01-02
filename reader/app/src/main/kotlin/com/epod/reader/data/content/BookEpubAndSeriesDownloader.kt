@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.content
 
 import com.epod.eink.storage.SafeKey
 import com.epod.reader.backends.api.AssetDownloader
@@ -7,12 +7,12 @@ import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.EpubParseResult
-import com.epod.reader.engine.EpubParser
-import com.epod.reader.engine.EpubRemoteOpfSniffer
-import com.epod.reader.engine.EpubSeriesMetadata
-import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.epub.EpubParseResult
+import com.epod.reader.engine.epub.EpubParser
+import com.epod.reader.engine.epub.EpubRemoteOpfSniffer
+import com.epod.reader.engine.epub.EpubSeriesMetadata
+import com.epod.reader.engine.model.ParsedDocument
 import java.io.File
 import java.io.IOException
 import java.util.zip.ZipException
@@ -25,6 +25,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.epod.reader.data.db.BookSeriesMetadataUpdate
+import com.epod.reader.data.db.ReaderDocumentDao
+import com.epod.reader.data.db.ReaderDocumentEntity
 
 /**
  * Owns EPUB binary download + pre-signed URL refresh, local cover/series extraction, remote OPF

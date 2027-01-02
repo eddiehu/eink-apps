@@ -4,7 +4,7 @@ import androidx.room.Room
 import com.epod.eink.testsqlite.JdbcSupportSQLiteOpenHelperFactory
 import com.epod.eink.testsqlite.JdbcTestContext
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.engine.XRayBookIndexStatus
+import com.epod.reader.engine.xray.XRayBookIndexStatus
 import java.io.File
 import java.sql.DriverManager
 import java.util.concurrent.Executors
@@ -19,6 +19,24 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.data.db.BookSeriesMetadataUpdate
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.InlineHtmlUpdate
+import com.epod.reader.data.db.LocalCoverUpdate
+import com.epod.reader.data.db.MutationTypes
+import com.epod.reader.data.db.OutboxMutationEntity
+import com.epod.reader.data.db.ReaderDatabase
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.db.ReadingSessionHistoryEntity
+import com.epod.reader.data.db.TabAccountPair
+import com.epod.reader.data.db.XRayAliasMergeRow
+import com.epod.reader.data.db.XRayBlockEntity
+import com.epod.reader.data.db.XRayBookStateEntity
+import com.epod.reader.data.db.XRayEntityAliasRow
+import com.epod.reader.data.db.XRayEntityDeltaRow
+import com.epod.reader.data.db.XRayEntityRow
 
 class ReaderDatabaseSqliteTest {
 

@@ -11,26 +11,26 @@ import com.epod.reader.ui.screens.computeReaderSettingsGapCount
 import com.epod.reader.ui.screens.ReaderStatusClockBatteryState
 import com.epod.reader.ui.screens.extractBatteryPercent
 import org.junit.Assert.assertNull
-import com.epod.reader.data.BookViewMode
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.SyncProgress
-import com.epod.reader.engine.AnchorPosition
-import com.epod.reader.engine.DisplayConfigBucket
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.EmbedKind
-import com.epod.reader.engine.PARAGRAPH_GAP_EM
-import com.epod.reader.engine.PageLayoutEngine
-import com.epod.reader.engine.PageLayoutMetrics
-import com.epod.reader.engine.PageSlice
-import com.epod.reader.engine.PaginatedDocument
-import com.epod.reader.engine.ParsedDocument
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.RenderedPage
-import com.epod.reader.engine.RichText
-import com.epod.reader.engine.TextSliceRole
-import com.epod.reader.engine.TocEntry
+import com.epod.reader.data.db.BookViewMode
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.sync.SyncProgress
+import com.epod.reader.engine.model.AnchorPosition
+import com.epod.reader.engine.model.DisplayConfigBucket
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.EmbedKind
+import com.epod.reader.engine.layout.PARAGRAPH_GAP_EM
+import com.epod.reader.engine.layout.PageLayoutEngine
+import com.epod.reader.engine.model.PageLayoutMetrics
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.PaginatedDocument
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RenderedPage
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TextSliceRole
+import com.epod.reader.engine.model.TocEntry
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.eink.ui.components.EINK_EXPANDED_MIN_EDGE_GUTTER_DP
 import com.epod.eink.ui.components.computeExpandedOuterHorizontalPaddingDp
@@ -88,7 +88,6 @@ import com.epod.reader.ui.screens.shouldUseCompactLandscapeBookRow
 import com.epod.reader.ui.screens.shouldUseEqualHomeToggleWeights
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -295,10 +294,10 @@ class ResponsiveLayoutHelperTest {
             widthPx = 220,
             heightPx = 40,
             measuredParagraph = com.epod.reader.testutil.DeterministicTestMeasurer().measure(
-                com.epod.reader.engine.MeasureRequest(
+                com.epod.reader.engine.model.MeasureRequest(
                     text = RichText.plain("Right Heading"),
-                    style = com.epod.reader.engine.BlockTextStyle(
-                        fontFamily = com.epod.reader.engine.ReaderFontFamily.SERIF,
+                    style = com.epod.reader.engine.model.BlockTextStyle(
+                        fontFamily = com.epod.reader.engine.model.ReaderFontFamily.SERIF,
                         textSizePx = 24f,
                         lineHeightMultiplier = 1.2f,
                     ),
@@ -2069,16 +2068,16 @@ class ResponsiveLayoutHelperTest {
             ),
         )
         val measurer = DeterministicTestMeasurer(averageCharWidthFactor = 0.50f)
-        val measureStyle = com.epod.reader.engine.BlockTextStyle(
-            fontFamily = com.epod.reader.engine.ReaderFontFamily.SANS,
+        val measureStyle = com.epod.reader.engine.model.BlockTextStyle(
+            fontFamily = com.epod.reader.engine.model.ReaderFontFamily.SANS,
             textSizePx = 24f,
             lineHeightMultiplier = 1.25f,
         )
         val fakeParagraph = measurer.measure(
-            com.epod.reader.engine.MeasureRequest(RichText.plain(p0Text), measureStyle, maxWidthPx = 400),
+            com.epod.reader.engine.model.MeasureRequest(RichText.plain(p0Text), measureStyle, maxWidthPx = 400),
         )
         val fakeParagraph2 = measurer.measure(
-            com.epod.reader.engine.MeasureRequest(RichText.plain(p2Text), measureStyle, maxWidthPx = 400),
+            com.epod.reader.engine.model.MeasureRequest(RichText.plain(p2Text), measureStyle, maxWidthPx = 400),
         )
         val p0Slice = PageSlice.TextSlice(
             blockIndex = 0,
@@ -2153,10 +2152,10 @@ class ResponsiveLayoutHelperTest {
 
         // 2. Multi-page TableSlice preserves row position on continuation slice instead of snapping to slice 0
         val tableRows = (0 until 18).map { r ->
-            com.epod.reader.engine.TableRow(
+            com.epod.reader.engine.model.TableRow(
                 cells = listOf(
-                    com.epod.reader.engine.TableCell(RichText.plain("Key_$r")),
-                    com.epod.reader.engine.TableCell(RichText.plain("Value for row $r with enough words to fill cell")),
+                    com.epod.reader.engine.model.TableCell(RichText.plain("Key_$r")),
+                    com.epod.reader.engine.model.TableCell(RichText.plain("Value for row $r with enough words to fill cell")),
                 ),
                 isHeaderRow = (r == 0),
             )
@@ -2172,8 +2171,8 @@ class ResponsiveLayoutHelperTest {
                     rows = tableRows,
                     columnCount = 2,
                     columnAlignments = listOf(
-                        com.epod.reader.engine.TableColumnAlign.START,
-                        com.epod.reader.engine.TableColumnAlign.START,
+                        com.epod.reader.engine.model.TableColumnAlign.START,
+                        com.epod.reader.engine.model.TableColumnAlign.START,
                     ),
                     hasExplicitHeader = true,
                 ),

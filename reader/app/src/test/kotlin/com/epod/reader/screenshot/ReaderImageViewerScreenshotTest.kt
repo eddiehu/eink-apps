@@ -13,10 +13,10 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LightColorTheme
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.PageSlice
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.RenderedPage
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RenderedPage
 import com.epod.reader.ui.components.ReaderPageView
 import com.epod.reader.ui.components.rememberReaderDrawPaints
 import com.epod.reader.ui.screens.ReaderImageViewerSheet

@@ -60,34 +60,34 @@ import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.BookLibraryItem
-import com.epod.reader.data.BookLibraryOrganizer
-import com.epod.reader.data.BookShelfFilter
-import com.epod.reader.data.BookSortOption
-import com.epod.reader.data.BookStatus
-import com.epod.reader.data.BookViewMode
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.ReadingPaceTracker
-import com.epod.reader.engine.AndroidStaticLayoutMeasurer
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.FootnoteDefinition
-import com.epod.reader.engine.ImageAltText
-import com.epod.reader.engine.PageLayoutEngine
-import com.epod.reader.engine.PageLayoutMetrics
-import com.epod.reader.engine.PageSlice
-import com.epod.reader.engine.PaginatedDocument
-import com.epod.reader.engine.ParsedDocument
-import com.epod.reader.engine.ProvisionalBookPageEstimate
-import com.epod.reader.engine.PublisherStyleOptions
-import com.epod.reader.engine.ReaderFooterMetricMode
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.RenderedPage
-import com.epod.reader.engine.RichText
-import com.epod.reader.engine.TableCell
-import com.epod.reader.engine.TableColumnAlign
-import com.epod.reader.engine.TableRow
+import com.epod.reader.data.db.BookLibraryItem
+import com.epod.reader.data.db.BookLibraryOrganizer
+import com.epod.reader.data.db.BookShelfFilter
+import com.epod.reader.data.db.BookSortOption
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.BookViewMode
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.prefs.ReadingPaceTracker
+import com.epod.reader.engine.layout.AndroidStaticLayoutMeasurer
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.FootnoteDefinition
+import com.epod.reader.engine.model.ImageAltText
+import com.epod.reader.engine.layout.PageLayoutEngine
+import com.epod.reader.engine.model.PageLayoutMetrics
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.PaginatedDocument
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.ProvisionalBookPageEstimate
+import com.epod.reader.engine.model.PublisherStyleOptions
+import com.epod.reader.engine.model.ReaderFooterMetricMode
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RenderedPage
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TableCell
+import com.epod.reader.engine.model.TableColumnAlign
+import com.epod.reader.engine.model.TableRow
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.screens.BookDetailsSheet
 import com.epod.reader.ui.screens.BooksSixRowListPage
@@ -524,7 +524,7 @@ class ReaderUiInteractionTest {
         }
 
         composeRule.waitForIdle()
-        val slice = paginated!!.pages[0].items.filterIsInstance<com.epod.reader.engine.PageSlice.ImageSlice>().single()
+        val slice = paginated!!.pages[0].items.filterIsInstance<com.epod.reader.engine.model.PageSlice.ImageSlice>().single()
         val imgCenterX = slice.xPx + slice.widthPx * 0.5f
         val imgCenterY = slice.yPx + slice.heightPx * 0.5f
 
@@ -2452,7 +2452,7 @@ class ReaderUiInteractionTest {
         )
         var formatting by mutableStateOf(
             ReaderFormatting(
-                fontFamily = com.epod.reader.engine.ReaderFontFamily.SERIF,
+                fontFamily = com.epod.reader.engine.model.ReaderFontFamily.SERIF,
                 fontId = "noto_serif",
                 fontWeight = com.epod.eink.ui.font.EInkFontWeight.SEMIBOLD,
                 fontWidthPercent = 85,

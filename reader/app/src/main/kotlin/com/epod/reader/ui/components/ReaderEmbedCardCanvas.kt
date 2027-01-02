@@ -39,12 +39,12 @@ import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.backends.common.resolveExternalHttpUrl
-import com.epod.reader.engine.AndroidStaticLayoutMeasurer
-import com.epod.reader.engine.EmbedCardMetrics
-import com.epod.reader.engine.EmbedKind
-import com.epod.reader.engine.PageSlice
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.RenderedPage
+import com.epod.reader.engine.layout.AndroidStaticLayoutMeasurer
+import com.epod.reader.engine.model.EmbedCardMetrics
+import com.epod.reader.engine.model.EmbedKind
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RenderedPage
 import java.util.Locale
 import kotlin.math.roundToInt
 

@@ -52,7 +52,7 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.engine.XRayMentionExcerpt
+import com.epod.reader.engine.xray.XRayMentionExcerpt
 import com.epod.reader.ui.WordLookupSheetState
 
 internal sealed interface WordLookupPageItem {

@@ -1,8 +1,15 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.html
 
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import com.epod.reader.engine.model.AnchorPosition
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.FootnoteDefinition
+import com.epod.reader.engine.model.InlineBacklinkSpan
+import com.epod.reader.engine.model.InlineFootnoteSpan
+import com.epod.reader.engine.model.InlineLinkSpan
+import com.epod.reader.engine.model.RichText
 
 data class RawInternalLink(
     val blockIndex: Int,

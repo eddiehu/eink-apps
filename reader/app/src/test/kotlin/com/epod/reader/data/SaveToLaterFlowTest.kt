@@ -32,7 +32,7 @@ import com.epod.reader.testutil.InMemoryAppPreferences
 import com.epod.reader.testutil.InMemoryOutboxDao
 import com.epod.reader.testutil.InMemoryReaderDocumentDao
 import com.epod.reader.testutil.TestSyncHarness
-import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.layout.PageLayoutEngine
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.backends.readwise.maskReadwiseToken
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +54,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SaveToLaterFlowTest {

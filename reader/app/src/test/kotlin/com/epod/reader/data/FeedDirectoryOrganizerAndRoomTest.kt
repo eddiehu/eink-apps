@@ -15,6 +15,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.FeedDestination
+import com.epod.reader.data.db.FeedDirectoryOrganizer
+import com.epod.reader.data.db.FeedDirectoryRow
+import com.epod.reader.data.db.FeedFolderEntity
+import com.epod.reader.data.db.FeedFolderMembershipEntity
+import com.epod.reader.data.db.FeedSortOrder
+import com.epod.reader.data.db.FeedSubscriptionEntity
+import com.epod.reader.data.db.ReaderDatabase
+import com.epod.reader.data.db.ReaderDocumentEntity
 
 class FeedDirectoryOrganizerAndRoomTest {
 

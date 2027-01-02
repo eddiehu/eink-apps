@@ -51,8 +51,8 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.engine.ImageAltText
-import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.model.ImageAltText
+import com.epod.reader.engine.model.ReaderFormatting
 
 /**
  * Bottom modal card displaying long-pressed image `title` and `alt` text using the active reading

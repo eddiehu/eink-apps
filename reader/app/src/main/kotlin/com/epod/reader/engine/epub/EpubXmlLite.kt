@@ -1,9 +1,11 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.epub
 
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import com.epod.reader.engine.html.MarkupToken
+import com.epod.reader.engine.html.MarkupTokenizer
 
 internal class ZipEntryIndex(private val zip: ZipFile) {
     private val exactMap = LinkedHashMap<String, ZipEntry>()

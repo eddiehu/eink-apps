@@ -1,4 +1,14 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.layout
+
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.InlineBacklinkSpan
+import com.epod.reader.engine.model.InlineFootnoteSpan
+import com.epod.reader.engine.model.InlineLinkSpan
+import com.epod.reader.engine.model.MeasuredParagraph
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.RenderedTableRow
+import com.epod.reader.engine.model.TableRenderMode
 
 internal data class SliceBounds(
     val slice: PageSlice,

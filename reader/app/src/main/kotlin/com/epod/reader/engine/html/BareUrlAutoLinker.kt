@@ -1,8 +1,11 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.html
 
 import com.epod.reader.backends.common.resolveExternalHttpUrl
-import com.epod.reader.engine.HtmlBlockParser.MAX_SPANS_PER_BLOCK
-import com.epod.reader.engine.HtmlBlockParser.PendingInternalLink
+import com.epod.reader.engine.html.HtmlBlockParser.MAX_SPANS_PER_BLOCK
+import com.epod.reader.engine.html.HtmlBlockParser.PendingInternalLink
+import com.epod.reader.engine.model.InlineLinkSpan
+import com.epod.reader.engine.model.InlineStyle
+import com.epod.reader.engine.model.InlineStyleSpan
 
 internal object BareUrlAutoLinker {
 

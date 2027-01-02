@@ -12,7 +12,7 @@ import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.data.sync.SyncCoordinator
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope

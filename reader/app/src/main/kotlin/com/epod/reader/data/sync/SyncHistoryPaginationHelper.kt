@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.sync
 
 import com.epod.eink.system.NetworkMonitor
 import com.epod.reader.backends.api.BackendRegistry
@@ -18,6 +18,11 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.epod.reader.data.content.ContentDownloadManager
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.MutationTypes
+import com.epod.reader.data.db.OutboxDao
+import com.epod.reader.data.db.ReaderDocumentDao
 
 /**
  * Handles paged history loading (`loadMoreFeedPage` / `loadMoreArchivePage`) for [SyncCoordinator],

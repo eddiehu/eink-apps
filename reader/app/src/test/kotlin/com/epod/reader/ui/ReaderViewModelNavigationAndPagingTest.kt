@@ -32,32 +32,32 @@ import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
-import com.epod.reader.data.AppPreferences
-import com.epod.reader.data.BookLibraryItem
-import com.epod.reader.data.BookShelfFilter
-import com.epod.reader.data.BookSortOption
-import com.epod.reader.data.BookStatus
-import com.epod.reader.data.BookViewMode
-import com.epod.reader.data.CompletedBookSession
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.HomeTabKey
-import com.epod.reader.data.MutationTypes
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.ReadingPaceTracker
-import com.epod.reader.data.ReadingSessionTracker
-import com.epod.reader.data.SessionCheckpointStore
-import com.epod.reader.data.SharedPrefsAppPreferences
-import com.epod.reader.data.SyncCoordinator
-import com.epod.reader.engine.DisplayConfigBucket
-import com.epod.reader.engine.DisplayCutoutInsets
-import com.epod.reader.engine.PageLayoutEngine
-import com.epod.reader.engine.PaginatedDocument
-import com.epod.reader.engine.PublisherStyleOptions
-import com.epod.reader.engine.ReaderFontFamily
-import com.epod.reader.engine.ReaderFooterMetricMode
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.TocEntry
+import com.epod.reader.data.prefs.AppPreferences
+import com.epod.reader.data.db.BookLibraryItem
+import com.epod.reader.data.db.BookShelfFilter
+import com.epod.reader.data.db.BookSortOption
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.BookViewMode
+import com.epod.reader.data.prefs.CompletedBookSession
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.prefs.HomeTabKey
+import com.epod.reader.data.db.MutationTypes
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.prefs.ReadingPaceTracker
+import com.epod.reader.data.prefs.ReadingSessionTracker
+import com.epod.reader.data.prefs.SessionCheckpointStore
+import com.epod.reader.data.prefs.SharedPrefsAppPreferences
+import com.epod.reader.data.sync.SyncCoordinator
+import com.epod.reader.engine.model.DisplayConfigBucket
+import com.epod.reader.engine.model.DisplayCutoutInsets
+import com.epod.reader.engine.layout.PageLayoutEngine
+import com.epod.reader.engine.model.PaginatedDocument
+import com.epod.reader.engine.model.PublisherStyleOptions
+import com.epod.reader.engine.model.ReaderFontFamily
+import com.epod.reader.engine.model.ReaderFooterMetricMode
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.TocEntry
 import com.epod.reader.ui.screens.READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP
 import com.epod.reader.ui.screens.READER_SETTINGS_GAP_COUNT
 import com.epod.reader.ui.screens.TabConnectOption
@@ -285,13 +285,13 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
             assetDownloader = baseDownloader,
             initialDocs = listOf(article),
             downloadManagerOverride = { syncHarness ->
-                com.epod.reader.data.ContentDownloadManager(
+                com.epod.reader.data.content.ContentDownloadManager(
                     filesRootDir = syncHarness.filesDir,
                     cacheRootDir = syncHarness.cacheDir,
                     assetDownloader = gatedDownloader,
                     resolveBackend = { _, accountId ->
                         val acc = syncHarness.accountStore.accountFor(accountId) ?: return@ContentDownloadManager null
-                        com.epod.reader.data.ResolvedTabBackend(acc, syncHarness.feedBackend, syncHarness.laterBackend, syncHarness.booksBackend)
+                        com.epod.reader.data.content.ResolvedTabBackend(acc, syncHarness.feedBackend, syncHarness.laterBackend, syncHarness.booksBackend)
                     },
                     documentDao = syncHarness.documentDao,
                     artworkRepository = syncHarness.artworkRepository,
@@ -311,7 +311,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         assertNull(initialState.documentLoadError)
         assertNotNull(initialState.parsedDocument)
         val initialImgBlock = initialState.parsedDocument!!.blocks
-            .filterIsInstance<com.epod.reader.engine.DocBlock.ImageBlock>().single()
+            .filterIsInstance<com.epod.reader.engine.model.DocBlock.ImageBlock>().single()
         assertNull(initialImgBlock.localPath)
 
         harness.viewModel.paginateReaderViewport(
@@ -326,7 +326,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         val initialPaginated = harness.viewModel.uiState.value.paginatedDocument
         assertNotNull(initialPaginated)
         val initialSlice = initialPaginated!!.pages.flatMap { it.items }
-            .filterIsInstance<com.epod.reader.engine.PageSlice.ImageSlice>().single()
+            .filterIsInstance<com.epod.reader.engine.model.PageSlice.ImageSlice>().single()
         assertNull(initialSlice.localPath)
 
         // 2. Release backfillGate: ViewModel automatically refreshes parsedDocument AND re-paginates using saved viewport!
@@ -335,13 +335,13 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
 
         val refreshedState = harness.viewModel.uiState.value
         val refreshedImgBlock = refreshedState.parsedDocument!!.blocks
-            .filterIsInstance<com.epod.reader.engine.DocBlock.ImageBlock>().single()
+            .filterIsInstance<com.epod.reader.engine.model.DocBlock.ImageBlock>().single()
         assertNotNull(refreshedImgBlock.localPath)
         assertEquals(600, refreshedImgBlock.intrinsicWidth)
         assertEquals(200, refreshedImgBlock.intrinsicHeight)
 
         val refreshedSlice = refreshedState.paginatedDocument!!.pages.flatMap { it.items }
-            .filterIsInstance<com.epod.reader.engine.PageSlice.ImageSlice>().single()
+            .filterIsInstance<com.epod.reader.engine.model.PageSlice.ImageSlice>().single()
         assertEquals(refreshedImgBlock.localPath, refreshedSlice.localPath)
         assertFalse("3:1 backfilled aspect ratio must update paginated slice height from 4:3 placeholder", initialSlice.heightPx == refreshedSlice.heightPx)
     }
@@ -397,10 +397,10 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
 
         val articleParsed = harness.viewModel.uiState.value.parsedDocument!!
         assertEquals(
-            com.epod.reader.engine.DocBlock.Heading(1, com.epod.reader.engine.RichText.plain("Reader Header Feature")),
+            com.epod.reader.engine.model.DocBlock.Heading(1, com.epod.reader.engine.model.RichText.plain("Reader Header Feature")),
             articleParsed.blocks[0],
         )
-        assertTrue(articleParsed.blocks[1] is com.epod.reader.engine.DocBlock.ArticleMeta)
+        assertTrue(articleParsed.blocks[1] is com.epod.reader.engine.model.DocBlock.ArticleMeta)
         val expectedMeta = com.epod.reader.ui.components.EInkFormatters.formatReaderArticleHeaderMeta(
             doc = article,
             charsPerMinute = harness.viewModel.uiState.value.readingCharsPerMinute,
@@ -408,12 +408,12 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         )
         assertEquals(
             expectedMeta,
-            (articleParsed.blocks[1] as com.epod.reader.engine.DocBlock.ArticleMeta).text.plainText,
+            (articleParsed.blocks[1] as com.epod.reader.engine.model.DocBlock.ArticleMeta).text.plainText,
         )
-        assertEquals(com.epod.reader.engine.DocBlock.ArticleHeaderRule, articleParsed.blocks[2])
+        assertEquals(com.epod.reader.engine.model.DocBlock.ArticleHeaderRule, articleParsed.blocks[2])
         assertEquals(
             "First real body paragraph after header.",
-            (articleParsed.blocks[3] as com.epod.reader.engine.DocBlock.Paragraph).text.plainText,
+            (articleParsed.blocks[3] as com.epod.reader.engine.model.DocBlock.Paragraph).text.plainText,
         )
 
         harness.viewModel.paginateReaderViewport(
@@ -426,8 +426,8 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         testScheduler.runCurrent()
 
         val page0Items = harness.viewModel.uiState.value.paginatedDocument!!.pages[0].items
-        val page0Text = page0Items.filterIsInstance<com.epod.reader.engine.PageSlice.TextSlice>()
-        val page0Rules = page0Items.filterIsInstance<com.epod.reader.engine.PageSlice.RuleSlice>()
+        val page0Text = page0Items.filterIsInstance<com.epod.reader.engine.model.PageSlice.TextSlice>()
+        val page0Rules = page0Items.filterIsInstance<com.epod.reader.engine.model.PageSlice.RuleSlice>()
         assertEquals("Reader Header Feature", page0Text[0].plainTextSlice)
         assertTrue(page0Text[0].isHeading)
         assertEquals(expectedMeta, page0Text[1].plainTextSlice)
@@ -439,8 +439,8 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(book)
         advanceUntilIdle()
         val bookParsed = harness.viewModel.uiState.value.parsedDocument!!
-        assertTrue(bookParsed.blocks.none { it is com.epod.reader.engine.DocBlock.ArticleMeta })
-        assertTrue(bookParsed.blocks.none { it is com.epod.reader.engine.DocBlock.ArticleHeaderRule })
+        assertTrue(bookParsed.blocks.none { it is com.epod.reader.engine.model.DocBlock.ArticleMeta })
+        assertTrue(bookParsed.blocks.none { it is com.epod.reader.engine.model.DocBlock.ArticleHeaderRule })
     }
 
     @Test
@@ -480,11 +480,11 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         val state = harness.viewModel.uiState.value
         assertEquals("https://example.com/articles/legacy", state.activeDoc?.sourceUrl)
         assertEquals("https://example.com/articles/legacy", harness.documentDao.getById("art_legacy_src")?.sourceUrl)
-        val headerHeading = state.parsedDocument?.blocks?.firstOrNull() as? com.epod.reader.engine.DocBlock.Heading
+        val headerHeading = state.parsedDocument?.blocks?.firstOrNull() as? com.epod.reader.engine.model.DocBlock.Heading
         assertEquals("https://example.com/articles/legacy", headerHeading?.linkUrl)
-        val bodyPara = state.parsedDocument?.blocks?.filterIsInstance<com.epod.reader.engine.DocBlock.Paragraph>()?.single()
+        val bodyPara = state.parsedDocument?.blocks?.filterIsInstance<com.epod.reader.engine.model.DocBlock.Paragraph>()?.single()
         assertEquals(
-            listOf(com.epod.reader.engine.InlineLinkSpan(5, 12, "https://example.com/details")),
+            listOf(com.epod.reader.engine.model.InlineLinkSpan(5, 12, "https://example.com/details")),
             bodyPara?.text?.links,
         )
     }
@@ -1207,7 +1207,7 @@ class ReaderViewModelNavigationAndPagingTest : ReaderViewModelTestBase() {
         val partialNotes2 = vm.uiState.value.paginatedDocument!!
         vm.dismissFootnoteReturnAnchor()
         val noteBlockIdx = parsed.footnotes.getValue(fnId).targetBlockIndex!!
-        val noteBlock = parsed.blocks[noteBlockIdx] as com.epod.reader.engine.DocBlock.ListItem
+        val noteBlock = parsed.blocks[noteBlockIdx] as com.epod.reader.engine.model.DocBlock.ListItem
         val backlink = noteBlock.text.backlinks.single()
         vm.jumpToBacklink(backlink.targetBlockIndex, backlink.targetCharOffset)
         gate.armForNextPartial(partialNotes2) { vm.uiState.value.paginatedDocument }

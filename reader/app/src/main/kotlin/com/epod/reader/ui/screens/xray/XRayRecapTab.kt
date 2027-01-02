@@ -32,8 +32,8 @@ import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkPagedContainer
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
-import com.epod.reader.engine.XRayBookIndexStatus
-import com.epod.reader.engine.XRayRecapSnapshot
+import com.epod.reader.engine.xray.XRayBookIndexStatus
+import com.epod.reader.engine.xray.XRayRecapSnapshot
 import com.epod.reader.ui.XRayTab
 import com.epod.reader.ui.XRayUiState
 import kotlin.math.ceil

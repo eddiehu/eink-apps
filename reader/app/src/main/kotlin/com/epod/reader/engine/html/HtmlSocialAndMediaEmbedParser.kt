@@ -1,4 +1,4 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.html
 
 import com.epod.common.HtmlEntities
 import com.epod.reader.backends.common.resolveExternalHttpUrl
@@ -8,6 +8,11 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.EmbedKind
+import com.epod.reader.engine.model.InlineLinkSpan
+import com.epod.reader.engine.model.InlineStyleSpan
+import com.epod.reader.engine.model.RichText
 
 internal class SocialEmbedCapture(
     val expectedKind: EmbedKind,

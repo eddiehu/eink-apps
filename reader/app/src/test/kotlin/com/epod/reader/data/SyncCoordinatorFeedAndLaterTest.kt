@@ -52,6 +52,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.data.content.ContentDownloadManager
+import com.epod.reader.data.content.ResolvedTabBackend
+import com.epod.reader.data.db.BookSeriesMetadataUpdate
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.InlineHtmlUpdate
+import com.epod.reader.data.db.LocalCoverUpdate
+import com.epod.reader.data.db.MutationTypes
+import com.epod.reader.data.db.OutboxMutationEntity
+import com.epod.reader.data.db.ReaderDocumentDao
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.sync.SyncCoordinator
+import com.epod.reader.data.sync.SyncProgress
 
 
 @OptIn(ExperimentalCoroutinesApi::class)

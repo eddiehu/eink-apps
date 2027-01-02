@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.sync
 
 import com.epod.eink.storage.SafeKey
 import com.epod.eink.system.NetworkMonitor
@@ -17,6 +17,19 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.epod.reader.data.content.ContentDownloadManager
+import com.epod.reader.data.content.MonochromeArtworkRepository
+import com.epod.reader.data.content.PreparedInlineArticleFiles
+import com.epod.reader.data.db.BookSeriesMetadataUpdate
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.InlineHtmlUpdate
+import com.epod.reader.data.db.LocalCoverUpdate
+import com.epod.reader.data.db.OutboxDao
+import com.epod.reader.data.db.ReaderDocumentDao
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.prefs.AppPreferences
 
 /**
  * Handles chunked inline HTML persistence, partitioned unpinned cache eviction, auto-downloads,

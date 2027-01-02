@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.sync
 
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.SharedJson
@@ -11,6 +11,16 @@ import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.buildLocalDocId
 import kotlin.math.roundToInt
+import com.epod.reader.data.content.ContentDownloadManager
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.MutationTypes
+import com.epod.reader.data.db.OutboxDao
+import com.epod.reader.data.db.OutboxMutationEntity
+import com.epod.reader.data.db.ReaderDocumentDao
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.db.toDbShelf
 
 internal class CatalogReconciler(
     private val downloadManager: ContentDownloadManager,

@@ -1,4 +1,4 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.layout
 
 import android.graphics.Canvas
 import android.graphics.Paint

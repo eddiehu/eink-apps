@@ -58,6 +58,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.favicon.FaviconCacheRepository
+import com.epod.reader.data.favicon.FaviconImageTranscoder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FaviconCacheRepositoryTest {

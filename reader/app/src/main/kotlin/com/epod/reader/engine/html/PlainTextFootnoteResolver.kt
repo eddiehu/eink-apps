@@ -1,4 +1,10 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.html
+
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.FootnoteDefinition
+import com.epod.reader.engine.model.InlineFootnoteSpan
+import com.epod.reader.engine.model.InlineStyle
+import com.epod.reader.engine.model.RichText
 
 internal object PlainTextFootnoteResolver {
 

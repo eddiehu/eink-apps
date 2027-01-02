@@ -53,7 +53,7 @@ import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.TabSyncStatus
+import com.epod.reader.data.sync.TabSyncStatus
 
 internal sealed interface TabConnectOption {
     val key: String

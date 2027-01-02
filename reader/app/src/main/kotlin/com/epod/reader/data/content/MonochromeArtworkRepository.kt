@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.content
 
 import android.graphics.Bitmap
 import com.epod.eink.artwork.ImageHeaderSniffer
@@ -6,7 +6,7 @@ import com.epod.eink.artwork.MonochromeArtworkCache
 import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.eink.storage.SafeKey
 import com.epod.reader.backends.api.AssetDownloader
-import com.epod.reader.engine.GifFirstFrameExtractor
+import com.epod.reader.engine.html.GifFirstFrameExtractor
 import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers

@@ -1,7 +1,19 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.table
 
-import com.epod.reader.engine.TableSizingHelpers.toBlockAlignment
+import com.epod.reader.engine.table.TableSizingHelpers.toBlockAlignment
 import kotlin.math.roundToInt
+import com.epod.reader.engine.model.BlockAlignment
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.MeasureRequest
+import com.epod.reader.engine.model.MeasuredParagraph
+import com.epod.reader.engine.model.ParagraphMeasurer
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RenderedTableCell
+import com.epod.reader.engine.model.RenderedTableRow
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TableCell
+import com.epod.reader.engine.model.TableColumnAlign
+import com.epod.reader.engine.model.resolveTextBlockStyle
 
 internal object TableViewerLayoutEngine {
     private fun cellScanKey(rowIndex: Int, cellIndex: Int): Long =

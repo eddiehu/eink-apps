@@ -1,4 +1,7 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.html
+
+import com.epod.reader.engine.model.AnchorPosition
+import com.epod.reader.engine.model.DocBlock
 
 internal object AnchorlessEndnoteMatcher {
 

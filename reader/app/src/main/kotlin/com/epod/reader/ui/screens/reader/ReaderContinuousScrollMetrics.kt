@@ -1,12 +1,12 @@
 package com.epod.reader.ui.screens
 
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.PageSlice
-import com.epod.reader.engine.PaginatedDocument
-import com.epod.reader.engine.ParsedDocument
-import com.epod.reader.engine.RenderedPage
-import com.epod.reader.engine.TableRenderMode
-import com.epod.reader.engine.charLength
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.PaginatedDocument
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.RenderedPage
+import com.epod.reader.engine.model.TableRenderMode
+import com.epod.reader.engine.model.charLength
 import com.epod.reader.ui.ConfirmAction
 import kotlin.math.roundToInt
 

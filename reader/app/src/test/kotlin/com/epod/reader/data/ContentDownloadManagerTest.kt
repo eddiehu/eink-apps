@@ -17,7 +17,7 @@ import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.buildLocalDocId
-import com.epod.reader.engine.EpubParser
+import com.epod.reader.engine.epub.EpubParser
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.FakeAssetDownloader
 import com.epod.reader.testutil.FakeBackendProvider
@@ -57,6 +57,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.data.content.ContentDownloadManager
+import com.epod.reader.data.content.DeviceScreenMetricsPx
+import com.epod.reader.data.content.MonochromeArtworkRepository
+import com.epod.reader.data.content.ResolvedTabBackend
+import com.epod.reader.data.content.isSupportedHttpMediaUrl
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ContentDownloadManagerTest {
@@ -2533,7 +2542,7 @@ class ContentDownloadManagerTest {
             cacheRootDir = cacheDir,
             assetDownloader = assetDownloader,
             resolveBackend = { tab, _ ->
-                com.epod.reader.data.ResolvedTabBackend(
+                com.epod.reader.data.content.ResolvedTabBackend(
                     account = acc,
                     laterBackend = if (tab == TabSlot.LATER) laterBackend else null,
                 )
@@ -2593,7 +2602,7 @@ class ContentDownloadManagerTest {
         assertTrue(dm.articleInlineImageFile(downloaded.id, siteRelUrl).exists())
 
         val parsed = dm.loadParsedDocument(downloaded)
-        val imgs = parsed.blocks.filterIsInstance<com.epod.reader.engine.DocBlock.ImageBlock>()
+        val imgs = parsed.blocks.filterIsInstance<com.epod.reader.engine.model.DocBlock.ImageBlock>()
         assertEquals(listOf(protoUrl, siteRelUrl), imgs.map { it.src })
         assertTrue(imgs.all { !it.localPath.isNullOrBlank() })
     }
@@ -2642,24 +2651,24 @@ class ContentDownloadManagerTest {
         val seenUrls = HashSet<String>()
         val notCached = dm.resolveArticleImageForDisplay(docId, notCachedUrl, seenUrls)
         assertNull(notCached.localPath)
-        assertEquals(com.epod.reader.engine.ImageUnavailableReason.NOT_CACHED, notCached.unavailableReason)
+        assertEquals(com.epod.reader.engine.model.ImageUnavailableReason.NOT_CACHED, notCached.unavailableReason)
 
         val failed = dm.resolveArticleImageForDisplay(docId, failedGifUrl, seenUrls)
         assertNull(failed.localPath)
         assertTrue(failed.isAnimated)
-        assertEquals(com.epod.reader.engine.ImageUnavailableReason.DOWNLOAD_FAILED, failed.unavailableReason)
+        assertEquals(com.epod.reader.engine.model.ImageUnavailableReason.DOWNLOAD_FAILED, failed.unavailableReason)
         assertTrue(dm.hasFreshInlineFailureMarkers(docId))
 
         val invalid = dm.resolveArticleImageForDisplay(docId, invalidUrl, seenUrls)
         assertNull(invalid.localPath)
-        assertEquals(com.epod.reader.engine.ImageUnavailableReason.UNAVAILABLE, invalid.unavailableReason)
+        assertEquals(com.epod.reader.engine.model.ImageUnavailableReason.UNAVAILABLE, invalid.unavailableReason)
 
         // Exceeding MAX_INLINE_IMAGES_PER_ARTICLE marks trailing images as UNAVAILABLE
         val cappedSeen = (1..ContentDownloadManager.MAX_INLINE_IMAGES_PER_ARTICLE)
             .mapTo(HashSet()) { "https://cdn.example.com/$it.png" }
         val overCap = dm.resolveArticleImageForDisplay(docId, "https://cdn.example.com/over_cap.png", cappedSeen)
         assertNull(overCap.localPath)
-        assertEquals(com.epod.reader.engine.ImageUnavailableReason.UNAVAILABLE, overCap.unavailableReason)
+        assertEquals(com.epod.reader.engine.model.ImageUnavailableReason.UNAVAILABLE, overCap.unavailableReason)
 
         // Expired .fail2 marker falls back to NOT_CACHED and hasFreshInlineFailureMarkers returns false
         val expiredDocId = "expired_fail_doc"
@@ -2674,7 +2683,7 @@ class ContentDownloadManagerTest {
         assertFalse(dm.hasFreshInlineFailureMarkers(expiredDocId))
         val expiredResolved = dm.resolveArticleImageForDisplay(expiredDocId, expiredFailUrl, HashSet())
         assertNull(expiredResolved.localPath)
-        assertEquals(com.epod.reader.engine.ImageUnavailableReason.NOT_CACHED, expiredResolved.unavailableReason)
+        assertEquals(com.epod.reader.engine.model.ImageUnavailableReason.NOT_CACHED, expiredResolved.unavailableReason)
 
         // Cached images (localPath != null) count toward seenRemoteUrls for MAX_INLINE_IMAGES_PER_ARTICLE
         val capDocId = "cached_cap_doc"
@@ -2692,6 +2701,6 @@ class ContentDownloadManagerTest {
         assertEquals(ContentDownloadManager.MAX_INLINE_IMAGES_PER_ARTICLE, capSeen.size)
         val afterCachedCap = dm.resolveArticleImageForDisplay(capDocId, "https://cdn.example.com/extra_uncached.png", capSeen)
         assertNull(afterCachedCap.localPath)
-        assertEquals(com.epod.reader.engine.ImageUnavailableReason.UNAVAILABLE, afterCachedCap.unavailableReason)
+        assertEquals(com.epod.reader.engine.model.ImageUnavailableReason.UNAVAILABLE, afterCachedCap.unavailableReason)
     }
 }

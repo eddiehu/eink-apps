@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.favicon
 
 import com.epod.eink.artwork.ImageHeaderSniffer
 import kotlin.math.abs

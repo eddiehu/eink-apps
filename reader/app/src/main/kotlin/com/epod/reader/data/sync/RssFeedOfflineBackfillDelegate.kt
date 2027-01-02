@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.sync
 
 import com.epod.eink.system.NetworkMonitor
 import com.epod.reader.backends.api.BackendRegistry
@@ -26,6 +26,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.EmptyCoroutineContext
+import com.epod.reader.data.content.ContentDownloadManager
+import com.epod.reader.data.content.MonochromeArtworkRepository
+import com.epod.reader.data.content.PreparedInlineArticleFiles
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentDao
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.db.RssFeedBackfillRow
+import com.epod.reader.data.prefs.AppPreferences
 
 internal data class RssOfflineCacheConfig(
     val maxHtmlDocs: Int = SyncCacheAndAutoDownloadHelper.MAX_CACHED_RSS_FEED_HTML_DOCS,

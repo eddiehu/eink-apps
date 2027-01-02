@@ -36,10 +36,10 @@ import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.BookLibraryItem
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.db.BookLibraryItem
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
 import com.epod.reader.ui.screens.HomeScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -472,7 +472,7 @@ class HomeScreenInlineActionsTest {
                     laterArticles = emptyList(),
                     archiveArticles = emptyList(),
                     books = listOf(sampleBook),
-                    bookViewMode = com.epod.reader.data.BookViewMode.LIST,
+                    bookViewMode = com.epod.reader.data.db.BookViewMode.LIST,
                     laterPage = 0,
                     archivePage = 0,
                     booksPage = 0,

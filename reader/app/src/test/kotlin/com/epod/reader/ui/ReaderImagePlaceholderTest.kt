@@ -4,7 +4,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.colorspace.ColorSpace
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
-import com.epod.reader.engine.ImageUnavailableReason
+import com.epod.reader.engine.model.ImageUnavailableReason
 import com.epod.reader.ui.screens.DecodedBitmapState
 import com.epod.reader.ui.screens.resolveImagePlaceholderText
 import org.junit.Assert.assertEquals

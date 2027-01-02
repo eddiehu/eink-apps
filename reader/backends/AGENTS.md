@@ -8,9 +8,9 @@ Pure-JVM Kotlin library (`reader/backends/`) providing normalized sync contracts
 - `common/`: Shared URL/hash/timestamp/JSON/sanitization utilities, `RateLimitExecutor`, `SyncCycleCache`, and internal `ServerUrlNormalizer`.
 - `model/`: Public domain models (`TabSlot`, `ProviderType`, `AccountRecord`, `BackendCapabilities`, `NormalizedDocument`, `NormalizedBook`, `FeedDirectorySnapshot`, `BackendSyncResult`, `BackendException`).
 - `readwise/`: Internal Readwise Reader/MCP API client, mappers, books sync delegate, backend, and `createReadwiseProvider` / `maskReadwiseToken`.
-- `feedbin/`: Internal Feedbin v2 API client, Link-header pagination parser, mappers, backend, and `createFeedbinProvider`.
-- `greader/`: Internal Google Reader API client, hex ID codec, URL normalizer, backend, and `createGReaderProvider`.
-- `miniflux/`: Internal Miniflux v1 API client, URL normalizer, mappers, backend, and `createMinifluxProvider`.
+- `feedbin/`: Internal Feedbin v2 API client, Link-header pagination parser, entry mappers (`FeedbinEntryMappers`), directory/management delegate (`FeedbinDirectoryAndManagementDelegate`), backend, and `createFeedbinProvider`.
+- `greader/`: Internal Google Reader API client + write executor (`GReaderWriteExecutor`), hex ID codec, URL normalizer, backend, and `createGReaderProvider`.
+- `miniflux/`: Internal Miniflux v1 API client, URL normalizer, mappers, directory/management delegate (`MinifluxDirectoryAndManagementDelegate`), account extras store (`MinifluxAccountExtrasStore`), backend, and `createMinifluxProvider`.
 - `test/`: Pure-JVM unit & MockWebServer suites for account store, transport guard, asset downloader, and all 4 backends.
 
 ## Invariants

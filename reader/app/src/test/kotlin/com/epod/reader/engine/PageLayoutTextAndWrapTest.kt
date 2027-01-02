@@ -12,9 +12,9 @@ import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.FixedMeasuredParagraph
 import com.epod.reader.testutil.FixedNewlineParagraphMeasurer
@@ -40,6 +40,35 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.roundToInt
+import com.epod.reader.engine.html.HtmlBlockParser
+import com.epod.reader.engine.layout.AndroidStaticLayoutMeasurer
+import com.epod.reader.engine.layout.InlineWeightStyleSpan
+import com.epod.reader.engine.layout.ListItemRunMetrics
+import com.epod.reader.engine.layout.PARAGRAPH_GAP_EM
+import com.epod.reader.engine.layout.PageLayoutEngine
+import com.epod.reader.engine.layout.PageLayoutTextSpecBuilder
+import com.epod.reader.engine.layout.ScaledTextSizeSpan
+import com.epod.reader.engine.layout.computePageQuoteBarRuns
+import com.epod.reader.engine.model.BlockAlignment
+import com.epod.reader.engine.model.BlockTextAlign
+import com.epod.reader.engine.model.BlockTextStyle
+import com.epod.reader.engine.model.CssFontStyle
+import com.epod.reader.engine.model.CssFontWeight
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.InlineStyle
+import com.epod.reader.engine.model.InlineStyleSpan
+import com.epod.reader.engine.model.MarginPreset
+import com.epod.reader.engine.model.MeasureRequest
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.PublisherBlockStyle
+import com.epod.reader.engine.model.PublisherStyleOptions
+import com.epod.reader.engine.model.ReaderFontFamily
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TextSliceRole
+import com.epod.reader.engine.model.charLength
+import com.epod.reader.engine.model.computeContentStamp
 
 
 class PageLayoutTextAndWrapTest {
@@ -631,7 +660,7 @@ class PageLayoutTextAndWrapTest {
         val callsBeforeSpan = loaderCalls.size
         assertEquals(
             Typeface.BOLD,
-            AndroidStaticLayoutMeasurer.InlineWeightStyleSpan.mergeStyleFlags(
+            InlineWeightStyleSpan.mergeStyleFlags(
                 baseStyle = Typeface.NORMAL,
                 existingStyleFlags = Typeface.NORMAL,
                 styleFlag = Typeface.BOLD,
@@ -639,7 +668,7 @@ class PageLayoutTextAndWrapTest {
         )
         assertEquals(
             Typeface.BOLD_ITALIC,
-            AndroidStaticLayoutMeasurer.InlineWeightStyleSpan.mergeStyleFlags(
+            InlineWeightStyleSpan.mergeStyleFlags(
                 baseStyle = Typeface.NORMAL,
                 existingStyleFlags = Typeface.BOLD,
                 styleFlag = Typeface.ITALIC,
@@ -647,7 +676,7 @@ class PageLayoutTextAndWrapTest {
         )
         assertSame(
             boldItalicTf,
-            AndroidStaticLayoutMeasurer.InlineWeightStyleSpan.selectTypefaceFor(
+            InlineWeightStyleSpan.selectTypefaceFor(
                 baseStyle = Typeface.BOLD,
                 existingStyleFlags = Typeface.NORMAL,
                 styleFlag = Typeface.ITALIC,
@@ -656,7 +685,7 @@ class PageLayoutTextAndWrapTest {
                 boldItalicTypeface = boldItalicTf,
             ),
         )
-        val span = AndroidStaticLayoutMeasurer.InlineWeightStyleSpan(
+        val span = InlineWeightStyleSpan(
             styleFlag = Typeface.BOLD,
             baseStyle = Typeface.NORMAL,
             boldTypeface = boldTf,
@@ -955,12 +984,12 @@ class PageLayoutTextAndWrapTest {
         )
         assertEquals(
             4,
-            allOn.count { it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan },
+            allOn.count { it.first is InlineWeightStyleSpan },
         )
-        assertTrue(allOn.any { it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan && it.second == 0 && it.third == 4 })
-        assertTrue(allOn.any { it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan && it.second == 5 && it.third == 10 })
-        assertTrue(allOn.any { it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan && it.second == 11 && it.third == 15 })
-        assertTrue(allOn.any { it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan && it.second == 16 && it.third == 21 })
+        assertTrue(allOn.any { it.first is InlineWeightStyleSpan && it.second == 0 && it.third == 4 })
+        assertTrue(allOn.any { it.first is InlineWeightStyleSpan && it.second == 5 && it.third == 10 })
+        assertTrue(allOn.any { it.first is InlineWeightStyleSpan && it.second == 11 && it.third == 15 })
+        assertTrue(allOn.any { it.first is InlineWeightStyleSpan && it.second == 16 && it.third == 21 })
         assertEquals(2, allOn.count { it.first is ScaledTextSizeSpan })
 
         val decoOffSizingOn = mutableListOf<Triple<Any, Int, Int>>()
@@ -977,7 +1006,7 @@ class PageLayoutTextAndWrapTest {
             onSpanAdded = { sp, s, e -> decoOffSizingOn += Triple(sp, s, e) },
         )
         val remainingWeightSpans = decoOffSizingOn.filter {
-            it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan
+            it.first is InlineWeightStyleSpan
         }
         assertEquals(2, remainingWeightSpans.size)
         assertEquals(listOf(5 to 10, 16 to 21), remainingWeightSpans.map { it.second to it.third })
@@ -1003,7 +1032,7 @@ class PageLayoutTextAndWrapTest {
         assertEquals(0.82f, (remainingSizes.single().first as ScaledTextSizeSpan).scale, 0.001f)
         assertEquals(
             4,
-            decoOnSizingOff.count { it.first is AndroidStaticLayoutMeasurer.InlineWeightStyleSpan },
+            decoOnSizingOff.count { it.first is InlineWeightStyleSpan },
         )
     }
 

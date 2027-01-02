@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.prefs
 
 class ReadingPaceTracker(
     private val nowMs: () -> Long = System::currentTimeMillis,

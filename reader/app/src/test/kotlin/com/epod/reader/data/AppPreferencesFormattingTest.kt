@@ -12,12 +12,12 @@ import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
-import com.epod.reader.engine.DisplayConfigBucket
-import com.epod.reader.engine.MarginPreset
-import com.epod.reader.engine.PublisherStyleOptions
-import com.epod.reader.engine.ReaderFontFamily
-import com.epod.reader.engine.ReaderFooterMetricMode
-import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.model.DisplayConfigBucket
+import com.epod.reader.engine.model.MarginPreset
+import com.epod.reader.engine.model.PublisherStyleOptions
+import com.epod.reader.engine.model.ReaderFontFamily
+import com.epod.reader.engine.model.ReaderFooterMetricMode
+import com.epod.reader.engine.model.ReaderFormatting
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
@@ -29,6 +29,16 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.w3c.dom.Element
+import com.epod.reader.data.db.BookShelfFilter
+import com.epod.reader.data.db.BookSortOption
+import com.epod.reader.data.db.BookViewMode
+import com.epod.reader.data.prefs.AppPreferences
+import com.epod.reader.data.prefs.HomeTabKey
+import com.epod.reader.data.prefs.ReadingPaceTracker
+import com.epod.reader.data.prefs.SharedPrefsAppPreferences
+import com.epod.reader.data.xray.XRayModelCatalog
+import com.epod.reader.data.xray.XRayModelPresetKind
+import com.epod.reader.data.xray.XRayThinkingLevel
 
 class AppPreferencesFormattingTest {
 

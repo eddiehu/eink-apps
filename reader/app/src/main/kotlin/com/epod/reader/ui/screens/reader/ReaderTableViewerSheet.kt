@@ -63,18 +63,18 @@ import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.engine.AndroidStaticLayoutMeasurer
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.ParagraphMeasurer
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.RichText
-import com.epod.reader.engine.TableCell
-import com.epod.reader.engine.TableColumnAlign
-import com.epod.reader.engine.TableLayoutEngine
-import com.epod.reader.engine.TableRow
-import com.epod.reader.engine.TableViewerGridModel
-import com.epod.reader.engine.TableViewerPageSlice
-import com.epod.reader.engine.TableViewerPagedLayout
+import com.epod.reader.engine.layout.AndroidStaticLayoutMeasurer
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.ParagraphMeasurer
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TableCell
+import com.epod.reader.engine.model.TableColumnAlign
+import com.epod.reader.engine.table.TableLayoutEngine
+import com.epod.reader.engine.model.TableRow
+import com.epod.reader.engine.table.TableViewerGridModel
+import com.epod.reader.engine.table.TableViewerPageSlice
+import com.epod.reader.engine.table.TableViewerPagedLayout
 import com.epod.reader.ui.components.PageTapHit
 import com.epod.reader.ui.components.ReaderDrawPaints
 import com.epod.reader.ui.components.drawTableGridRows
@@ -914,7 +914,7 @@ private fun NonEInkTableViewerBody(
         val vertSlopPx = with(density) { 8.dp.toPx() }
 
         fun dispatchGridTap(
-            rows: List<com.epod.reader.engine.RenderedTableRow>,
+            rows: List<com.epod.reader.engine.model.RenderedTableRow>,
             gridTapX: Float,
             gridTapY: Float,
         ) {
@@ -1016,7 +1016,7 @@ private fun NonEInkTableViewerBody(
 
 @Composable
 private fun NonEInkTableBand(
-    rows: List<com.epod.reader.engine.RenderedTableRow>,
+    rows: List<com.epod.reader.engine.model.RenderedTableRow>,
     bandHeightPx: Int,
     gridModel: TableViewerGridModel,
     viewportWidthPx: Int,
@@ -1027,7 +1027,7 @@ private fun NonEInkTableBand(
     horizState: androidx.compose.foundation.ScrollState,
     paints: ReaderDrawPaints,
     includeExternalLinks: Boolean,
-    onDispatchTap: (rows: List<com.epod.reader.engine.RenderedTableRow>, gridX: Float, gridY: Float) -> Unit,
+    onDispatchTap: (rows: List<com.epod.reader.engine.model.RenderedTableRow>, gridX: Float, gridY: Float) -> Unit,
 ) {
     val density = LocalDensity.current
     val colors = EInkTheme.colors

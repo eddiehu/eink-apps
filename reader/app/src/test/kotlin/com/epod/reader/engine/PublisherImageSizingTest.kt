@@ -10,6 +10,27 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.engine.epub.EpubCssParser
+import com.epod.reader.engine.epub.EpubCssStylesheet
+import com.epod.reader.engine.html.HtmlBlockParser
+import com.epod.reader.engine.html.ResolvedImageAsset
+import com.epod.reader.engine.layout.IMAGE_CAPTION_GAP_EM
+import com.epod.reader.engine.layout.PARAGRAPH_GAP_EM
+import com.epod.reader.engine.layout.PageLayoutEngine
+import com.epod.reader.engine.model.BlockTextAlign
+import com.epod.reader.engine.model.CssLength
+import com.epod.reader.engine.model.CssLengthUnit
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.MarginPreset
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.PublisherImageStyle
+import com.epod.reader.engine.model.PublisherStyleOptions
+import com.epod.reader.engine.model.ReaderFontFamily
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.charLength
+import com.epod.reader.engine.model.computeContentStamp
 
 class PublisherImageSizingTest {
 

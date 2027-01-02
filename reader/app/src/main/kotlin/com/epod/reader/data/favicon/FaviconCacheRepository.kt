@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.favicon
 
 import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
@@ -41,6 +41,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.epod.reader.data.content.CacheFailureMarkers
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.FeedSubscriptionEntity
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.prefs.AppPreferences
 
 /**
  * Favicon memory + disk cache coordinator:
@@ -71,12 +76,6 @@ class FaviconCacheRepository(
         require(maxDiskFiles > 0) { "maxDiskFiles must be positive: $maxDiskFiles" }
     }
 
-    private data class DiskFileSortEntry(
-        val file: File,
-        val lastModified: Long,
-        val writeEpoch: Long,
-    )
-
     private data class InFlightKey(
         val cacheKey: String,
         val colorMode: Boolean,
@@ -104,7 +103,11 @@ class FaviconCacheRepository(
 
     private val cacheGeneration = AtomicLong(0L)
     private val failStateGeneration = AtomicLong(0L)
-    private val writeEpoch = AtomicLong(0L)
+    private val diskStore = FaviconDiskStore(
+        faviconsDir = faviconsDir,
+        maxDiskFiles = maxDiskFiles,
+        nowMs = nowMs,
+    )
     private val memoryBitmapCache = BoundedMemoryCache<String, FaviconBitmap>(
         maxBytes = MAX_FAVICON_MEMORY_BYTES,
     ) { entry ->
@@ -116,10 +119,6 @@ class FaviconCacheRepository(
     private val fetchSemaphore = Semaphore(MAX_CONCURRENT_FAVICON_FETCHES)
     private val googleProbeMutex = Mutex()
     private var probeBackoffUntilMs: Long = 0L
-
-    private val diskWriteMutex = Mutex()
-    private var estimatedDiskFileCount: Int = -1
-    private val lastWriteEpochByFileName = HashMap<String, Long>()
 
     private data class KnownFailEntry(
         val expiresAtMs: Long,
@@ -137,12 +136,9 @@ class FaviconCacheRepository(
 
     internal fun inFlightCountForTest(): Int = synchronized(inFlightLock) { inFlight.size }
 
-    fun currentWriteEpoch(): Long = writeEpoch.get()
+    fun currentWriteEpoch(): Long = diskStore.currentWriteEpoch()
 
-    fun totalDiskBytes(): Long =
-        faviconsDir.listFiles()?.sumOf { file ->
-            if (file.isFile && !file.name.endsWith(".tmp")) file.length() else 0L
-        } ?: 0L
+    fun totalDiskBytes(): Long = diskStore.totalDiskBytes()
 
     fun peekCachedBitmap(doc: ReaderDocumentEntity): FaviconBitmap? {
         if (doc.kind != DocumentKinds.ARTICLE) return null
@@ -385,18 +381,7 @@ class FaviconCacheRepository(
     }
 
     suspend fun clearFailureMarkers() = withContext(ioDispatcher) {
-        diskWriteMutex.withLock {
-            val files = faviconsDir.listFiles().orEmpty()
-            for (file in files) {
-                if (file.isFile && file.name.endsWith(FAIL_MARKER_SUFFIX)) {
-                    if (file.delete()) {
-                        lastWriteEpochByFileName.remove(file.name)
-                    }
-                }
-            }
-            if (estimatedDiskFileCount >= 0) {
-                estimatedDiskFileCount = listRegularFaviconFilesLocked().size
-            }
+        diskStore.clearFailureMarkers {
             synchronized(cacheClearLock) {
                 failStateGeneration.incrementAndGet()
                 knownFailedKeys.clear()
@@ -410,32 +395,11 @@ class FaviconCacheRepository(
         activeSafeStems: Set<String>,
         preserveEpochAfter: Long = Long.MAX_VALUE,
     ) = withContext(ioDispatcher) {
-        var deletedDiskFiles = 0
         val beforeMemCount = memoryBitmapCache.entryCount
-        diskWriteMutex.withLock {
-            val survivingStems = HashSet<String>(activeSafeStems)
-            val files = faviconsDir.listFiles().orEmpty()
-            var remainingRegular = 0
-
-            for (file in files) {
-                if (!file.isFile || file.name.endsWith(".tmp")) continue
-                val stem = stripFaviconSuffix(file.name)
-                if (stem != null && (
-                        stem in activeSafeStems ||
-                            (lastWriteEpochByFileName[file.name] ?: 0L) > preserveEpochAfter
-                        )
-                ) {
-                    survivingStems.add(stem)
-                    remainingRegular++
-                } else {
-                    if (file.delete()) {
-                        deletedDiskFiles++
-                    }
-                    lastWriteEpochByFileName.remove(file.name)
-                }
-            }
-            estimatedDiskFileCount = remainingRegular
-
+        val deletedDiskFiles = diskStore.pruneOrphanedFavicons(
+            activeSafeStems = activeSafeStems,
+            preserveEpochAfter = preserveEpochAfter,
+        ) { survivingStems ->
             memoryBitmapCache.retainIf { memKey ->
                 memKey.substringAfter(':') in survivingStems
             }
@@ -473,7 +437,7 @@ class FaviconCacheRepository(
             job.cancel()
         }
         withContext(ioDispatcher) {
-            diskWriteMutex.withLock {
+            diskStore.clearAllDiskFiles {
                 synchronized(cacheClearLock) {
                     failStateGeneration.incrementAndGet()
                     memoryBitmapCache.clear()
@@ -481,13 +445,6 @@ class FaviconCacheRepository(
                     transientCooldownUntilMs.clear()
                     transientNoSiblingModeMask.clear()
                 }
-                faviconsDir.listFiles()?.forEach { file ->
-                    if (file.isFile) {
-                        file.delete()
-                    }
-                }
-                lastWriteEpochByFileName.clear()
-                estimatedDiskFileCount = 0
             }
         }
         _cacheVersionFlow.update { it + 1 }
@@ -941,37 +898,21 @@ class FaviconCacheRepository(
         staleFailFile: File,
         bytes: ByteArray,
         expectedGen: Long,
-    ): Boolean = diskWriteMutex.withLock {
-        if (cacheGeneration.get() != expectedGen) return@withLock false
-        ensureDiskCountInitializedLocked()
-        val existed = destFile.exists()
-        val failExisted = staleFailFile.exists()
-        SafeKey.writeBytesAtomically(destFile, bytes)
-        synchronized(cacheClearLock) {
-            failStateGeneration.incrementAndGet()
-            knownFailedKeys.remove(cacheKey)
-            transientCooldownUntilMs.remove(cacheKey)
-            transientNoSiblingModeMask.remove(cacheKey)
-        }
-        val now = nowMs()
-        runCatching { destFile.setLastModified(now) }
-        val deletedFail = failExisted && staleFailFile.delete()
-        if (deletedFail) {
-            lastWriteEpochByFileName.remove(staleFailFile.name)
-        }
-        val epoch = writeEpoch.incrementAndGet()
-        lastWriteEpochByFileName[destFile.name] = epoch
-        if (!existed) {
-            estimatedDiskFileCount++
-        }
-        if (deletedFail) {
-            estimatedDiskFileCount = (estimatedDiskFileCount - 1).coerceAtLeast(1)
-        }
-        if (estimatedDiskFileCount > maxDiskFiles) {
-            enforceDiskLimitLocked(now)
-        }
-        true
-    }
+    ): Boolean = diskStore.writeFaviconBytesLocked(
+        destFile = destFile,
+        staleFailFile = staleFailFile,
+        bytes = bytes,
+        isGenerationCurrent = { cacheGeneration.get() == expectedGen },
+        onAfterAtomicWriteLocked = {
+            synchronized(cacheClearLock) {
+                failStateGeneration.incrementAndGet()
+                knownFailedKeys.remove(cacheKey)
+                transientCooldownUntilMs.remove(cacheKey)
+                transientNoSiblingModeMask.remove(cacheKey)
+            }
+        },
+        onEvictedStemsLocked = ::retainMemoryCacheAfterDiskEviction,
+    )
 
     private suspend fun writeFailMarkerAndMarkKnown(
         cacheKey: String,
@@ -979,114 +920,39 @@ class FaviconCacheRepository(
         failFile: File,
         expectedGen: Long,
     ) {
-        diskWriteMutex.withLock {
-            if (cacheGeneration.get() != expectedGen) return@withLock
-            ensureDiskCountInitializedLocked()
-            val existed = failFile.exists()
-            val now = nowMs()
-            CacheFailureMarkers.writeTimestampAtomically(failFile, now)
-            val expiresAt = now + FAILURE_MARKER_TTL_MS
-            markKeyFailedIfCurrent(
-                cacheKey = cacheKey,
-                colorMode = colorMode,
-                expiresAtMs = expiresAt,
-                expectedGen = expectedGen,
-                expectedFailGen = failStateGeneration.get(),
-            )
-            val epoch = writeEpoch.incrementAndGet()
-            lastWriteEpochByFileName[failFile.name] = epoch
-            if (!existed) {
-                estimatedDiskFileCount++
-            }
-            if (estimatedDiskFileCount > maxDiskFiles) {
-                enforceDiskLimitLocked(now)
-            }
-        }
+        diskStore.writeFailMarkerLocked(
+            failFile = failFile,
+            isGenerationCurrent = { cacheGeneration.get() == expectedGen },
+            onAfterTimestampWrittenLocked = { now ->
+                markKeyFailedIfCurrent(
+                    cacheKey = cacheKey,
+                    colorMode = colorMode,
+                    expiresAtMs = now + FAILURE_MARKER_TTL_MS,
+                    expectedGen = expectedGen,
+                    expectedFailGen = failStateGeneration.get(),
+                )
+            },
+            onEvictedStemsLocked = ::retainMemoryCacheAfterDiskEviction,
+        )
     }
 
     private suspend fun deleteCorruptActiveFile(
         file: File,
         expectedGen: Long,
     ) {
-        diskWriteMutex.withLock {
-            if (cacheGeneration.get() != expectedGen) return@withLock
-            ensureDiskCountInitializedLocked()
-            if (file.exists() && file.delete()) {
-                lastWriteEpochByFileName.remove(file.name)
-                if (estimatedDiskFileCount > 0) {
-                    estimatedDiskFileCount--
-                }
-            }
-        }
+        diskStore.deleteCorruptActiveFile(
+            file = file,
+            isGenerationCurrent = { cacheGeneration.get() == expectedGen },
+        )
     }
 
-    private fun ensureDiskCountInitializedLocked() {
-        if (estimatedDiskFileCount < 0) {
-            estimatedDiskFileCount = listRegularFaviconFilesLocked().size
-        }
-    }
-
-    private fun listRegularFaviconFilesLocked(): List<File> =
-        faviconsDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }.orEmpty()
-
-    private fun enforceDiskLimitLocked(now: Long) {
-        val currentFiles = listRegularFaviconFilesLocked()
-        val remaining = ArrayList<DiskFileSortEntry>(currentFiles.size)
-        for (file in currentFiles) {
-            val fileLastModified = file.lastModified()
-            if (file.name.endsWith(FAIL_MARKER_SUFFIX) &&
-                now - fileLastModified >= FAILURE_MARKER_TTL_MS
-            ) {
-                if (file.delete()) {
-                    lastWriteEpochByFileName.remove(file.name)
-                    continue
-                }
-            }
-            remaining.add(
-                DiskFileSortEntry(
-                    file = file,
-                    lastModified = fileLastModified,
-                    writeEpoch = lastWriteEpochByFileName[file.name] ?: 0L,
-                ),
-            )
-        }
-
-        if (remaining.size > maxDiskFiles) {
-            remaining.sortWith(
-                compareBy<DiskFileSortEntry> { it.lastModified }
-                    .thenBy { it.writeEpoch }
-                    .thenBy { it.file.name },
-            )
-            var remainingCount = remaining.size
-            val evictedStems = HashSet<String>()
-            val keptFiles = ArrayList<File>(maxDiskFiles)
-            for (entry in remaining) {
-                val victim = entry.file
-                if (remainingCount <= maxDiskFiles) {
-                    keptFiles.add(victim)
-                    continue
-                }
-                if (victim.delete()) {
-                    remainingCount--
-                    lastWriteEpochByFileName.remove(victim.name)
-                    stripFaviconSuffix(victim.name)?.let(evictedStems::add)
-                } else {
-                    keptFiles.add(victim)
-                }
-            }
-            estimatedDiskFileCount = keptFiles.size
-            if (evictedStems.isNotEmpty()) {
-                val survivingStems = HashSet<String>(keptFiles.size)
-                for (kept in keptFiles) {
-                    stripFaviconSuffix(kept.name)?.let(survivingStems::add)
-                }
-                memoryBitmapCache.retainIf { memKey ->
-                    val stem = memKey.substringAfter(':')
-                    stem !in evictedStems || stem in survivingStems
-                }
-            }
-        } else {
-            estimatedDiskFileCount = remaining.size
+    private fun retainMemoryCacheAfterDiskEviction(
+        evictedStems: Set<String>,
+        survivingStems: Set<String>,
+    ) {
+        memoryBitmapCache.retainIf { memKey ->
+            val stem = memKey.substringAfter(':')
+            stem !in evictedStems || stem in survivingStems
         }
     }
 
@@ -1195,24 +1061,19 @@ class FaviconCacheRepository(
         return true
     }
 
-    private fun suffixFor(colorMode: Boolean): String =
-        if (colorMode) COLOR_FAVICON_SUFFIX else EINK_FAVICON_SUFFIX
-
     private fun memoryKey(cacheKey: String, colorMode: Boolean): String {
         val stem = SafeKey.toSafeFileStem(cacheKey)
         return if (colorMode) "color:$stem" else "mono:$stem"
     }
 
     private fun cachedFileFor(cacheKey: String, colorMode: Boolean): File =
-        SafeKey.resolveChildFile(faviconsDir, cacheKey, suffixFor(colorMode))
+        diskStore.cachedFileFor(cacheKey, colorMode)
 
     private fun failMarkerFileFor(cacheKey: String): File =
-        SafeKey.resolveChildFile(faviconsDir, cacheKey, FAIL_MARKER_SUFFIX)
+        diskStore.failMarkerFileFor(cacheKey)
 
-    private fun hasActiveDiskFile(cacheKey: String, colorMode: Boolean): Boolean {
-        val file = runCatching { cachedFileFor(cacheKey, colorMode) }.getOrNull() ?: return false
-        return file.exists() && file.isFile && file.length() in 1L..MAX_FAVICON_DOWNLOAD_BYTES.toLong()
-    }
+    private fun hasActiveDiskFile(cacheKey: String, colorMode: Boolean): Boolean =
+        diskStore.hasActiveDiskFile(cacheKey, colorMode)
 
     private fun hasFreshFailMarkerForKey(cacheKey: String, colorMode: Boolean, now: Long): Boolean {
         val file = runCatching { failMarkerFileFor(cacheKey) }.getOrNull() ?: return false
@@ -1223,27 +1084,11 @@ class FaviconCacheRepository(
         return true
     }
 
-    private fun readBoundedFileBytes(file: File): ByteArray? {
-        if (!file.exists() || !file.isFile) return null
-        val len = file.length()
-        if (len <= 0L || len > MAX_FAVICON_DOWNLOAD_BYTES.toLong()) return null
-        return runCatching { file.readBytes() }
-            .getOrNull()
-            ?.takeIf { it.isNotEmpty() && it.size <= MAX_FAVICON_DOWNLOAD_BYTES }
-    }
+    private fun readBoundedFileBytes(file: File): ByteArray? =
+        diskStore.readBoundedFileBytes(file)
 
     private fun touchDiskFileIfStale(file: File) {
-        val now = nowMs()
-        if (now - file.lastModified() > LRU_TOUCH_THROTTLE_MS) {
-            runCatching { file.setLastModified(now) }
-        }
-    }
-
-    private fun stripFaviconSuffix(name: String): String? = when {
-        name.endsWith(EINK_FAVICON_SUFFIX) -> name.removeSuffix(EINK_FAVICON_SUFFIX)
-        name.endsWith(COLOR_FAVICON_SUFFIX) -> name.removeSuffix(COLOR_FAVICON_SUFFIX)
-        name.endsWith(FAIL_MARKER_SUFFIX) -> name.removeSuffix(FAIL_MARKER_SUFFIX)
-        else -> null
+        diskStore.touchDiskFileIfStale(file)
     }
 
     companion object {

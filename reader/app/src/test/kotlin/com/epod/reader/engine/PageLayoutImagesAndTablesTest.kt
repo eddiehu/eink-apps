@@ -12,9 +12,9 @@ import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.FixedMeasuredParagraph
 import com.epod.reader.testutil.FixedNewlineParagraphMeasurer
@@ -40,6 +40,32 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.roundToInt
+import com.epod.reader.engine.html.EmbedClassifier
+import com.epod.reader.engine.layout.AndroidStaticLayoutMeasurer
+import com.epod.reader.engine.layout.IMAGE_CAPTION_GAP_EM
+import com.epod.reader.engine.layout.LinkAccentSpan
+import com.epod.reader.engine.layout.PARAGRAPH_GAP_EM
+import com.epod.reader.engine.layout.PageLayoutEngine
+import com.epod.reader.engine.model.BlockTextStyle
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.EmbedCardMetrics
+import com.epod.reader.engine.model.EmbedKind
+import com.epod.reader.engine.model.FootnoteDefinition
+import com.epod.reader.engine.model.InlineBacklinkSpan
+import com.epod.reader.engine.model.InlineFootnoteSpan
+import com.epod.reader.engine.model.InlineLinkSpan
+import com.epod.reader.engine.model.MarginPreset
+import com.epod.reader.engine.model.MeasureRequest
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.PaginatedDocument
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.ReaderFontFamily
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TextSliceRole
+import com.epod.reader.engine.model.TocEntry
+import com.epod.reader.engine.model.charLength
+import com.epod.reader.engine.model.computeContentStamp
 
 
 class PageLayoutImagesAndTablesTest {

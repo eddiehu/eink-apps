@@ -63,6 +63,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.MutationTypes
+import com.epod.reader.data.db.OutboxMutationEntity
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.prefs.CompletedBookSession
+import com.epod.reader.data.prefs.ReadingSessionTracker
+import com.epod.reader.data.prefs.SessionCheckpointStore
+import com.epod.reader.data.sync.CatalogReconciler
+import com.epod.reader.data.sync.SetBookStatusMutationPayload
+import com.epod.reader.data.sync.SetFavoriteMutationPayload
 
 
 @OptIn(ExperimentalCoroutinesApi::class)

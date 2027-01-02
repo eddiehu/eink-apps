@@ -3,25 +3,20 @@ package com.epod.reader.backends.feedbin
 import com.epod.reader.backends.api.FeedBackend
 import com.epod.reader.backends.api.LaterBackend
 import com.epod.reader.backends.auth.AccountExtrasReader
-import com.epod.common.HtmlEntities
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.SyncCycleCache
-import com.epod.reader.backends.common.validateFeedSubscribeUrl
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BackendSyncResult
 import com.epod.reader.backends.model.BulkMutationOutcome
-import com.epod.reader.backends.model.DiscoveredFeed
 import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.FeedDirectorySnapshot
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedDocument
-import com.epod.reader.backends.model.NormalizedFeed
-import com.epod.reader.backends.model.NormalizedFeedFolder
 import com.epod.reader.backends.model.RemotePageBatch
 import com.epod.reader.backends.model.SaveUrlMetadata
 import com.epod.reader.backends.model.SavedRemoteDoc
@@ -29,10 +24,7 @@ import com.epod.reader.backends.model.SubscribeFeedResult
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import java.io.IOException
-import java.util.Locale
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.encodeToString
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal class FeedbinBackend(
     private val apiClient: FeedbinApiClient,
@@ -51,7 +43,7 @@ internal class FeedbinBackend(
         val subscriptions: List<FeedbinSubscriptionDto>,
         val subscribedFeedIds: Set<Long>,
         val subscribedByFeedId: Map<Long, FeedbinSubscriptionDto>,
-        val iconIndex: IconIndex,
+        val iconIndex: FeedbinIconIndex,
         val unreadIds: Set<Long>,
         val starredIds: Set<Long>,
     )
@@ -59,6 +51,10 @@ internal class FeedbinBackend(
     private val cycleCache = SyncCycleCache<CycleCacheKey, SharedAccountSnapshot>(
         maxEntries = MAX_CYCLE_CACHE_ENTRIES,
         sameScope = { existing, incoming -> existing.accountId == incoming.accountId },
+    )
+    private val directoryDelegate = FeedbinDirectoryAndManagementDelegate(
+        apiClient = apiClient,
+        readPagesFeedId = { accountId -> readAccountExtras(accountId).pagesFeedId },
     )
 
     fun feedCapabilities(): BackendCapabilities = FEED_CAPABILITIES
@@ -336,7 +332,7 @@ internal class FeedbinBackend(
                 if (!fetchedEntryIds.add(entry.id)) continue
                 if (entry.feedId !in subscribedByFeedId || entry.feedId == knownPagesFeedId) continue
                 mapped.add(
-                    mapFeedEntry(
+                    mapFeedbinFeedEntry(
                         entry = entry,
                         subscription = subscribedByFeedId[entry.feedId],
                         iconIndex = iconIndex,
@@ -476,7 +472,7 @@ internal class FeedbinBackend(
             null
         }
         val directorySnapshot = taggings?.let { resolvedTaggings ->
-            buildFeedDirectorySnapshot(
+            directoryDelegate.buildFeedDirectorySnapshot(
                 subscriptions = shared.subscriptions,
                 taggings = resolvedTaggings,
                 iconIndex = iconIndex,
@@ -577,7 +573,7 @@ internal class FeedbinBackend(
                 }
             }
             val normalized = entriesById.values.map { entry ->
-                mapPagesEntry(
+                mapFeedbinPagesEntry(
                     entry = entry,
                     iconIndex = iconIndex,
                     unreadIds = unreadIds,
@@ -635,7 +631,7 @@ internal class FeedbinBackend(
         }
 
         val normalized = entriesById.values.map { entry ->
-            mapPagesEntry(
+            mapFeedbinPagesEntry(
                 entry = entry,
                 iconIndex = iconIndex,
                 unreadIds = unreadIds,
@@ -722,14 +718,14 @@ internal class FeedbinBackend(
         val pagesFeedId = readAccountExtras(account.id).pagesFeedId
         val unreadIds = apiClient.listUnreadEntryIds(account).toHashSet()
         val starredIds = apiClient.listStarredEntryIds(account).toHashSet()
-        val iconIndex = buildIconIndex(apiClient.listIcons(account))
+        val iconIndex = buildFeedbinIconIndex(apiClient.listIcons(account))
 
         val page = apiClient.fetchEntriesPage(account, cursor)
         val items = page.entries
             .asSequence()
             .filter { entry -> pagesFeedId == null || entry.feedId == pagesFeedId }
             .map { entry ->
-                mapPagesEntry(
+                mapFeedbinPagesEntry(
                     entry = entry,
                     iconIndex = iconIndex,
                     unreadIds = unreadIds,
@@ -750,9 +746,9 @@ internal class FeedbinBackend(
     ): SavedRemoteDoc {
         val created = apiClient.createPage(account, url)
         persistPagesFeedId(account.id, created.feedId, isAuthoritative = true)
-        val mapped = mapPagesEntry(
+        val mapped = mapFeedbinPagesEntry(
             entry = created,
-            iconIndex = IconIndex.EMPTY,
+            iconIndex = FeedbinIconIndex.EMPTY,
             unreadIds = setOf(created.id),
             starredIds = emptySet(),
             includeHtmlContent = true,
@@ -864,7 +860,7 @@ internal class FeedbinBackend(
     ): NormalizedDocument? {
         val id = remoteId.trim().toLongOrNull() ?: return null
         val entry = apiClient.fetchEntry(account, id) ?: return null
-        return mapOnDemandEntry(entry, tabSlot)
+        return mapFeedbinOnDemandEntry(entry, tabSlot)
     }
 
     suspend fun fetchArticlesHtmlByIds(
@@ -877,38 +873,8 @@ internal class FeedbinBackend(
             .toList()
         if (numericIds.isEmpty()) return emptyList()
         return apiClient.fetchEntriesByIds(account, numericIds).mapNotNull { entry ->
-            mapOnDemandEntry(entry, TabSlot.FEED)
+            mapFeedbinOnDemandEntry(entry, TabSlot.FEED)
         }
-    }
-
-    private fun mapOnDemandEntry(
-        entry: FeedbinEntryDto,
-        tabSlot: TabSlot,
-    ): NormalizedDocument? {
-        val html = buildEntryHtml(entry) ?: return null
-        val location = if (tabSlot == TabSlot.FEED) {
-            NormalizedArticleLocation.FEED
-        } else {
-            NormalizedArticleLocation.LATER
-        }
-        val host = PlainTextSanitizer.sanitizeHttpUrl(entry.url)
-            ?.toHttpUrlOrNull()
-            ?.host
-            ?.removePrefix("www.")
-            ?.let(PlainTextSanitizer::sanitizeSourceName)
-            ?.takeIf { it.isNotEmpty() }
-        val fallbackSource = if (tabSlot == TabSlot.LATER) "Feedbin Pages" else "Feedbin"
-        return mapEntryToNormalized(
-            entry = entry,
-            tabSlot = tabSlot,
-            location = location,
-            sourceName = host ?: fallbackSource,
-            feedHomeUrl = null,
-            sourceIconUrl = null,
-            htmlContent = html,
-            isSeen = false,
-            isFavorite = false,
-        )
     }
 
     suspend fun fetchFullArticleHtml(
@@ -945,122 +911,6 @@ internal class FeedbinBackend(
         )
     }
 
-    private fun mapFeedEntry(
-        entry: FeedbinEntryDto,
-        subscription: FeedbinSubscriptionDto?,
-        iconIndex: IconIndex,
-        unreadIds: Set<Long>,
-        starredIds: Set<Long>,
-    ): NormalizedDocument {
-        val siteUrl = PlainTextSanitizer.sanitizeHttpUrl(subscription?.siteUrl)
-        val feedUrl = PlainTextSanitizer.sanitizeHttpUrl(subscription?.feedUrl)
-        val homeUrl = siteUrl ?: feedUrl
-        val iconUrl = iconIndex.resolveForUrls(siteUrl, feedUrl, entry.url)
-        val sourceName = PlainTextSanitizer.sanitizeSourceName(subscription?.title)
-            .ifEmpty {
-                homeUrl?.toHttpUrlOrNull()?.host?.removePrefix("www.")
-                    ?.let(PlainTextSanitizer::sanitizeSourceName).orEmpty()
-            }
-            .ifEmpty { "Feedbin" }
-        return mapEntryToNormalized(
-            entry = entry,
-            tabSlot = TabSlot.FEED,
-            location = NormalizedArticleLocation.FEED,
-            sourceName = sourceName,
-            feedHomeUrl = homeUrl,
-            sourceIconUrl = iconUrl,
-            htmlContent = buildEntryHtml(entry),
-            isSeen = entry.id !in unreadIds,
-            isFavorite = entry.id in starredIds,
-        )
-    }
-
-    private fun mapPagesEntry(
-        entry: FeedbinEntryDto,
-        iconIndex: IconIndex,
-        unreadIds: Set<Long>,
-        starredIds: Set<Long>,
-        includeHtmlContent: Boolean,
-    ): NormalizedDocument {
-        val cleanSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(entry.url)
-        val host = cleanSourceUrl?.toHttpUrlOrNull()?.host?.removePrefix("www.")
-        val sourceName = PlainTextSanitizer.sanitizeSourceName(host).ifEmpty { "Feedbin Pages" }
-        val isUnread = entry.id in unreadIds
-        val location = if (isUnread) NormalizedArticleLocation.LATER else NormalizedArticleLocation.ARCHIVE
-        val htmlContent = if (includeHtmlContent && location == NormalizedArticleLocation.LATER) {
-            buildEntryHtml(entry)
-        } else {
-            null
-        }
-        return mapEntryToNormalized(
-            entry = entry,
-            tabSlot = TabSlot.LATER,
-            location = location,
-            sourceName = sourceName,
-            feedHomeUrl = cleanSourceUrl?.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}" },
-            sourceIconUrl = iconIndex.resolveForUrls(cleanSourceUrl),
-            htmlContent = htmlContent,
-            isSeen = !isUnread,
-            isFavorite = entry.id in starredIds,
-        )
-    }
-
-    private fun mapEntryToNormalized(
-        entry: FeedbinEntryDto,
-        tabSlot: TabSlot,
-        location: NormalizedArticleLocation,
-        sourceName: String,
-        feedHomeUrl: String?,
-        sourceIconUrl: String?,
-        htmlContent: String?,
-        isSeen: Boolean,
-        isFavorite: Boolean,
-    ): NormalizedDocument {
-        val publishedMs = IsoTimestamps.parseEpochMs(entry.publishedIso)
-        val createdMs = IsoTimestamps.parseEpochMs(entry.createdAtIso)
-        val resolvedPublishedMs = publishedMs.takeIf { it > 0L } ?: createdMs
-        val resolvedAddedMs = createdMs.takeIf { it > 0L } ?: resolvedPublishedMs
-        val cleanTitle = PlainTextSanitizer.sanitizeTitle(entry.title).ifEmpty { "Untitled Article" }
-        val cleanAuthor = PlainTextSanitizer.sanitizeAuthor(entry.author)
-        val cleanSummary = PlainTextSanitizer.sanitizeSummary(entry.summary ?: entry.content)
-        val approxWords = PlainTextSanitizer.estimateWordCount(htmlContent ?: entry.summary ?: entry.content)
-        val readingMinutes = PlainTextSanitizer.estimateReadingMinutes(approxWords)
-        return NormalizedDocument(
-            remoteId = entry.id.toString(),
-            tabSlot = tabSlot,
-            location = location,
-            title = cleanTitle,
-            author = cleanAuthor,
-            sourceName = sourceName,
-            summary = cleanSummary,
-            wordCount = approxWords,
-            readingMinutes = readingMinutes,
-            coverUrl = null,
-            sourceUrl = PlainTextSanitizer.sanitizeHttpUrl(entry.url),
-            htmlContent = htmlContent,
-            isFullTextContent = false,
-            extractedContentUrl = PlainTextSanitizer.sanitizeHttpUrl(entry.extractedContentUrl),
-            isSeen = isSeen,
-            readingProgress = 0f,
-            isFavorite = isFavorite,
-            remoteUpdatedAtMs = maxOf(resolvedPublishedMs, resolvedAddedMs),
-            addedAtMs = resolvedAddedMs,
-            publishedAtMs = resolvedPublishedMs,
-            lastMovedAtMs = 0L,
-            opaqueTagsJson = "[]",
-            feedId = entry.feedId.toString(),
-            feedHomeUrl = feedHomeUrl,
-            sourceIconUrl = sourceIconUrl,
-        )
-    }
-
-    private fun buildEntryHtml(entry: FeedbinEntryDto): String? {
-        val content = entry.content?.takeIf { it.isNotBlank() }
-        if (content != null) return content
-        val summary = entry.summary?.takeIf { it.isNotBlank() } ?: return null
-        return "<p>${HtmlEntities.escape(summary)}</p>"
-    }
-
     private suspend fun getOrFetchSharedAccountSnapshot(
         account: AccountRecord,
         syncCycleId: String?,
@@ -1073,68 +923,23 @@ internal class FeedbinBackend(
         }
     }
 
-    suspend fun fetchFeedDirectory(account: AccountRecord): FeedDirectorySnapshot {
-        val knownPagesFeedId = readAccountExtras(account.id).pagesFeedId
-        val subscriptions = apiClient.listSubscriptions(account)
-        val iconIndex = buildIconIndex(apiClient.listIcons(account))
-        val taggings = apiClient.listTaggings(account)
-        return buildFeedDirectorySnapshot(
-            subscriptions = subscriptions,
-            taggings = taggings,
-            iconIndex = iconIndex,
-            pagesFeedId = knownPagesFeedId,
-        )
-    }
+    suspend fun fetchFeedDirectory(account: AccountRecord): FeedDirectorySnapshot =
+        directoryDelegate.fetchFeedDirectory(account)
 
     suspend fun subscribeFeed(
         account: AccountRecord,
         feedUrl: String,
         folderIds: List<String> = emptyList(),
         newFolderTitles: List<String> = emptyList(),
-    ): SubscribeFeedResult {
-        val result = apiClient.createSubscription(account, feedUrl)
-        return when (result) {
-            is FeedbinCreateSubscriptionResult.MultipleChoices -> {
-                val choices = result.choices.mapNotNull { choice ->
-                    val cleanUrl = validateFeedSubscribeUrl(choice.feedUrl) ?: return@mapNotNull null
-                    val title = PlainTextSanitizer.sanitizeSourceName(choice.title).ifBlank { cleanUrl }
-                    DiscoveredFeed(feedUrl = cleanUrl, title = title)
-                }.distinctBy { it.feedUrl }
-                SubscribeFeedResult.MultipleChoices(choices)
-            }
-            is FeedbinCreateSubscriptionResult.Created -> {
-                val sub = result.subscription
-                val desiredTags = (folderIds + newFolderTitles)
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .distinct()
-                for (tagName in desiredTags) {
-                    apiClient.createTagging(account = account, feedId = sub.feedId, name = tagName)
-                }
-                val snapshot = fetchFeedDirectory(account)
-                val normalizedFeed = snapshot.feeds.firstOrNull { it.feedId == sub.feedId.toString() }
-                    ?: NormalizedFeed(
-                        feedId = sub.feedId.toString(),
-                        subscriptionId = sub.id.toString(),
-                        title = PlainTextSanitizer.sanitizeSourceName(sub.title).ifBlank { "Feed" },
-                        feedUrl = PlainTextSanitizer.sanitizeHttpUrl(sub.feedUrl),
-                        homeUrl = PlainTextSanitizer.sanitizeHttpUrl(sub.siteUrl),
-                        folderIds = desiredTags,
-                    )
-                SubscribeFeedResult.Subscribed(feed = normalizedFeed, directorySnapshot = snapshot)
-            }
-        }
-    }
+    ): SubscribeFeedResult =
+        directoryDelegate.subscribeFeed(account, feedUrl, folderIds, newFolderTitles)
 
     suspend fun unsubscribeFeed(
         account: AccountRecord,
         feedId: String,
         subscriptionId: String? = null,
-    ): FeedDirectorySnapshot {
-        val resolvedSubId = resolveSubscriptionId(account, feedId, subscriptionId)
-        apiClient.deleteSubscription(account, resolvedSubId)
-        return fetchFeedDirectory(account)
-    }
+    ): FeedDirectorySnapshot =
+        directoryDelegate.unsubscribeFeed(account, feedId, subscriptionId)
 
     suspend fun updateFeed(
         account: AccountRecord,
@@ -1143,118 +948,27 @@ internal class FeedbinBackend(
         newTitle: String? = null,
         targetFolderIds: List<String>? = null,
         newFolderTitles: List<String> = emptyList(),
-    ): FeedDirectorySnapshot {
-        val numericFeedId = feedId.trim().toLongOrNull()
-            ?: throw BackendException.PermanentProtocol(400, "Invalid Feedbin feed ID.")
-        val cleanTitle = newTitle?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleanTitle != null) {
-            val resolvedSubId = resolveSubscriptionId(account, feedId, subscriptionId)
-            apiClient.updateSubscriptionTitle(account, resolvedSubId, cleanTitle)
-        }
-        if (targetFolderIds != null || newFolderTitles.isNotEmpty()) {
-            val desiredTags = (targetFolderIds.orEmpty() + newFolderTitles)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .toCollection(LinkedHashSet())
-            val existingTaggings = apiClient.listTaggings(account).filter { it.feedId == numericFeedId }
-            val existingNames = existingTaggings.mapTo(HashSet()) { it.name.trim() }
-            for (tagging in existingTaggings) {
-                if (tagging.name.trim() !in desiredTags) {
-                    apiClient.deleteTagging(account, tagging.id)
-                }
-            }
-            for (tagName in desiredTags) {
-                if (tagName !in existingNames) {
-                    apiClient.createTagging(account, numericFeedId, tagName)
-                }
-            }
-        }
-        return fetchFeedDirectory(account)
-    }
+    ): FeedDirectorySnapshot =
+        directoryDelegate.updateFeed(account, feedId, subscriptionId, newTitle, targetFolderIds, newFolderTitles)
 
     suspend fun renameFolder(
         account: AccountRecord,
         folderId: String,
         newTitle: String,
-    ): FeedDirectorySnapshot {
-        val oldName = folderId.trim()
-        val cleanNew = newTitle.trim()
-        if (oldName.isEmpty() || cleanNew.isEmpty()) {
-            throw BackendException.PermanentProtocol(400, "Folder name cannot be empty.")
-        }
-        if (oldName != cleanNew) {
-            apiClient.renameTag(account = account, oldName = oldName, newName = cleanNew)
-        }
-        return fetchFeedDirectory(account)
-    }
+    ): FeedDirectorySnapshot =
+        directoryDelegate.renameFolder(account, folderId, newTitle)
 
     suspend fun deleteFolder(
         account: AccountRecord,
         folderId: String,
-    ): FeedDirectorySnapshot {
-        val name = folderId.trim()
-        if (name.isEmpty()) {
-            throw BackendException.PermanentProtocol(400, "Invalid folder name.")
-        }
-        apiClient.deleteTag(account = account, name = name)
-        return fetchFeedDirectory(account)
-    }
-
-    private suspend fun resolveSubscriptionId(
-        account: AccountRecord,
-        feedId: String,
-        subscriptionId: String?,
-    ): Long {
-        subscriptionId?.trim()?.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
-        val numericFeedId = feedId.trim().toLongOrNull()
-            ?: throw BackendException.PermanentProtocol(400, "Invalid Feedbin feed ID.")
-        val sub = apiClient.listSubscriptions(account).firstOrNull { it.feedId == numericFeedId }
-            ?: throw BackendException.PermanentProtocol(404, "Feedbin subscription not found.")
-        return sub.id
-    }
-
-    private fun buildFeedDirectorySnapshot(
-        subscriptions: List<FeedbinSubscriptionDto>,
-        taggings: List<FeedbinTaggingDto>,
-        iconIndex: IconIndex,
-        pagesFeedId: Long?,
-    ): FeedDirectorySnapshot {
-        val visibleSubs = subscriptions.filter { it.feedId != pagesFeedId }
-        val visibleFeedIds = visibleSubs.mapTo(HashSet(visibleSubs.size)) { it.feedId }
-        val tagsByFeedId = HashMap<Long, LinkedHashSet<String>>()
-        val folderNames = LinkedHashSet<String>()
-        for (tagging in taggings) {
-            if (tagging.feedId !in visibleFeedIds) continue
-            val cleanName = tagging.name.trim()
-            if (cleanName.isEmpty()) continue
-            folderNames.add(cleanName)
-            tagsByFeedId.getOrPut(tagging.feedId) { LinkedHashSet() }.add(cleanName)
-        }
-        val folders = folderNames.map { name ->
-            NormalizedFeedFolder(folderId = name, title = name)
-        }
-        val feeds = visibleSubs.map { sub ->
-            val feedUrl = PlainTextSanitizer.sanitizeHttpUrl(sub.feedUrl)
-            val homeUrl = PlainTextSanitizer.sanitizeHttpUrl(sub.siteUrl)
-            val title = PlainTextSanitizer.sanitizeSourceName(sub.title).ifBlank { "Feed" }
-            NormalizedFeed(
-                feedId = sub.feedId.toString(),
-                subscriptionId = sub.id.toString(),
-                title = title,
-                feedUrl = feedUrl,
-                homeUrl = homeUrl,
-                iconUrl = iconIndex.resolveForUrls(homeUrl, feedUrl),
-                folderIds = tagsByFeedId[sub.feedId]?.toList().orEmpty(),
-            )
-        }
-        return FeedDirectorySnapshot(folders = folders, feeds = feeds)
-    }
+    ): FeedDirectorySnapshot =
+        directoryDelegate.deleteFolder(account, folderId)
 
     private suspend fun fetchSharedAccountSnapshot(account: AccountRecord): SharedAccountSnapshot {
         val subscriptions = apiClient.listSubscriptions(account)
         val subscribedFeedIds = subscriptions.mapTo(HashSet(subscriptions.size)) { it.feedId }
         val subscribedByFeedId = subscriptions.associateBy { it.feedId }
-        val iconIndex = buildIconIndex(apiClient.listIcons(account))
+        val iconIndex = buildFeedbinIconIndex(apiClient.listIcons(account))
         val unreadIds = apiClient.listUnreadEntryIds(account).toHashSet()
         val starredIds = apiClient.listStarredEntryIds(account).toHashSet()
         return SharedAccountSnapshot(
@@ -1364,66 +1078,6 @@ internal class FeedbinBackend(
                 starredFloorId = starredFloorId,
             ),
         )
-    }
-
-    private fun isFeedbinPagesFeed(feed: FeedbinFeedDto): Boolean {
-        val feedUrl = feed.feedUrl?.trim()
-        val siteUrl = feed.siteUrl?.trim()
-        if (isFeedbinPagesUrl(feedUrl) || isFeedbinPagesUrl(siteUrl)) {
-            return true
-        }
-        if (!feed.title?.trim().equals("Pages", ignoreCase = true)) {
-            return false
-        }
-        val host = (feedUrl ?: siteUrl)?.toHttpUrlOrNull()?.host?.lowercase(Locale.US)
-        return host == null ||
-            host == "feedbin.com" ||
-            host.endsWith(".feedbin.com") ||
-            host == "localhost" ||
-            host == "127.0.0.1"
-    }
-
-    private fun isFeedbinPagesUrl(rawUrl: String?): Boolean {
-        val parsed = rawUrl?.toHttpUrlOrNull() ?: return false
-        val host = parsed.host.lowercase(Locale.US)
-        val isFeedbinHost = host == "feedbin.com" ||
-            host.endsWith(".feedbin.com") ||
-            host == "localhost" ||
-            host == "127.0.0.1"
-        return isFeedbinHost && parsed.encodedPath.contains("/pages", ignoreCase = true)
-    }
-
-    private class IconIndex(
-        private val byExactHost: Map<String, String>,
-        private val byBareHost: Map<String, String>,
-    ) {
-        fun resolveForUrls(vararg urls: String?): String? {
-            for (rawUrl in urls) {
-                val host = rawUrl?.toHttpUrlOrNull()?.host?.trim()?.lowercase(Locale.US) ?: continue
-                byExactHost[host]?.let { return it }
-                val bare = host.removePrefix("www.")
-                byBareHost[bare]?.let { return it }
-            }
-            return null
-        }
-
-        companion object {
-            val EMPTY = IconIndex(emptyMap(), emptyMap())
-        }
-    }
-
-    private fun buildIconIndex(icons: List<FeedbinIconDto>): IconIndex {
-        if (icons.isEmpty()) return IconIndex.EMPTY
-        val exact = LinkedHashMap<String, String>(icons.size)
-        val bare = LinkedHashMap<String, String>(icons.size)
-        for (icon in icons) {
-            val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(icon.url) ?: continue
-            val host = icon.host.trim().lowercase(Locale.US)
-            if (host.isEmpty()) continue
-            exact.putIfAbsent(host, cleanUrl)
-            bare.putIfAbsent(host.removePrefix("www."), cleanUrl)
-        }
-        return IconIndex(exact, bare)
     }
 
     companion object {

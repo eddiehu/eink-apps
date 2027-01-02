@@ -40,9 +40,9 @@ import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.paginateItemsByHeight
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
-import com.epod.reader.engine.XRayBookIndexStatus
-import com.epod.reader.engine.XRayEntityCard
-import com.epod.reader.engine.XRayLocalSearch
+import com.epod.reader.engine.xray.XRayBookIndexStatus
+import com.epod.reader.engine.xray.XRayEntityCard
+import com.epod.reader.engine.xray.XRayLocalSearch
 import com.epod.reader.ui.XRayUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest

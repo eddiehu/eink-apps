@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.sync
 
 import com.epod.reader.backends.api.BackendRegistry
 import com.epod.reader.backends.api.capabilitiesFor
@@ -25,6 +25,16 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonNames
+import com.epod.reader.data.content.ContentDownloadManager
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.MutationTypes
+import com.epod.reader.data.db.OutboxDao
+import com.epod.reader.data.db.OutboxMutationEntity
+import com.epod.reader.data.db.ReaderDocumentDao
+import com.epod.reader.data.prefs.AppPreferences
+import com.epod.reader.data.prefs.CompletedBookSession
+import com.epod.reader.data.prefs.ReadingSessionTracker
 
 @Serializable
 internal data class ProgressMutationPayload(

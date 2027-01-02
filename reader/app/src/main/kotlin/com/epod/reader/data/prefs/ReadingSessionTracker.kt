@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.prefs
 
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.SharedJson
@@ -7,6 +7,8 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonNames
+import com.epod.reader.data.db.ReadingSessionHistoryDao
+import com.epod.reader.data.db.ReadingSessionHistoryEntity
 
 interface SessionCheckpointStore {
     fun load(): String?

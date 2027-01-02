@@ -1,7 +1,8 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.model
 
 import com.epod.reader.backends.common.resolveExternalHttpUrl
 import java.util.Locale
+import com.epod.reader.engine.layout.PageLayoutEngine
 
 enum class InlineStyle {
     BOLD,

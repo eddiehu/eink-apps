@@ -14,6 +14,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.epod.reader.data.prefs.AndroidCredentialKeyValueStore
+import com.epod.reader.data.prefs.AndroidLegacyReadwiseMigrationSource
+import com.epod.reader.data.prefs.SharedPrefsAppPreferences
+import com.epod.reader.data.xray.AndroidXRayCredentialStore
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)

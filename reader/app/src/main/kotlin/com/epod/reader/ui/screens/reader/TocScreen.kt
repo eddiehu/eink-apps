@@ -37,8 +37,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.epod.reader.engine.ParsedDocument
-import com.epod.reader.engine.TocEntry
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.TocEntry
 import com.epod.eink.ui.components.EInkBackButton
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDivider

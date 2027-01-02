@@ -12,9 +12,9 @@ import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.FixedMeasuredParagraph
 import com.epod.reader.testutil.FixedNewlineParagraphMeasurer
@@ -40,6 +40,20 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.roundToInt
+import com.epod.reader.engine.layout.PageLayoutEngine
+import com.epod.reader.engine.model.DisplayConfigBucket
+import com.epod.reader.engine.model.DisplayCutoutInsets
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.MarginPreset
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.PaginatedDocument
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.ReaderFontFamily
+import com.epod.reader.engine.model.ReaderFooterMetricMode
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RenderedPage
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TocEntry
 
 
 class PageLayoutDualPaneAndAnchorsTest {

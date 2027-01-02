@@ -6,7 +6,7 @@ import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.ResolvedTabBackend
+import com.epod.reader.data.content.ResolvedTabBackend
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.FakeAssetDownloader
 import com.epod.reader.testutil.FakeFeedBackend
@@ -29,6 +29,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.engine.epub.EpubCssParser
+import com.epod.reader.engine.html.HtmlBlockParser
+import com.epod.reader.engine.html.HtmlFootnoteExtractor
+import com.epod.reader.engine.model.AnchorPosition
+import com.epod.reader.engine.model.CssFontStyle
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.InlineLinkSpan
+import com.epod.reader.engine.model.InlineStyle
+import com.epod.reader.engine.model.InlineStyleSpan
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.RichText
 
 
 class HtmlSanitizerAndBlockParserTest {
@@ -284,8 +295,8 @@ class HtmlSanitizerAndBlockParserTest {
         val tempDir = tempFolder.newFolder("cdm_header_chars_test")
         val downloader = FakeAssetDownloader()
         val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao()
-        val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
-        val dm = com.epod.reader.data.ContentDownloadManager(
+        val artwork = com.epod.reader.data.content.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
+        val dm = com.epod.reader.data.content.ContentDownloadManager(
             filesRootDir = File(tempDir, "files"),
             cacheRootDir = File(tempDir, "cache"),
             assetDownloader = downloader,
@@ -297,10 +308,10 @@ class HtmlSanitizerAndBlockParserTest {
         val htmlFile = File(tempDir, "zero_char_count.html").apply {
             writeText("<p>$bodyText</p>")
         }
-        val doc = com.epod.reader.data.ReaderDocumentEntity(
+        val doc = com.epod.reader.data.db.ReaderDocumentEntity(
             id = "art_zero_chars",
-            kind = com.epod.reader.data.DocumentKinds.ARTICLE,
-            location = com.epod.reader.data.DocumentLocations.FEED,
+            kind = com.epod.reader.data.db.DocumentKinds.ARTICLE,
+            location = com.epod.reader.data.db.DocumentLocations.FEED,
             title = "First Open Article",
             sourceName = "Journal",
             charCount = 0,
@@ -352,8 +363,8 @@ class HtmlSanitizerAndBlockParserTest {
         val tempDir = tempFolder.newFolder("cdm_links_test")
         val downloader = FakeAssetDownloader()
         val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao()
-        val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
-        val dm = com.epod.reader.data.ContentDownloadManager(
+        val artwork = com.epod.reader.data.content.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
+        val dm = com.epod.reader.data.content.ContentDownloadManager(
             filesRootDir = File(tempDir, "files"),
             cacheRootDir = File(tempDir, "cache"),
             assetDownloader = downloader,
@@ -364,10 +375,10 @@ class HtmlSanitizerAndBlockParserTest {
         val htmlFile = File(tempDir, "linked_article.html").apply {
             writeText("<p>Visit <a href=\"/docs\">docs</a>.</p>")
         }
-        val doc = com.epod.reader.data.ReaderDocumentEntity(
+        val doc = com.epod.reader.data.db.ReaderDocumentEntity(
             id = "art_src_url",
-            kind = com.epod.reader.data.DocumentKinds.ARTICLE,
-            location = com.epod.reader.data.DocumentLocations.LATER,
+            kind = com.epod.reader.data.db.DocumentKinds.ARTICLE,
+            location = com.epod.reader.data.db.DocumentLocations.LATER,
             title = "Linked Article",
             sourceName = "Example",
             sourceUrl = "https://example.com/posts/1",

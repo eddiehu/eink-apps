@@ -27,10 +27,10 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.engine.model.ReaderFormatting
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.ReaderShareSheetState
 import com.epod.reader.ui.components.tryShareArticleUrl

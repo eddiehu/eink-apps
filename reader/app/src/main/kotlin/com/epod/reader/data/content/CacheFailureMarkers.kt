@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.content
 
 import com.epod.eink.storage.SafeKey
 import java.io.File

@@ -1,15 +1,15 @@
 package com.epod.reader.ui
 
 import com.epod.eink.system.NetworkMonitor
-import com.epod.reader.data.AndroidXRayCredentialStore
-import com.epod.reader.data.AppPreferences
-import com.epod.reader.data.XRayIndexRepository
-import com.epod.reader.data.XRayModelCatalog
-import com.epod.reader.data.XRayModelPresetKind
-import com.epod.reader.data.XRayThinkingLevel
-import com.epod.reader.data.redactApiKey
-import com.epod.reader.data.validateGeminiApiKey
-import com.epod.reader.data.validateGeminiModelId
+import com.epod.reader.data.xray.AndroidXRayCredentialStore
+import com.epod.reader.data.prefs.AppPreferences
+import com.epod.reader.data.xray.XRayIndexRepository
+import com.epod.reader.data.xray.XRayModelCatalog
+import com.epod.reader.data.xray.XRayModelPresetKind
+import com.epod.reader.data.xray.XRayThinkingLevel
+import com.epod.reader.data.xray.redactApiKey
+import com.epod.reader.data.xray.validateGeminiApiKey
+import com.epod.reader.data.xray.validateGeminiModelId
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher

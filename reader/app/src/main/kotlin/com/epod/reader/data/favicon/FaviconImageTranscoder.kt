@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.favicon
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory

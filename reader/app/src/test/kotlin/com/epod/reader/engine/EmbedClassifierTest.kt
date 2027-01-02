@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.engine.html.EmbedClassifier
+import com.epod.reader.engine.model.EmbedKind
 
 class EmbedClassifierTest {
 

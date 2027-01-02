@@ -1,16 +1,16 @@
-package com.epod.reader.data
+package com.epod.reader.data.xray
 
 import com.epod.eink.system.NetworkMonitor
-import com.epod.reader.engine.EpubParser
-import com.epod.reader.engine.ParsedDocument
-import com.epod.reader.engine.XRayBlockChunk
-import com.epod.reader.engine.XRayBookIndexStatus
-import com.epod.reader.engine.XRayChunker
-import com.epod.reader.engine.XRayEntityCard
-import com.epod.reader.engine.XRayIndexingEstimate
-import com.epod.reader.engine.XRayLocalSearch
-import com.epod.reader.engine.XRayMentionExcerpt
-import com.epod.reader.engine.XRayRecapSnapshot
+import com.epod.reader.engine.epub.EpubParser
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.xray.XRayBlockChunk
+import com.epod.reader.engine.xray.XRayBookIndexStatus
+import com.epod.reader.engine.xray.XRayChunker
+import com.epod.reader.engine.xray.XRayEntityCard
+import com.epod.reader.engine.xray.XRayIndexingEstimate
+import com.epod.reader.engine.xray.XRayLocalSearch
+import com.epod.reader.engine.xray.XRayMentionExcerpt
+import com.epod.reader.engine.xray.XRayRecapSnapshot
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.concurrent.ConcurrentHashMap
@@ -26,6 +26,17 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.epod.reader.data.content.ContentDownloadManager
+import com.epod.reader.data.db.ReaderDocumentDao
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.db.ReadingSessionHistoryDao
+import com.epod.reader.data.db.XRayAliasMergeRow
+import com.epod.reader.data.db.XRayBlockEntity
+import com.epod.reader.data.db.XRayBookStateEntity
+import com.epod.reader.data.db.XRayDao
+import com.epod.reader.data.prefs.AppPreferences
+import com.epod.reader.data.prefs.CompletedBookSession
+import com.epod.reader.data.prefs.persistCompletedBookSessionHistory
 
 sealed interface XRayEnqueueResult {
     data class Queued(val state: XRayBookStateEntity) : XRayEnqueueResult

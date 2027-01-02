@@ -1,8 +1,10 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.html
 
 import com.epod.reader.backends.common.resolveExternalHttpUrl
 import java.net.URI
 import java.util.Locale
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.EmbedKind
 
 data class SocialPermalink(
     val kind: EmbedKind,

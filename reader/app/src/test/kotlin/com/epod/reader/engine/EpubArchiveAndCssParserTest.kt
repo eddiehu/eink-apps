@@ -6,7 +6,7 @@ import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.ResolvedTabBackend
+import com.epod.reader.data.content.ResolvedTabBackend
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.FakeAssetDownloader
 import com.epod.reader.testutil.FakeFeedBackend
@@ -29,6 +29,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.engine.epub.EpubCssParser
+import com.epod.reader.engine.epub.EpubCssStylesheet
+import com.epod.reader.engine.epub.EpubParser
+import com.epod.reader.engine.epub.EpubRemoteOpfSniffer
+import com.epod.reader.engine.epub.EpubSeriesMetadata
+import com.epod.reader.engine.epub.ZipEntryIndex
+import com.epod.reader.engine.html.HtmlBlockParser
+import com.epod.reader.engine.layout.AndroidStaticLayoutMeasurer
+import com.epod.reader.engine.model.BlockTextAlign
+import com.epod.reader.engine.model.CssFontStyle
+import com.epod.reader.engine.model.CssFontWeight
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.ImageUnavailableReason
+import com.epod.reader.engine.model.InlineStyle
+import com.epod.reader.engine.model.charLength
+import com.epod.reader.engine.xray.XRayChunker
 
 
 class EpubArchiveAndCssParserTest {
@@ -369,7 +385,7 @@ class EpubArchiveAndCssParserTest {
         assertTrue(imgs[2].isAnimated)
 
         // Transcoding via MonochromeArtworkRepository keeps animated siblings while deleting static source
-        val repo = com.epod.reader.data.MonochromeArtworkRepository(
+        val repo = com.epod.reader.data.content.MonochromeArtworkRepository(
             coversDir = File(tempDir, "covers"),
             assetDownloader = FakeAssetDownloader(),
         )

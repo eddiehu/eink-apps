@@ -4,17 +4,17 @@ Multi-backend RSS, Read-Later & EPUB e-reader depending on `:core-eink` (`core-e
 
 ## Map (`reader/app/src/main/kotlin/com/epod/reader/`)
 - Root: `ReaderApplication`, `AppContainer` (DI + async prewarm), `MainActivity`, `baseline-prof.txt`.
-- `data/db/`: Room v14 schema, DAOs, Feed directory & Book library organizers (`ReaderDatabase`, `ReaderDaos`).
-- `data/prefs/`: App preferences, encrypted credentials, legacy Readwise migration, pace/session trackers (`AppPreferences`).
-- `data/sync/`: Multi-tab sync, outbox flush, catalog reconciler, feed management, JobServices (`SyncCoordinator`, `SyncOutboxProcessor`, `FeedManagementDelegate`).
-- `data/content/`: HTML/EPUB downloaders, inline/viewer image caches, URL validation, monochrome artwork repo (`ContentDownloadManager`, `ViewerHighResImageCache`).
-- `data/favicon/`: Favicon resolution, ICO decoder, transcoder, disk cache (`FaviconCacheRepository`).
-- `data/xray/`: Gemini X-Ray client, encrypted key store, retry executor, rolling book indexer & JobService (`GeminiXRayLlmClient`, `XRayBookIndexer`, `XRayIndexRepository`).
+- `data/db/` (`data.db`): Room v14 schema, DAOs, Feed directory & Book library organizers (`ReaderDatabase`, `ReaderDaos`).
+- `data/prefs/`: Sub-interfaces (`ReaderFormattingPreferences`, `FeedNavigationPreferences`, `BookLibraryPreferences`, `XRayPreferences`) behind `AppPreferences`, credentials, legacy Readwise migration, pace/session trackers (`data.prefs`).
+- `data/sync/`: Multi-tab sync, integrity/cleanup helper, article & book/account mutation delegates, outbox flush, catalog reconciler, feed management, JobServices (`SyncCoordinator`, `SyncMutationDelegate`, `SyncOutboxProcessor`, `FeedManagementDelegate`).
+- `data/content/`: HTML/EPUB downloaders, `ArticleHtmlPersistenceHelper`, inline/prefetch/animated/viewer caches (`ContentDownloadManager`, `ArticleInlineImageDownloader`, `RssFeedImagePrefetcher`, `AnimatedMediaCache`, `ViewerHighResImageCache`), monochrome artwork repo.
+- `data/favicon/`: Favicon resolution, ICO decoder, transcoder, disk store & cache (`FaviconCacheRepository`, `FaviconDiskStore`).
+- `data/xray/`: Gemini X-Ray client + prompt/schema & parser helpers, encrypted key store, retry executor, rolling book indexer & JobService (`GeminiXRayLlmClient`, `XRayBookIndexer`, `XRayIndexRepository`).
 - `engine/model/`: Document blocks, page layout models, formatting config (`DocModels`, `PageLayoutModels`, `ReaderFormatting`).
-- `engine/html/`: Tokenizer, HTML block parser, CSS cascade, footnotes, social embeds, GIF frame extractor (`HtmlBlockParseSession`, `HtmlFootnoteExtractor`).
-- `engine/epub/`: Streaming ZIP/OPF/TOC/CSS/SVG EPUB parser & remote OPF sniffer (`EpubParser`, `EpubXmlLite`).
-- `engine/table/`: HTML table parser + inline and viewer table layout engines (`HtmlTableParser`, `TableLayoutEngine`).
-- `engine/layout/`: Native `StaticLayout` measurer, pagination engine, span hit-testing, tall-image gutter detector (`PageLayoutEngine`, `AndroidStaticLayoutMeasurer`).
+- `engine/html/`: Tokenizer, HTML block parser (`HtmlBlockParseSession` + media/social, table-bridge, inline-text helpers), CSS cascade, footnotes, social embeds, GIF frame extractor.
+- `engine/epub/`: Streaming ZIP/OPF/TOC/CSS/SVG EPUB parser (`EpubParser`, `EpubOpfAndTocParser`, `EpubStylesheetAndSvgHelper`, `EpubXmlLite`) & remote OPF sniffer.
+- `engine/table/`: HTML table parser (`HtmlTableParser`, `HtmlTableCellAndMatrixHelper`) + grid/stacked inline & viewer engines (`TableLayoutEngine`, `TableGridLayoutEngine`, `TableStackedCardLayoutEngine`).
+- `engine/layout/`: `StaticLayout` measurer (`AndroidStaticLayoutMeasurer`, `StaticLayoutSpannableBuilder`), pagination (`PageLayoutEngine`, `PageImageLayoutHelper`, `PageEmbedLayoutHelper`), span hit-testing, gutter detector.
 - `engine/xray/`: X-Ray domain models, deterministic chapter chunker, local search, word hit-tester (`XRayChunker`, `XRayLocalSearch`).
 - `ui/`: `ReaderViewModel` and domain helpers (document open, feeds, books, X-Ray, accounts, hardware keys, sessions).
 - `ui/components/`: Canvas icons, favicon badges, formatters, table/embed canvases (`ReaderIcons`, `ReaderTableCanvas`).

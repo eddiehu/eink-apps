@@ -1,10 +1,10 @@
 package com.epod.reader.ui
 
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.FeedDirectoryOrganizer
-import com.epod.reader.data.FeedSortOrder
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.data.db.FeedDirectoryOrganizer
+import com.epod.reader.data.db.FeedSortOrder
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.sync.SyncCoordinator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart

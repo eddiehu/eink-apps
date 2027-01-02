@@ -48,6 +48,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.data.content.DeviceScreenMetricsPx
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.sync.RssOfflineCacheConfig
+import com.epod.reader.data.sync.SyncCoordinator
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SyncCoordinatorRssOfflineCacheTest {

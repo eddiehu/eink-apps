@@ -5,6 +5,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.PublisherBlockStyle
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TocEntry
+import com.epod.reader.engine.model.charLength
+import com.epod.reader.engine.xray.XRayChunker
 
 class XRayChunkerTest {
 

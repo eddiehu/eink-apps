@@ -1,12 +1,12 @@
 package com.epod.reader.ui.components
 
 import androidx.compose.runtime.Immutable
-import com.epod.reader.data.BookStatus
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.ReadingPaceTracker
-import com.epod.reader.data.StorageStats
-import com.epod.reader.engine.PaginatedDocument
-import com.epod.reader.engine.ReaderFooterMetricMode
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.prefs.ReadingPaceTracker
+import com.epod.reader.data.content.StorageStats
+import com.epod.reader.engine.model.PaginatedDocument
+import com.epod.reader.engine.model.ReaderFooterMetricMode
 import com.epod.reader.ui.FeedFilter
 import java.time.Instant
 import java.time.LocalDate

@@ -1,7 +1,15 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.table
 
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+import com.epod.reader.engine.layout.PageBuilder
+import com.epod.reader.engine.model.BlockAlignment
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.ParagraphMeasurer
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RelativeRectPx
+import com.epod.reader.engine.model.RenderedTableRow
+import com.epod.reader.engine.model.TableColumnAlign
 
 internal data class TableViewerPageSlice(
     val visibleColumns: List<Int>,

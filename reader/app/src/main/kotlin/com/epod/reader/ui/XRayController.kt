@@ -1,13 +1,13 @@
 package com.epod.reader.ui
 
 import com.epod.eink.system.NetworkMonitor
-import com.epod.reader.data.AndroidXRayCredentialStore
-import com.epod.reader.data.AppPreferences
-import com.epod.reader.data.XRayIndexRepository
-import com.epod.reader.data.XRayModelPresetKind
-import com.epod.reader.data.XRayThinkingLevel
-import com.epod.reader.engine.PageWordHit
-import com.epod.reader.engine.XRayEntityCard
+import com.epod.reader.data.xray.AndroidXRayCredentialStore
+import com.epod.reader.data.prefs.AppPreferences
+import com.epod.reader.data.xray.XRayIndexRepository
+import com.epod.reader.data.xray.XRayModelPresetKind
+import com.epod.reader.data.xray.XRayThinkingLevel
+import com.epod.reader.engine.xray.PageWordHit
+import com.epod.reader.engine.xray.XRayEntityCard
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

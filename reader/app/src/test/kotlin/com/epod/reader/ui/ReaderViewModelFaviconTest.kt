@@ -8,11 +8,11 @@ import com.epod.reader.backends.common.sha256Hex
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.FaviconCacheRepository
-import com.epod.reader.data.FaviconImageTranscoder
-import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.favicon.FaviconCacheRepository
+import com.epod.reader.data.favicon.FaviconImageTranscoder
+import com.epod.reader.data.db.ReaderDocumentEntity
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.FakeAssetDownloader
 import com.epod.eink.testutil.FakeNetworkMonitor

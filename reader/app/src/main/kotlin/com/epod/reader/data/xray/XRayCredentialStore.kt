@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.xray
 
 import android.content.Context
 import android.content.SharedPreferences

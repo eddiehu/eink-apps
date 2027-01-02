@@ -1,6 +1,6 @@
 package com.epod.reader.ui.screens
 
-import com.epod.reader.data.BookViewMode
+import com.epod.reader.data.db.BookViewMode
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.FAVICON_BADGE_SIZE_DP_VALUE
 

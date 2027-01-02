@@ -1,6 +1,6 @@
-package com.epod.reader.data
+package com.epod.reader.data.xray
 
-import com.epod.reader.engine.XRayEntityCategory
+import com.epod.reader.engine.xray.XRayEntityCategory
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale

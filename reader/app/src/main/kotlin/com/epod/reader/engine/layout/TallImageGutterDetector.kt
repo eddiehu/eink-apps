@@ -1,10 +1,10 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.layout
 
 import android.graphics.Bitmap
 import com.epod.eink.artwork.ImageHeaderSniffer
 import com.epod.eink.artwork.MonochromeArtworkCache
 import com.epod.eink.artwork.MonochromeLuminanceConverter
-import com.epod.reader.data.MonochromeArtworkRepository
+import com.epod.reader.data.content.MonochromeArtworkRepository
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.ceil
