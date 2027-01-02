@@ -2,7 +2,9 @@ package com.epod.eink.artwork
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import java.io.ByteArrayOutputStream
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -113,11 +115,12 @@ class MonochromeLuminanceConverterRobolectricTest {
         val stripHeight = 1600
         val stripBmp = Bitmap.createBitmap(stripWidth, stripHeight, Bitmap.Config.ARGB_8888)
         // Top half black (0..799), bottom half white (800..1599)
-        for (y in 0 until stripHeight) {
-            val c = if (y < 800) Color.BLACK else Color.WHITE
-            for (x in 0 until stripWidth) {
-                stripBmp.setPixel(x, y, c)
-            }
+        Canvas(stripBmp).apply {
+            val paint = Paint()
+            paint.color = Color.BLACK
+            drawRect(0f, 0f, stripWidth.toFloat(), 800f, paint)
+            paint.color = Color.WHITE
+            drawRect(0f, 800f, stripWidth.toFloat(), stripHeight.toFloat(), paint)
         }
         val stripOut = ByteArrayOutputStream()
         assertTrue(stripBmp.compress(Bitmap.CompressFormat.PNG, 100, stripOut))
@@ -230,11 +233,12 @@ class MonochromeLuminanceConverterRobolectricTest {
         //    and decodeRegionRgb565 still returns valid bounded strips
         val tallHeight = 2600
         val tallBmp = Bitmap.createBitmap(stripWidth, tallHeight, Bitmap.Config.ARGB_8888)
-        for (y in 0 until tallHeight) {
-            val c = if (y < 1300) Color.BLACK else Color.WHITE
-            for (x in 0 until stripWidth) {
-                tallBmp.setPixel(x, y, c)
-            }
+        Canvas(tallBmp).apply {
+            val paint = Paint()
+            paint.color = Color.BLACK
+            drawRect(0f, 0f, stripWidth.toFloat(), 1300f, paint)
+            paint.color = Color.WHITE
+            drawRect(0f, 1300f, stripWidth.toFloat(), tallHeight.toFloat(), paint)
         }
         val tallOut = ByteArrayOutputStream()
         assertTrue(tallBmp.compress(Bitmap.CompressFormat.PNG, 100, tallOut))

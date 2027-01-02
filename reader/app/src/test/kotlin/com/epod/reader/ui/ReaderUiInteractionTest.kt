@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -48,6 +49,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.components.EInkPickerHost
+import com.epod.eink.ui.components.LocalEInkRouteActive
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
@@ -99,6 +101,7 @@ import com.epod.reader.ui.screens.ReaderBottomStatusStrip
 import com.epod.reader.ui.screens.ReaderFootnoteBox
 import com.epod.reader.ui.screens.ReaderFootnoteReturnPill
 import com.epod.reader.ui.screens.ReaderImageAltBox
+import com.epod.reader.ui.screens.ReaderLinkActionSheet
 import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.ReaderTableViewerSheet
 import com.epod.reader.ui.screens.ReaderTopOverlayBar
@@ -2562,5 +2565,70 @@ class ReaderUiInteractionTest {
         composeRule.waitForIdle()
         assertEquals(PublisherStyleOptions.ALL_ON, formatting.publisherStyles)
         composeRule.onNodeWithContentDescription("Image sizing").assertIsOn()
+    }
+
+    @Test
+    fun `ReaderImageAltBox and ReaderLinkActionSheet do not intercept Back when LocalEInkRouteActive is false`() {
+        var routeActive by mutableStateOf(false)
+        var showLinkSheet by mutableStateOf(false)
+        var altDismisses = 0
+        var linkDismisses = 0
+        var outerBacks = 0
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = false) {
+                BackHandler(enabled = true) { outerBacks++ }
+                CompositionLocalProvider(LocalEInkRouteActive provides routeActive) {
+                    if (!showLinkSheet) {
+                        ReaderImageAltBox(
+                            imageAlt = ImageAltText(primary = "Panel hover text"),
+                            formatting = ReaderFormatting(),
+                            readingFontSelection = EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID),
+                            userFonts = emptyList(),
+                            onDismiss = { altDismisses++ },
+                        )
+                    } else {
+                        ReaderLinkActionSheet(
+                            url = "https://example.com/article",
+                            onSaveToLater = {},
+                            onOpenInBrowser = {},
+                            onDismiss = { linkDismisses++ },
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. ReaderImageAltBox inactive route: Back falls through to outer handler
+        composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        composeRule.waitForIdle()
+        assertEquals(0, altDismisses)
+        assertEquals(1, outerBacks)
+
+        // Active route: Back dismisses ReaderImageAltBox
+        routeActive = true
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        composeRule.waitForIdle()
+        assertEquals(1, altDismisses)
+        assertEquals(1, outerBacks)
+
+        // 2. ReaderLinkActionSheet inactive route: Back falls through to outer handler
+        routeActive = false
+        showLinkSheet = true
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        composeRule.waitForIdle()
+        assertEquals(0, linkDismisses)
+        assertEquals(2, outerBacks)
+
+        // Active route: Back dismisses ReaderLinkActionSheet
+        routeActive = true
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        composeRule.waitForIdle()
+        assertEquals(1, linkDismisses)
+        assertEquals(2, outerBacks)
     }
 }

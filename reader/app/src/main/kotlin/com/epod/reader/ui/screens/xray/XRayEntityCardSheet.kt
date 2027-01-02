@@ -63,6 +63,7 @@ import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkPagerBar
 import com.epod.eink.ui.components.EInkSheetHandle
+import com.epod.eink.ui.components.LocalEInkRouteActive
 import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.computePagerBarReserveDp
@@ -1088,7 +1089,7 @@ internal fun XRayCellularConfirmDialog(
     val colors = EInkTheme.colors
     val style = EInkTheme.style
     val latestOnCancel by rememberUpdatedState(onCancel)
-    BackHandler(enabled = true) { latestOnCancel() }
+    BackHandler(enabled = LocalEInkRouteActive.current) { latestOnCancel() }
 
     Box(
         modifier = modifier

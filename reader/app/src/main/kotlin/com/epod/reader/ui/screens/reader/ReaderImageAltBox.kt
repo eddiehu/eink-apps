@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.CloseCrossGlyph
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.LocalEInkRouteActive
 import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
@@ -80,7 +81,7 @@ internal fun ReaderImageAltBox(
     }
     val latestOnDismiss by rememberUpdatedState(onDismiss)
 
-    BackHandler(enabled = true) { latestOnDismiss() }
+    BackHandler(enabled = LocalEInkRouteActive.current) { latestOnDismiss() }
 
     val resolvedReadingFont = remember(readingFontSelection.fontId, userFonts) {
         EInkFontCatalog.resolveSelectableOrFallback(

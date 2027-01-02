@@ -1,21 +1,16 @@
 package com.epod.camera.camera
 
-import android.app.Application
 import android.hardware.camera2.CameraMetadata
-import android.view.Surface
 import com.epod.camera.model.FlashMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
 class KompaktCameraControllerTest {
 
     @Test
@@ -105,20 +100,71 @@ class KompaktCameraControllerTest {
     }
 
     @Test
-    fun `computePreviewTransform handles rotations 0 90 180 270 and zero-size guard`() {
-        assertTrue(CameraConfigResolver.computePreviewTransform(0, 480, 640, 480, Surface.ROTATION_0).isIdentity)
-        assertTrue(CameraConfigResolver.computePreviewTransform(320, 0, 640, 480, Surface.ROTATION_90).isIdentity)
-        assertTrue(CameraConfigResolver.computePreviewTransform(320, 426, 0, 480, Surface.ROTATION_0).isIdentity)
+    fun `ManagedImageReader closes immediately when idle and blocks subsequent leases`() {
+        var readerCloseCount = 0
+        val managed = ManagedImageReader("reader") { readerCloseCount++ }
 
-        for (rot in listOf(Surface.ROTATION_0, Surface.ROTATION_90, Surface.ROTATION_180, Surface.ROTATION_270)) {
-            val matrix = CameraConfigResolver.computePreviewTransform(320, 426, 640, 480, rot)
-            val values = FloatArray(9)
-            matrix.getValues(values)
-            assertTrue("Non-finite matrix values for rotation=$rot", values.all { it.isFinite() })
-            if (rot == Surface.ROTATION_180) {
-                assertTrue("Expected negative scale on ROTATION_180", values[android.graphics.Matrix.MSCALE_X] < 0f)
+        assertFalse(managed.isClosed)
+        assertEquals(0, managed.activeImageCount)
+
+        managed.requestClose()
+        assertTrue(managed.isClosed)
+        assertEquals(1, readerCloseCount)
+
+        // Repeated close is idempotent and new leases are refused
+        managed.requestClose()
+        assertEquals(1, readerCloseCount)
+        assertFalse(managed.tryAcquireLease())
+    }
+
+    @Test
+    fun `ManagedImageReader defers reader close until last active image finishes`() {
+        val events = mutableListOf<String>()
+        val managed = ManagedImageReader("reader") { events.add("closeReader") }
+
+        assertTrue(managed.tryAcquireLease())
+        assertTrue(managed.tryAcquireLease())
+        assertEquals(2, managed.activeImageCount)
+
+        managed.requestClose()
+        assertFalse(managed.isClosed)
+        assertTrue(events.isEmpty())
+        assertFalse(managed.tryAcquireLease())
+
+        managed.releaseImage { events.add("closeImage1") }
+        assertFalse(managed.isClosed)
+        assertEquals(1, managed.activeImageCount)
+        assertEquals(listOf("closeImage1"), events)
+
+        managed.releaseImage { events.add("closeImage2") }
+        assertTrue(managed.isClosed)
+        assertEquals(0, managed.activeImageCount)
+        assertEquals(listOf("closeImage1", "closeImage2", "closeReader"), events)
+
+        // Subsequent close calls remain idempotent
+        managed.requestClose()
+        assertEquals(listOf("closeImage1", "closeImage2", "closeReader"), events)
+    }
+
+    @Test
+    fun `runStillCaptureResult rethrows CancellationException and wraps other Throwables`() = runTest {
+        var onErrorCalled = 0
+        try {
+            runStillCaptureResult<String>(onError = { onErrorCalled++ }) {
+                throw CancellationException("caller cancelled")
             }
+            fail("Expected CancellationException to propagate")
+        } catch (e: CancellationException) {
+            assertEquals("caller cancelled", e.message)
         }
+        assertEquals(0, onErrorCalled)
+
+        val failure = runStillCaptureResult<String>(onError = { onErrorCalled++ }) {
+            throw IllegalStateException("camera hardware error")
+        }
+        assertTrue(failure.isFailure)
+        assertEquals("camera hardware error", failure.exceptionOrNull()?.message)
+        assertEquals(1, onErrorCalled)
     }
 
     @Test

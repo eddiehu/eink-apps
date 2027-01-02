@@ -18,6 +18,7 @@ public final class WirelessAdbPolicyTest {
         testSelectDisplayIpPriority();
         testFilterNonClatIpv4();
         testFormatEndpointAndCopyable();
+        testResolveSlotWatchdogLifecycle();
         System.out.println("ALL " + passed + " WIRELESS ADB POLICY TESTS PASSED");
     }
 
@@ -229,6 +230,39 @@ public final class WirelessAdbPolicyTest {
         assertTrue(!WirelessAdbPolicy.isCopyableEndpoint("192.168.1.50", 0), "port 0 not copyable");
         assertTrue(!WirelessAdbPolicy.isCopyableEndpoint("", 37455), "empty ip not copyable");
         assertTrue(!WirelessAdbPolicy.isCopyableEndpoint(null, 37455), "null ip not copyable");
+    }
+
+    private static void testResolveSlotWatchdogLifecycle() {
+        assertEquals(10_000L, WirelessAdbPolicy.RESOLVE_WATCHDOG_TIMEOUT_MS, "watchdog timeout is 10s");
+
+        WirelessAdbPolicy.ResolveSlotState slot = new WirelessAdbPolicy.ResolveSlotState();
+        assertTrue(slot.isIdle(), "starts idle");
+        assertEquals(0L, slot.inFlightToken(), "initial token is 0");
+
+        // Normal begin -> complete flow; late watchdog for same token is ignored
+        long t1 = slot.beginResolve();
+        assertTrue(!slot.isIdle(), "slot busy during resolve");
+        assertEquals(1L, t1, "first token is 1");
+        assertTrue(slot.completeResolve(t1), "matching complete succeeds");
+        assertTrue(slot.isIdle(), "idle after complete");
+        assertTrue(!slot.onWatchdogTimeout(t1), "watchdog after complete is ignored");
+
+        // Dropped callback -> watchdog unwedges slot; late callback for old token cannot clobber next resolve
+        long t2 = slot.beginResolve();
+        assertEquals(2L, t2, "tokens are strictly monotonic");
+        assertTrue(!slot.completeResolve(t1), "stale complete ignored while t2 active");
+        assertTrue(!slot.onWatchdogTimeout(t1), "stale watchdog ignored while t2 active");
+        assertTrue(slot.onWatchdogTimeout(t2), "matching watchdog unwedges t2");
+        assertTrue(slot.isIdle(), "idle after watchdog timeout");
+
+        // Next resolve begins cleanly after watchdog reset; late callback for t2 is rejected
+        long t3 = slot.beginResolve();
+        assertEquals(3L, t3, "third token is 3");
+        assertTrue(!slot.completeResolve(t2), "late t2 callback ignored while t3 in flight");
+        assertTrue(!slot.onWatchdogTimeout(t2), "duplicate t2 watchdog ignored while t3 in flight");
+        assertEquals(t3, slot.inFlightToken(), "t3 remains active");
+        assertTrue(slot.completeResolve(t3), "t3 completes cleanly");
+        assertTrue(slot.isIdle(), "idle after t3 complete");
     }
 
     private static void assertTrue(boolean cond, String msg) {

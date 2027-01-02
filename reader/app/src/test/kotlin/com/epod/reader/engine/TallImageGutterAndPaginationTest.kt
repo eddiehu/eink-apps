@@ -1,5 +1,6 @@
 package com.epod.reader.engine
 
+import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.epod.reader.testutil.DeterministicTestMeasurer
@@ -539,7 +540,7 @@ class TallImageGutterAndPaginationTest {
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34])
+@Config(sdk = [34], application = Application::class)
 class AndroidImageGutterResolverRobolectricTest {
 
     @get:Rule

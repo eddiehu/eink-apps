@@ -3,6 +3,9 @@ package com.epod.reader.ui
 import android.app.Application
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,6 +54,7 @@ import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
 import androidx.compose.ui.platform.testTag
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkPickerHost
+import com.epod.eink.ui.components.LocalEInkRouteActive
 import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.reader.backends.model.TabSlot
@@ -117,6 +121,7 @@ import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.ReaderTopOverlayBar
 import com.epod.reader.ui.screens.SettingsScreen
 import com.epod.reader.ui.screens.WordLookupSheet
+import com.epod.reader.ui.screens.XRayCellularConfirmDialog
 import com.epod.reader.ui.screens.XRayConfigScreen
 import com.epod.reader.ui.screens.XRayEntityCardSheet
 import com.epod.reader.ui.screens.XRayScreen
@@ -1801,5 +1806,41 @@ class XRayUiInteractionTest {
         composeRule.onNodeWithContentDescription("ring_min").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("ring_half").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("ring_full").assertIsDisplayed()
+    }
+
+    @Test
+    fun `XRayCellularConfirmDialog does not intercept Back when LocalEInkRouteActive is false`() {
+        var routeActive by mutableStateOf(false)
+        var dialogCancels = 0
+        var outerBacks = 0
+        var backDispatcher: OnBackPressedDispatcher? = null
+
+        composeRule.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                BackHandler(enabled = true) { outerBacks++ }
+                CompositionLocalProvider(LocalEInkRouteActive provides routeActive) {
+                    XRayCellularConfirmDialog(
+                        onUseCellular = {},
+                        onQueueWifiOnly = {},
+                        onCancel = { dialogCancels++ },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        assertNotNull(backDispatcher)
+
+        composeRule.runOnIdle { backDispatcher!!.onBackPressed() }
+        composeRule.waitForIdle()
+        assertEquals(0, dialogCancels)
+        assertEquals(1, outerBacks)
+
+        routeActive = true
+        composeRule.waitForIdle()
+        composeRule.runOnIdle { backDispatcher!!.onBackPressed() }
+        composeRule.waitForIdle()
+        assertEquals(1, dialogCancels)
+        assertEquals(1, outerBacks)
     }
 }

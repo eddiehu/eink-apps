@@ -8,12 +8,14 @@ on:
       - 'camera/**'
       - 'core-eink/**'
       - 'core-common/**'
+      - 'gradle/**'
       - '.github/workflows/camera-ci.yml'
   pull_request:
     paths:
       - 'camera/**'
       - 'core-eink/**'
       - 'core-common/**'
+      - 'gradle/**'
       - '.github/workflows/camera-ci.yml'
 
 concurrency:

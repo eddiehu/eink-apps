@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkSheetHandle
+import com.epod.eink.ui.components.LocalEInkRouteActive
 import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -47,7 +48,7 @@ internal fun ReaderLinkActionSheet(
     val style = EInkTheme.style
     val uiSpacing = rememberResponsiveUiSpacing()
     val latestOnDismiss by rememberUpdatedState(onDismiss)
-    BackHandler(enabled = true) { latestOnDismiss() }
+    BackHandler(enabled = LocalEInkRouteActive.current) { latestOnDismiss() }
 
     Box(
         modifier = modifier

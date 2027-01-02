@@ -289,7 +289,7 @@ fun ViewfinderScreen(
                     modifier = Modifier
                         .size(frameW, frameH)
                         .background(Color.Black)
-                        .border(1.dp, Color.White.copy(alpha = 0.25f)),
+                        .border(1.dp, if (style.isTonal) Color.White.copy(alpha = 0.25f) else Color.White),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (permissionState == CameraPermissionState.GRANTED) {

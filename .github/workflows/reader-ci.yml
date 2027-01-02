@@ -8,12 +8,14 @@ on:
       - 'reader/**'
       - 'core-eink/**'
       - 'core-common/**'
+      - 'gradle/**'
       - '.github/workflows/reader-ci.yml'
   pull_request:
     paths:
       - 'reader/**'
       - 'core-eink/**'
       - 'core-common/**'
+      - 'gradle/**'
       - '.github/workflows/reader-ci.yml'
 
 concurrency:

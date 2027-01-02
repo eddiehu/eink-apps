@@ -6,9 +6,10 @@ Minimal, high-contrast Android apps engineered for **Mudita Kompakt** (4.3" Cart
 
 | App | Package | Status | Summary |
 | :--- | :--- | :--- | :--- |
+| [`core-common/`](./core-common/) | `com.epod.common` | Active | Pure-JVM shared security & parsing library (SSRF/host guards, bounded response reader, HTML entities, URL redactor) |
 | [`core-eink/`](./core-eink/) | `com.epod.eink` | Active | Shared composite Android library (E-Ink theme, primitives, glyphs, Settings/Dev Settings scaffolds, security, storage, monochrome artwork) |
 | [`podcasts/`](./podcasts/) | `com.epod.podcasts` | Active | Pocket Casts Up Next queue player with auto-downloads, Media3 background audio, and 3-tier chapters/show notes |
-| [`reader/`](./reader/) | `com.epod.reader` | Active | Multi-backend RSS, Read-Later & Books e-reader (Readwise, Feedbin v2, Google Reader API) with native `StaticLayout` pagination, EPUB support, and reading telemetry |
+| [`reader/`](./reader/) | `com.epod.reader` | Active | Multi-backend RSS, Read-Later & Books e-reader (Readwise, Feedbin v2, Google Reader API, Miniflux) with native `StaticLayout` pagination, EPUB support, Gemini X-Ray book indexing, and reading telemetry |
 | [`camera/`](./camera/) | `com.epod.camera` | Active | Point-and-shoot film-simulation camera (5 stocks, instant raw queue, GLES 3.0 / tiled CPU LUT development to `DCIM/Film/`, paged E-Ink gallery) |
 | [`kompakt-utilities/`](./kompakt-utilities/) | `com.epod.utilities` | Active | Zero-dependency (~112 KB APK) Kompakt companion: File Transfer (Wi-Fi / hotspot QR + Text Drop), Quick Brightness (`1–255` long-press Back sheet), Screen Sleep (`60s–10m` lock overlay), Wi-Fi Sleep, and Notification Log |
 | [`music/`](./music/) | `com.epod.music` | Planned | Lightweight streaming music player placeholder |
@@ -34,9 +35,9 @@ Minimal, high-contrast Android apps engineered for **Mudita Kompakt** (4.3" Cart
 ./reader/scripts/publish-release.sh [version]
 ./kompakt-utilities/scripts/publish-release.sh [version]
 
-# Run unit tests and Android lint locally
-(cd core-eink && ./gradlew testDebugUnitTest lintDebug)
-(cd podcasts && ./gradlew testDebugUnitTest lintDebug)
-(cd reader && ./gradlew testDebugUnitTest lintDebug)
-(cd camera && ./gradlew testDebugUnitTest lintDebug)
+# Run unit tests, Android lint, and Roborazzi screenshots locally
+./scripts/verify.sh core-eink
+./scripts/verify.sh reader --unit --lint --screenshots
+./scripts/verify.sh all
+./scripts/check-docs.sh
 ```

@@ -1,7 +1,3 @@
-import java.util.Properties
-
-import java.time.Duration
-
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -11,149 +7,19 @@ plugins {
     alias(libs.plugins.roborazzi)
 }
 
-val robolectricJar14 by configurations.creating
-val robolectricJar15 by configurations.creating
-val robolectricJarsDir = layout.buildDirectory.dir("robolectric-jars")
-val testTmpDir = layout.buildDirectory.dir("test-tmp")
-val syncRobolectricSdkJars by tasks.registering(Sync::class) {
-    from(robolectricJar14, robolectricJar15)
-    into(robolectricJarsDir)
-}
-
-val isRoborazziRun = gradle.startParameter.taskNames.any {
-    it.contains("roborazzi", ignoreCase = true)
-} || project.hasProperty("roborazzi.test.record")
-    || project.hasProperty("roborazzi.test.verify")
-    || project.hasProperty("roborazzi.test.compare")
-
-roborazzi {
-    outputDir.set(layout.projectDirectory.dir("src/test/screenshots"))
-}
-
-val epodVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1001
-val epodVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "v1"
-
-val keystorePropertiesFile = rootProject.file("keystore.properties")
-val keystoreProperties = Properties().apply {
-    if (keystorePropertiesFile.exists()) {
-        keystorePropertiesFile.inputStream().use { load(it) }
-    }
-}
-
-val signingStoreFilePath = keystoreProperties.getProperty("storeFile")?.takeIf { it.isNotBlank() }
-    ?: System.getenv("EPOD_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
-val signingStorePassword = keystoreProperties.getProperty("storePassword")?.takeIf { it.isNotBlank() }
-    ?: System.getenv("EPOD_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
-val signingKeyAlias = keystoreProperties.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
-    ?: System.getenv("EPOD_KEY_ALIAS")?.takeIf { it.isNotBlank() }
-val signingKeyPassword = keystoreProperties.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
-    ?: System.getenv("EPOD_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
-
-val resolvedStoreFile = signingStoreFilePath?.let { rootProject.file(it) }
-val hasEpodSigningConfig = resolvedStoreFile != null &&
-    resolvedStoreFile.exists() &&
-    signingStorePassword != null &&
-    signingKeyAlias != null &&
-    signingKeyPassword != null
+apply(from = "../../gradle/epod-android-app.gradle")
 
 android {
     namespace = "com.epod.podcasts"
-    compileSdk = 34
 
     defaultConfig {
         applicationId = "com.epod.podcasts"
-        minSdk = 28
-        targetSdk = 34
-        versionCode = epodVersionCode
-        versionName = epodVersionName
-
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    }
-
-    if (hasEpodSigningConfig) {
-        signingConfigs {
-            create("epod") {
-                storeFile = resolvedStoreFile
-                storePassword = signingStorePassword
-                keyAlias = signingKeyAlias
-                keyPassword = signingKeyPassword
-            }
-        }
-    }
-
-    buildTypes {
-        release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-            )
-            if (hasEpodSigningConfig) {
-                signingConfig = signingConfigs.getByName("epod")
-            }
-        }
-        debug {
-            isMinifyEnabled = false
-            if (hasEpodSigningConfig) {
-                signingConfig = signingConfigs.getByName("epod")
-            }
-        }
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
-    buildFeatures {
-        compose = true
-        buildConfig = false
-    }
-
-    testOptions {
-        unitTests {
-            isReturnDefaultValues = true
-            isIncludeAndroidResources = true
-            all { test ->
-                val tmpDirFile = testTmpDir.get().asFile
-                test.doFirst { tmpDirFile.mkdirs() }
-                test.systemProperty("java.io.tmpdir", tmpDirFile.absolutePath)
-                test.environment("TMPDIR", tmpDirFile.absolutePath)
-                test.dependsOn(syncRobolectricSdkJars)
-                test.maxHeapSize = "1536m"
-                test.systemProperty("robolectric.offline", "true")
-                test.systemProperty("robolectric.dependency.dir", robolectricJarsDir.get().asFile.absolutePath)
-                if (isRoborazziRun) {
-                    test.filter {
-                        includeTestsMatching("com.epod.*.screenshot.*")
-                        isFailOnNoMatchingTests = false
-                    }
-                    test.maxParallelForks = 1
-                } else {
-                    test.filter {
-                        excludeTestsMatching("com.epod.*.screenshot.*")
-                        isFailOnNoMatchingTests = false
-                    }
-                }
-            }
-        }
     }
 
     sourceSets {
         getByName("test") {
             java.srcDir("../../core-eink/test-sqlite/kotlin")
             java.srcDir("../../core-eink/test-shared/kotlin")
-        }
-    }
-
-    packaging {
-        resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
 }
@@ -197,9 +63,6 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 
-    robolectricJar14(libs.robolectric.android.all14)
-    robolectricJar15(libs.robolectric.android.all15)
-
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
@@ -212,8 +75,4 @@ dependencies {
     testImplementation(libs.roborazzi)
     testImplementation(libs.roborazzi.compose)
     testImplementation(libs.roborazzi.junit.rule)
-}
-
-tasks.withType<Test>().configureEach {
-    timeout.set(Duration.ofMinutes(if (isRoborazziRun) 5 else 2))
 }

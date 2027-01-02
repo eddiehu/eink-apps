@@ -198,9 +198,9 @@ final class WirelessAdbEndpointMonitor {
         private int activeDiscoveryGen = 0;
 
         // Monotonic resolve token guarding single-slot NsdManager.resolveService;
-        // non-zero means a platform resolve call is still in flight.
-        private long resolveTokenSeq = 0L;
-        private long inFlightResolveToken = 0L;
+        // non-zero means a platform resolve call is still in flight (guarded by 10 s watchdog).
+        private final WirelessAdbPolicy.ResolveSlotState resolveSlot = new WirelessAdbPolicy.ResolveSlotState();
+        private Runnable inFlightResolveWatchdog = null;
         private boolean retryPending = false;
 
         private NsdManager nsdManager;
@@ -590,10 +590,17 @@ final class WirelessAdbEndpointMonitor {
             }
         }
 
+        private void cancelInFlightResolveWatchdog() {
+            if (inFlightResolveWatchdog != null) {
+                mainHandler.removeCallbacks(inFlightResolveWatchdog);
+                inFlightResolveWatchdog = null;
+            }
+        }
+
         private void drainResolveQueue() {
             if (!coreActive
                     || !discoveryActive
-                    || inFlightResolveToken != 0L
+                    || !resolveSlot.isIdle()
                     || retryPending
                     || resolveQueue.isEmpty()
                     || nsdManager == null) {
@@ -603,18 +610,36 @@ final class WirelessAdbEndpointMonitor {
             if (next == null) {
                 return;
             }
-            final long token = ++resolveTokenSeq;
-            inFlightResolveToken = token;
+            final long token = resolveSlot.beginResolve();
             final int gen = activeDiscoveryGen;
+            final Runnable watchdog = new Runnable() {
+                @Override
+                public void run() {
+                    if (!resolveSlot.onWatchdogTimeout(token)) {
+                        return;
+                    }
+                    if (inFlightResolveWatchdog == this) {
+                        inFlightResolveWatchdog = null;
+                    }
+                    Log.w(TAG, "NSD resolveService timed out after "
+                            + WirelessAdbPolicy.RESOLVE_WATCHDOG_TIMEOUT_MS + " ms (token=" + token + ")");
+                    if (coreActive && discoveryActive) {
+                        drainResolveQueue();
+                    }
+                }
+            };
+            cancelInFlightResolveWatchdog();
+            inFlightResolveWatchdog = watchdog;
+            mainHandler.postDelayed(watchdog, WirelessAdbPolicy.RESOLVE_WATCHDOG_TIMEOUT_MS);
             try {
                 nsdManager.resolveService(next.info, new NsdManager.ResolveListener() {
                     @Override
                     public void onResolveFailed(NsdServiceInfo serviceInfo, int errorCode) {
                         mainHandler.post(() -> {
-                            if (token != inFlightResolveToken) {
+                            if (!resolveSlot.completeResolve(token)) {
                                 return;
                             }
-                            inFlightResolveToken = 0L;
+                            cancelInFlightResolveWatchdog();
                             if (!coreActive || !discoveryActive) {
                                 return;
                             }
@@ -634,10 +659,10 @@ final class WirelessAdbEndpointMonitor {
                     @Override
                     public void onServiceResolved(NsdServiceInfo serviceInfo) {
                         mainHandler.post(() -> {
-                            if (token != inFlightResolveToken) {
+                            if (!resolveSlot.completeResolve(token)) {
                                 return;
                             }
-                            inFlightResolveToken = 0L;
+                            cancelInFlightResolveWatchdog();
                             if (!coreActive || !discoveryActive) {
                                 return;
                             }
@@ -682,8 +707,8 @@ final class WirelessAdbEndpointMonitor {
                 });
             } catch (RuntimeException e) {
                 Log.w(TAG, "NSD resolveService failed", e);
-                if (inFlightResolveToken == token) {
-                    inFlightResolveToken = 0L;
+                if (resolveSlot.completeResolve(token)) {
+                    cancelInFlightResolveWatchdog();
                 }
                 drainResolveQueue();
             }

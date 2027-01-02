@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -92,7 +93,7 @@ class KompaktCameraController(
     @Volatile private var cameraHandler: Handler? = null
     @Volatile private var cameraDevice: CameraDevice? = null
     @Volatile private var captureSession: CameraCaptureSession? = null
-    @Volatile private var imageReader: ImageReader? = null
+    @Volatile private var managedImageReader: ManagedImageReader<ImageReader>? = null
     @Volatile private var previewSurface: Surface? = null
     @Volatile private var currentParams: CaptureParams = CaptureParams(
         stock = FilmStock.DEFAULT,
@@ -301,8 +302,9 @@ class KompaktCameraController(
         captureSession = null
         runCatching { cameraDevice?.close() }
         cameraDevice = null
-        runCatching { imageReader?.close() }
-        imageReader = null
+        val reader = managedImageReader
+        managedImageReader = null
+        reader?.requestClose()
         runCatching { previewSurface?.release() }
         previewSurface = null
     }
@@ -313,26 +315,33 @@ class KompaktCameraController(
             closeResourcesInternal()
             return
         }
-        var reader: ImageReader? = null
+        var managedReader: ManagedImageReader<ImageReader>? = null
         var surface: Surface? = null
         try {
-            reader = ImageReader.newInstance(
+            val reader = ImageReader.newInstance(
                 captureSize.width,
                 captureSize.height,
                 ImageFormat.YUV_420_888,
                 IMAGE_READER_MAX_IMAGES,
             )
+            val managed = ManagedImageReader(reader) { it.close() }
+            managedReader = managed
             reader.setOnImageAvailableListener(
                 { r ->
-                    val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                    if (!managed.tryAcquireLease()) return@setOnImageAvailableListener
+                    val img = runCatching { r.acquireLatestImage() }.getOrNull()
+                    if (img == null) {
+                        managed.releaseImage()
+                        return@setOnImageAvailableListener
+                    }
                     val deferred = pendingCaptureImage.getAndSet(null)
                     if (deferred == null || !deferred.complete(img)) {
-                        runCatching { img.close() }
+                        managed.releaseImage { img.close() }
                     }
                 },
                 handler,
             )
-            imageReader = reader
+            managedImageReader = managed
             surface = Surface(surfaceTexture)
             previewSurface = surface
 
@@ -358,7 +367,7 @@ class KompaktCameraController(
                                 _stateFlow.value = CameraState.CLOSED
                             }
                         } else {
-                            runCatching { reader?.close() }
+                            managed.requestClose()
                             runCatching { surface?.release() }
                         }
                     }
@@ -366,7 +375,7 @@ class KompaktCameraController(
                 handler,
             )
         } catch (t: Throwable) {
-            if (imageReader !== reader) runCatching { reader?.close() }
+            if (managedImageReader !== managedReader) managedReader?.requestClose()
             if (previewSurface !== surface) runCatching { surface?.release() }
             if (cameraDevice === device || generation.get() == gen) {
                 closeResourcesInternal()
@@ -429,7 +438,7 @@ class KompaktCameraController(
         val gen = generation.get()
         val device = cameraDevice ?: return Result.failure(IllegalStateException("Camera not open"))
         val session = captureSession ?: return Result.failure(IllegalStateException("Session not ready"))
-        val reader = imageReader ?: return Result.failure(IllegalStateException("ImageReader not ready"))
+        val managedReader = managedImageReader ?: return Result.failure(IllegalStateException("ImageReader not ready"))
         val surface = previewSurface ?: return Result.failure(IllegalStateException("Preview surface missing"))
         val handler = cameraHandler ?: return Result.failure(IllegalStateException("Camera handler missing"))
 
@@ -437,186 +446,192 @@ class KompaktCameraController(
             return Result.failure(IllegalStateException("Camera busy (${_stateFlow.value})"))
         }
 
+        var capturedImage: Image? = null
         try {
-            val needsPrecapture = CameraConfigResolver.needsAePrecapture(params.flashMode, hasFlashUnit)
-            var capturedImage: Image? = null
-            var capturedResult: TotalCaptureResult? = null
+            return runStillCaptureResult(
+                onError = { t -> Log.w(TAG, "captureStill failed: ${t.message}") },
+            ) {
+                val needsPrecapture = CameraConfigResolver.needsAePrecapture(params.flashMode, hasFlashUnit)
+                var capturedResult: TotalCaptureResult? = null
 
-            runCaptureLockSequence(
-                isFixedFocus = fixedFocus,
-                needsAePrecapture = needsPrecapture,
-                ops = object : CaptureSequenceOps {
-                    override suspend fun awaitAfLock(): Boolean =
-                        triggerSingleAndWait(
-                            device = device,
-                            session = session,
-                            surface = surface,
-                            handler = handler,
-                            params = params,
-                            configure = { builder ->
-                                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
-                            },
-                            isReady = { result ->
-                                val af = result.get(CaptureResult.CONTROL_AF_STATE)
-                                af == null ||
-                                    af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
-                                    af == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED ||
-                                    af == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
-                            },
-                        )
+                runCaptureLockSequence(
+                    isFixedFocus = fixedFocus,
+                    needsAePrecapture = needsPrecapture,
+                    ops = object : CaptureSequenceOps {
+                        override suspend fun awaitAfLock(): Boolean =
+                            triggerSingleAndWait(
+                                device = device,
+                                session = session,
+                                surface = surface,
+                                handler = handler,
+                                params = params,
+                                configure = { builder ->
+                                    builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                                },
+                                isReady = { result ->
+                                    val af = result.get(CaptureResult.CONTROL_AF_STATE)
+                                    af == null ||
+                                        af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                                        af == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED ||
+                                        af == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
+                                },
+                            )
 
-                    override suspend fun awaitAePrecapture(): Boolean =
-                        triggerSingleAndWait(
-                            device = device,
-                            session = session,
-                            surface = surface,
-                            handler = handler,
-                            params = params,
-                            configure = { builder ->
-                                builder.set(
-                                    CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
-                                    CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START,
-                                )
-                            },
-                            isReady = { result ->
-                                val ae = result.get(CaptureResult.CONTROL_AE_STATE)
-                                ae == null ||
-                                    ae == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
-                                    ae == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ||
-                                    ae == CaptureResult.CONTROL_AE_STATE_LOCKED
-                            },
-                        )
+                        override suspend fun awaitAePrecapture(): Boolean =
+                            triggerSingleAndWait(
+                                device = device,
+                                session = session,
+                                surface = surface,
+                                handler = handler,
+                                params = params,
+                                configure = { builder ->
+                                    builder.set(
+                                        CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
+                                        CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START,
+                                    )
+                                },
+                                isReady = { result ->
+                                    val ae = result.get(CaptureResult.CONTROL_AE_STATE)
+                                    ae == null ||
+                                        ae == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                                        ae == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ||
+                                        ae == CaptureResult.CONTROL_AE_STATE_LOCKED
+                                },
+                            )
 
-                    override suspend fun cancelAfTrigger() {
-                        if (generation.get() != gen) return
-                        val cancelBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-                        cancelBuilder.addTarget(surface)
-                        cancelBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
-                        cancelBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_FAST)
-                        applyCommonExposureAndWb(cancelBuilder, params)
-                        session.capture(cancelBuilder.build(), null, handler)
-                    }
-                },
-                onLocked = {
-                    if (generation.get() != gen) {
-                        throw IllegalStateException("Camera closed during capture")
-                    }
-                    val imageDeferred = CompletableDeferred<Image>()
-                    pendingCaptureImage.getAndSet(imageDeferred)?.cancel()
-                    val resultDeferred = CompletableDeferred<TotalCaptureResult>()
-
-                    val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-                    stillBuilder.addTarget(reader.surface)
-                    stillBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                    stillBuilder.set(
-                        CaptureRequest.CONTROL_AF_MODE,
-                        if (fixedFocus) CaptureRequest.CONTROL_AF_MODE_OFF else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
-                    )
-                    stillBuilder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
-                    stillBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL)
-                    val curve = logTonemapCurve
-                    if (supportsLogTonemap && curve != null) {
-                        stillBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
-                        stillBuilder.set(CaptureRequest.TONEMAP_CURVE, curve)
-                    } else {
-                        stillBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_FAST)
-                    }
-                    applyCommonExposureAndWb(stillBuilder, params)
-
-                    session.capture(
-                        stillBuilder.build(),
-                        object : CameraCaptureSession.CaptureCallback() {
-                            override fun onCaptureCompleted(
-                                session: CameraCaptureSession,
-                                request: CaptureRequest,
-                                result: TotalCaptureResult,
-                            ) {
-                                resultDeferred.complete(result)
-                            }
-
-                            override fun onCaptureFailed(
-                                session: CameraCaptureSession,
-                                request: CaptureRequest,
-                                failure: CaptureFailure,
-                            ) {
-                                resultDeferred.completeExceptionally(
-                                    IllegalStateException("Still capture failed (${failure.reason})"),
-                                )
-                            }
-                        },
-                        handler,
-                    )
-
-                    capturedImage = try {
-                        withTimeout(STILL_IMAGE_TIMEOUT_MS) { imageDeferred.await() }
-                    } catch (t: Throwable) {
-                        pendingCaptureImage.compareAndSet(imageDeferred, null)
-                        if (imageDeferred.isCompleted && !imageDeferred.isCancelled) {
-                            runCatching { imageDeferred.getCompleted().close() }
+                        override suspend fun cancelAfTrigger() {
+                            if (generation.get() != gen) return
+                            val cancelBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                            cancelBuilder.addTarget(surface)
+                            cancelBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+                            cancelBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_FAST)
+                            applyCommonExposureAndWb(cancelBuilder, params)
+                            session.capture(cancelBuilder.build(), null, handler)
                         }
-                        throw t
-                    }
-                    capturedResult = runCatching {
-                        withTimeout(STILL_IMAGE_TIMEOUT_MS) { resultDeferred.await() }
-                    }.getOrNull()
-                },
-            )
+                    },
+                    onLocked = {
+                        if (generation.get() != gen) {
+                            throw IllegalStateException("Camera closed during capture")
+                        }
+                        val imageDeferred = CompletableDeferred<Image>()
+                        pendingCaptureImage.getAndSet(imageDeferred)?.cancel()
+                        val resultDeferred = CompletableDeferred<TotalCaptureResult>()
 
-            val image = capturedImage ?: return Result.failure(IllegalStateException("No image captured"))
-            val totalResult = capturedResult
+                        val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                        stillBuilder.addTarget(managedReader.reader.surface)
+                        stillBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        stillBuilder.set(
+                            CaptureRequest.CONTROL_AF_MODE,
+                            if (fixedFocus) CaptureRequest.CONTROL_AF_MODE_OFF else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+                        )
+                        stillBuilder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
+                        stillBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL)
+                        val curve = logTonemapCurve
+                        if (supportsLogTonemap && curve != null) {
+                            stillBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
+                            stillBuilder.set(CaptureRequest.TONEMAP_CURVE, curve)
+                        } else {
+                            stillBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_FAST)
+                        }
+                        applyCommonExposureAndWb(stillBuilder, params)
 
-            val tonemapModeResult = totalResult?.get(CaptureResult.TONEMAP_MODE) ?: -1
-            val tonemapApplied = tonemapModeResult == CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE
-            val iso = totalResult?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100
-            val exposureNs = totalResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
-            val rotationDeg = ColorMath.computeJpegOrientation(sensorOrientationDeg, deviceOrientationDeg.get())
-            val meta = QueuedShotMeta(
-                id = UUID.randomUUID().toString(),
-                stockId = params.stock.id,
-                grainLevel = params.grainLevel.storageKey,
-                width = image.width,
-                height = image.height,
-                i420Bytes = CaptureQueueStore.expectedI420Bytes(image.width, image.height),
-                tonemapLogApplied = tonemapApplied,
-                iso = iso,
-                exposureNs = exposureNs,
-                rotationDeg = rotationDeg,
-                timestampMs = clockMs(),
-                wbMode = params.wbPreset.storageKey,
-                retryCount = 0,
-                evBias = params.evBias.storageKey,
-                flashMode = params.flashMode.storageKey,
-                tonemapModeResult = tonemapModeResult,
-            )
+                        session.capture(
+                            stillBuilder.build(),
+                            object : CameraCaptureSession.CaptureCallback() {
+                                override fun onCaptureCompleted(
+                                    session: CameraCaptureSession,
+                                    request: CaptureRequest,
+                                    result: TotalCaptureResult,
+                                ) {
+                                    resultDeferred.complete(result)
+                                }
 
-            val writeDeferred = CompletableDeferred<Result<QueuedShotMeta>>()
-            try {
-                ioExecutor.execute {
-                    try {
-                        val planes = image.planes
-                        val yIn = YuvPlaneInput(planes[0].buffer, planes[0].rowStride, planes[0].pixelStride)
-                        val uIn = YuvPlaneInput(planes[1].buffer, planes[1].rowStride, planes[1].pixelStride)
-                        val vIn = YuvPlaneInput(planes[2].buffer, planes[2].rowStride, planes[2].pixelStride)
-                        val thumbBytes = runCatching {
-                            buildLumaThumbnailPng(yIn, image.width, image.height)
+                                override fun onCaptureFailed(
+                                    session: CameraCaptureSession,
+                                    request: CaptureRequest,
+                                    failure: CaptureFailure,
+                                ) {
+                                    resultDeferred.completeExceptionally(
+                                        IllegalStateException("Still capture failed (${failure.reason})"),
+                                    )
+                                }
+                            },
+                            handler,
+                        )
+
+                        capturedImage = try {
+                            withTimeout(STILL_IMAGE_TIMEOUT_MS) { imageDeferred.await() }
+                        } catch (t: Throwable) {
+                            pendingCaptureImage.compareAndSet(imageDeferred, null)
+                            if (imageDeferred.isCompleted && !imageDeferred.isCancelled) {
+                                managedReader.releaseImage { imageDeferred.getCompleted().close() }
+                            }
+                            throw t
+                        }
+                        capturedResult = runCatching {
+                            withTimeout(STILL_IMAGE_TIMEOUT_MS) { resultDeferred.await() }
                         }.getOrNull()
-                        val committed = queueStore.enqueueYuv(meta, yIn, uIn, vIn, thumbBytes)
-                        writeDeferred.complete(Result.success(committed))
-                    } catch (t: Throwable) {
-                        writeDeferred.complete(Result.failure(t))
-                    } finally {
-                        runCatching { image.close() }
+                    },
+                )
+
+                val image = capturedImage ?: return@runStillCaptureResult Result.failure(IllegalStateException("No image captured"))
+                val totalResult = capturedResult
+
+                val tonemapModeResult = totalResult?.get(CaptureResult.TONEMAP_MODE) ?: -1
+                val tonemapApplied = tonemapModeResult == CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE
+                val iso = totalResult?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100
+                val exposureNs = totalResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+                val rotationDeg = ColorMath.computeJpegOrientation(sensorOrientationDeg, deviceOrientationDeg.get())
+                val meta = QueuedShotMeta(
+                    id = UUID.randomUUID().toString(),
+                    stockId = params.stock.id,
+                    grainLevel = params.grainLevel.storageKey,
+                    width = image.width,
+                    height = image.height,
+                    i420Bytes = CaptureQueueStore.expectedI420Bytes(image.width, image.height),
+                    tonemapLogApplied = tonemapApplied,
+                    iso = iso,
+                    exposureNs = exposureNs,
+                    rotationDeg = rotationDeg,
+                    timestampMs = clockMs(),
+                    wbMode = params.wbPreset.storageKey,
+                    retryCount = 0,
+                    evBias = params.evBias.storageKey,
+                    flashMode = params.flashMode.storageKey,
+                    tonemapModeResult = tonemapModeResult,
+                )
+
+                val writeDeferred = CompletableDeferred<Result<QueuedShotMeta>>()
+                capturedImage = null
+                try {
+                    ioExecutor.execute {
+                        try {
+                            val planes = image.planes
+                            val yIn = YuvPlaneInput(planes[0].buffer, planes[0].rowStride, planes[0].pixelStride)
+                            val uIn = YuvPlaneInput(planes[1].buffer, planes[1].rowStride, planes[1].pixelStride)
+                            val vIn = YuvPlaneInput(planes[2].buffer, planes[2].rowStride, planes[2].pixelStride)
+                            val thumbBytes = runCatching {
+                                buildLumaThumbnailPng(yIn, image.width, image.height)
+                            }.getOrNull()
+                            val committed = queueStore.enqueueYuv(meta, yIn, uIn, vIn, thumbBytes)
+                            writeDeferred.complete(Result.success(committed))
+                        } catch (t: Throwable) {
+                            writeDeferred.complete(Result.failure(t))
+                        } finally {
+                            managedReader.releaseImage { image.close() }
+                        }
                     }
+                } catch (t: Throwable) {
+                    managedReader.releaseImage { image.close() }
+                    return@runStillCaptureResult Result.failure(t)
                 }
-            } catch (t: Throwable) {
-                runCatching { image.close() }
-                return Result.failure(t)
+                writeDeferred.await()
             }
-            return writeDeferred.await()
-        } catch (t: Throwable) {
-            Log.w(TAG, "captureStill failed: ${t.message}")
-            return Result.failure(t)
         } finally {
+            capturedImage?.let { img ->
+                capturedImage = null
+                managedReader.releaseImage { img.close() }
+            }
             if (generation.get() == gen && cameraDevice != null) {
                 _stateFlow.compareAndSet(CameraState.CAPTURING, CameraState.OPEN)
                 handler.post { applyRepeatingPreview() }
@@ -755,4 +770,76 @@ class KompaktCameraController(
         const val AE_PRECAPTURE_TIMEOUT_MS = 1000L
         private const val STILL_IMAGE_TIMEOUT_MS = 3000L
     }
+}
+
+/**
+ * Thread-safe reference-counted wrapper around an [ImageReader] (generic for pure-JVM testing).
+ * Defers closing the underlying reader while acquired [Image] buffers are still being read on
+ * `ioExecutor` so native direct plane buffers are never invalidated mid-write on API 31.
+ */
+internal class ManagedImageReader<R>(
+    val reader: R,
+    private val closeReader: (R) -> Unit,
+) {
+    private val lock = Any()
+    private var activeImages: Int = 0
+    private var closeRequested: Boolean = false
+    private var readerClosed: Boolean = false
+
+    fun tryAcquireLease(): Boolean = synchronized(lock) {
+        if (closeRequested || readerClosed) return false
+        activeImages++
+        true
+    }
+
+    fun releaseImage(closeImage: () -> Unit = {}) {
+        runCatching { closeImage() }
+        val shouldClose = synchronized(lock) {
+            if (activeImages > 0) {
+                activeImages--
+            }
+            if (closeRequested && activeImages == 0 && !readerClosed) {
+                readerClosed = true
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldClose) {
+            runCatching { closeReader(reader) }
+        }
+    }
+
+    fun requestClose() {
+        val shouldClose = synchronized(lock) {
+            closeRequested = true
+            if (activeImages == 0 && !readerClosed) {
+                readerClosed = true
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldClose) {
+            runCatching { closeReader(reader) }
+        }
+    }
+
+    val activeImageCount: Int
+        get() = synchronized(lock) { activeImages }
+
+    val isClosed: Boolean
+        get() = synchronized(lock) { readerClosed }
+}
+
+internal suspend inline fun <T> runStillCaptureResult(
+    onError: (Throwable) -> Unit = {},
+    block: () -> Result<T>,
+): Result<T> = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (t: Throwable) {
+    onError(t)
+    Result.failure(t)
 }

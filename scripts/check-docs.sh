@@ -15,6 +15,7 @@ errors: list[str] = []
 MAX_AGENTS_BYTES = 6000
 AGENTS_FILES = [
     "AGENTS.md",
+    "core-common/AGENTS.md",
     "core-eink/AGENTS.md",
     "reader/AGENTS.md",
     "reader/backends/AGENTS.md",
@@ -37,6 +38,7 @@ TOKEN_CHECK_DOCS = [
     "podcasts/README.md",
     "camera/README.md",
     "AGENTS.md",
+    "core-common/AGENTS.md",
     "core-eink/AGENTS.md",
     "reader/AGENTS.md",
     "reader/backends/AGENTS.md",
@@ -106,8 +108,9 @@ for skill_path in skill_files:
     if not re.search(r"(?m)^description:\s*\S+", fm_body):
         errors.append(f"[skill-frontmatter] {rel} frontmatter is missing 'description:'")
 
-# 3. Domain-Directory Parity (core-eink, reader, reader/backends, podcasts, and camera)
+# 3. Domain-Directory Parity (core-common, core-eink, reader, reader/backends, podcasts, and camera)
 module_dir_targets = [
+    ("core-common/AGENTS.md", repo_root / "core-common" / "src" / "main" / "kotlin", "com/epod/common"),
     ("core-eink/AGENTS.md", repo_root / "core-eink" / "src" / "main" / "kotlin", "com/epod/eink"),
     ("reader/AGENTS.md", repo_root / "reader" / "app" / "src" / "main" / "kotlin", "com/epod/reader"),
     ("reader/backends/AGENTS.md", repo_root / "reader" / "backends" / "src" / "main" / "kotlin", "com/epod/reader/backends"),
