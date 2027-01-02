@@ -27,11 +27,11 @@ import com.epod.eink.ui.components.DownloadArrowGlyph
 import com.epod.eink.ui.components.PendingCircleGlyph
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
-import com.epod.podcasts.data.DownloadStatus
-import com.epod.podcasts.data.FeedEpisodeEntity
-import com.epod.podcasts.data.PodcastDetailEpisode
-import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.ui.components.EInkFormatters
+import com.epod.podcasts.data.db.DownloadStatus
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.PodcastDetailEpisode
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
 
 internal data class EpisodeQueuedDisplayState<T>(
     val effectiveEpisode: T,

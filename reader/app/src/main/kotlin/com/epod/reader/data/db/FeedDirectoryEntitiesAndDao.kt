@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.db
 
 import androidx.room.Dao
 import androidx.room.Entity

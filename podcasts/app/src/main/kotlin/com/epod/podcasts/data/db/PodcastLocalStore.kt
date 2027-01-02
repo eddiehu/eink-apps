@@ -1,9 +1,10 @@
-package com.epod.podcasts.data
+package com.epod.podcasts.data.db
 
 import androidx.room.withTransaction
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.UserPodcastEpisodeDto
 import kotlinx.coroutines.flow.Flow
+import com.epod.podcasts.data.media.ShowNotesParser
 
 /**
  * Clean persistence facade backed by Room SQLite in production (`RoomPodcastLocalStore`)

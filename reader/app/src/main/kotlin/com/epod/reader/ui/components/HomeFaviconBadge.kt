@@ -47,8 +47,8 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.data.FaviconBitmap
-import com.epod.reader.data.FaviconMonogram
+import com.epod.reader.data.favicon.FaviconBitmap
+import com.epod.reader.data.favicon.FaviconMonogram
 
 internal const val FAVICON_BADGE_SIZE_DP_VALUE = 18f
 internal val FAVICON_BADGE_SIZE_DP: Dp = FAVICON_BADGE_SIZE_DP_VALUE.dp

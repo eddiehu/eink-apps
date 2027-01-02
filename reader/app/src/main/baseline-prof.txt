@@ -3,6 +3,7 @@ HSPLcom/epod/reader/ReaderApplication;->**(**)**
 HSPLcom/epod/reader/AppContainer;->**(**)**
 HSPLcom/epod/reader/MainActivity;->**(**)**
 HSPLcom/epod/reader/MainActivityKt;->**(**)**
+HSPLcom/epod/reader/ReaderAppShellKt;->**(**)**
 Lcom/epod/eink/**;
 HSPLcom/epod/eink/system/PerformanceDiagnostics;->**(**)**
 HSPLcom/epod/eink/system/PerformanceSnapshot;->**(**)**
@@ -10,9 +11,9 @@ HSPLcom/epod/reader/ui/**;->**(**)**
 HSPLcom/epod/reader/ui/ReaderViewModel;->**(**)**
 HSPLcom/epod/reader/ui/screens/HomeScreenKt;->**(**)**
 HSPLcom/epod/reader/ui/screens/ReaderScreenKt;->**(**)**
-HSPLcom/epod/reader/engine/PageLayoutEngine;->**(**)**
-HSPLcom/epod/reader/engine/AndroidStaticLayoutMeasurer;->**(**)**
-HSPLcom/epod/reader/engine/HtmlBlockParser;->**(**)**
-HSPLcom/epod/reader/engine/EpubParser;->**(**)**
+HSPLcom/epod/reader/engine/layout/PageLayoutEngine;->**(**)**
+HSPLcom/epod/reader/engine/layout/AndroidStaticLayoutMeasurer;->**(**)**
+HSPLcom/epod/reader/engine/html/HtmlBlockParser;->**(**)**
+HSPLcom/epod/reader/engine/epub/EpubParser;->**(**)**
 HSPLcom/epod/reader/data/**;->**(**)**
 HSPLcom/epod/reader/api/**;->**(**)**

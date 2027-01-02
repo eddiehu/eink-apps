@@ -1,0 +1,877 @@
+package com.epod.reader.data
+
+import com.epod.reader.backends.model.TabSlot
+import java.io.File
+import java.sql.DriverManager
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import com.epod.reader.data.db.BookSeriesMetadataUpdate
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.InlineHtmlUpdate
+import com.epod.reader.data.db.LocalCoverUpdate
+import com.epod.reader.data.db.MutationTypes
+import com.epod.reader.data.db.OutboxMutationEntity
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.db.TabAccountPair
+
+class ReaderDatabaseQueriesAndEarlyMigrationsTest : ReaderDatabaseSqliteTestBase() {
+
+    @Test
+    fun migrations_v1ThroughV8_preserveExistingDocumentsAndOutboxRows() = runBlocking {
+        val dbFile = File(tempDir, "migrate_v1_v6.db")
+        DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS reader_documents (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        kind TEXT NOT NULL,
+                        location TEXT NOT NULL,
+                        readwiseBookId TEXT,
+                        shelf TEXT,
+                        title TEXT NOT NULL,
+                        author TEXT NOT NULL,
+                        sourceName TEXT NOT NULL,
+                        wordCount INTEGER NOT NULL,
+                        readingMinutes INTEGER NOT NULL,
+                        pageCount INTEGER NOT NULL,
+                        coverUrl TEXT,
+                        localCoverPath TEXT,
+                        localContentPath TEXT,
+                        isDownloaded INTEGER NOT NULL,
+                        readingProgress REAL NOT NULL,
+                        lastReadAtMs INTEGER NOT NULL,
+                        remoteUpdatedAtMs INTEGER NOT NULL,
+                        addedAtMs INTEGER NOT NULL,
+                        sortTimestampMs INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS index_reader_documents_kind_location_sortTimestampMs ON reader_documents(kind, location, sortTimestampMs)")
+                st.execute("CREATE INDEX IF NOT EXISTS index_reader_documents_readwiseBookId ON reader_documents(readwiseBookId)")
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_outbox (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        docId TEXT NOT NULL,
+                        mutationType TEXT NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        attemptCount INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS index_sync_outbox_docId ON sync_outbox(docId)")
+                st.execute("CREATE INDEX IF NOT EXISTS index_sync_outbox_createdAtMs ON sync_outbox(createdAtMs)")
+                st.execute(
+                    """
+                    INSERT INTO reader_documents (
+                        id, kind, location, readwiseBookId, shelf, title, author, sourceName,
+                        wordCount, readingMinutes, pageCount, coverUrl, localCoverPath, localContentPath,
+                        isDownloaded, readingProgress, lastReadAtMs, remoteUpdatedAtMs, addedAtMs, sortTimestampMs
+                    ) VALUES (
+                        'doc_v1', 'BOOK', 'later', '42', 'currently_reading', 'V1 Book', 'Author', 'EPUB',
+                        1200, 6, 40, NULL, '/covers/v1.png', '/epubs/v1.epub',
+                        1, 0.35, 1000, 2000, 500, 1000
+                    )
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    INSERT INTO sync_outbox (docId, mutationType, payloadJson, createdAtMs, attemptCount)
+                    VALUES ('doc_v1', 'UPDATE_PROGRESS', '{"readingProgress":0.35}', 1000, 1)
+                    """.trimIndent(),
+                )
+                st.execute("PRAGMA user_version = 1")
+            }
+        }
+
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val migrated = db.documentDao().getById("doc_v1")!!
+            assertEquals("V1 Book", migrated.title)
+            assertEquals("/covers/v1.png", migrated.localCoverPath)
+            assertEquals(0, migrated.charCount)
+            assertEquals("", migrated.summary)
+            assertFalse(migrated.isSeen)
+            assertEquals(0L, migrated.feedPublishedAtMs)
+            assertNull(migrated.sourceUrl)
+            assertFalse(migrated.isFavorite)
+            assertEquals("[]", migrated.tagsJson)
+            assertEquals("", migrated.seriesName)
+            assertNull(migrated.seriesIndex)
+            assertFalse(migrated.seriesMetadataScanned)
+            assertEquals("BOOKS", migrated.tabSlot)
+            assertEquals("readwise", migrated.providerId)
+            assertEquals("readwise_legacy", migrated.accountId)
+            assertEquals("doc_v1", migrated.remoteId)
+            assertTrue(migrated.isFullTextFetched)
+
+            val outbox = db.outboxDao().getAllOrdered()
+            assertEquals(1, outbox.size)
+            assertEquals("doc_v1", outbox[0].docId)
+            assertEquals("BOOKS", outbox[0].tabSlot)
+            assertEquals("readwise_legacy", outbox[0].accountId)
+            assertEquals(1, outbox[0].attemptCount)
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+
+
+    @Test
+    fun migration7To8_backfillsTabSlotsRemoteIdsAndOrphanedOutboxMutationTypes() = runBlocking {
+        val dbFile = File(tempDir, "migrate_v7_v8.db")
+        DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS reader_documents (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        kind TEXT NOT NULL,
+                        location TEXT NOT NULL,
+                        readwiseBookId TEXT,
+                        shelf TEXT,
+                        title TEXT NOT NULL,
+                        author TEXT NOT NULL,
+                        sourceName TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        wordCount INTEGER NOT NULL,
+                        readingMinutes INTEGER NOT NULL,
+                        pageCount INTEGER NOT NULL,
+                        charCount INTEGER NOT NULL,
+                        coverUrl TEXT,
+                        localCoverPath TEXT,
+                        localContentPath TEXT,
+                        isDownloaded INTEGER NOT NULL,
+                        isSeen INTEGER NOT NULL,
+                        readingProgress REAL NOT NULL,
+                        lastReadAtMs INTEGER NOT NULL,
+                        remoteUpdatedAtMs INTEGER NOT NULL,
+                        addedAtMs INTEGER NOT NULL,
+                        feedPublishedAtMs INTEGER NOT NULL,
+                        sortTimestampMs INTEGER NOT NULL,
+                        sourceUrl TEXT,
+                        isFavorite INTEGER NOT NULL,
+                        tagsJson TEXT NOT NULL,
+                        seriesName TEXT NOT NULL,
+                        seriesIndex REAL,
+                        seriesMetadataScanned INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS index_reader_documents_kind_location_sortTimestampMs ON reader_documents(kind, location, sortTimestampMs)")
+                st.execute("CREATE INDEX IF NOT EXISTS index_reader_documents_kind_location_feedPublishedAtMs_id ON reader_documents(kind, location, feedPublishedAtMs, id)")
+                st.execute("CREATE INDEX IF NOT EXISTS index_reader_documents_readwiseBookId ON reader_documents(readwiseBookId)")
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_outbox (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        docId TEXT NOT NULL,
+                        mutationType TEXT NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        attemptCount INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS index_sync_outbox_docId ON sync_outbox(docId)")
+                st.execute("CREATE INDEX IF NOT EXISTS index_sync_outbox_createdAtMs ON sync_outbox(createdAtMs)")
+
+                st.execute(
+                    """
+                    INSERT INTO reader_documents (
+                        id, kind, location, readwiseBookId, shelf, title, author, sourceName, summary,
+                        wordCount, readingMinutes, pageCount, charCount, coverUrl, localCoverPath, localContentPath,
+                        isDownloaded, isSeen, readingProgress, lastReadAtMs, remoteUpdatedAtMs, addedAtMs,
+                        feedPublishedAtMs, sortTimestampMs, sourceUrl, isFavorite, tagsJson,
+                        seriesName, seriesIndex, seriesMetadataScanned
+                    ) VALUES
+                        ('art_feed', 'ARTICLE', 'feed', NULL, NULL, 'Feed Story', 'A', 'RSS', '', 100, 1, 0, 500, NULL, NULL, NULL, 0, 0, 0.0, 0, 1000, 1000, 1000, 1000, 'https://ex.com/f', 0, '[]', '', NULL, 0),
+                        ('art_later', 'ARTICLE', 'later', NULL, NULL, 'Later Story', 'B', 'Web', '', 200, 1, 0, 800, NULL, NULL, '/a/l.html', 1, 1, 0.2, 2000, 2000, 2000, 0, 2000, 'https://ex.com/l', 1, '["favorite"]', '', NULL, 0),
+                        ('art_arch', 'ARTICLE', 'archive', NULL, NULL, 'Arch Story', 'C', 'Web', '', 300, 2, 0, 900, NULL, NULL, NULL, 0, 1, 1.0, 3000, 3000, 3000, 0, 3000, 'https://ex.com/a', 0, '[]', '', NULL, 0),
+                        ('book_v7', 'BOOK', 'later', 'rw_42', 'currently_reading', 'V7 Book', 'D', 'EPUB', '', 5000, 25, 120, 20000, NULL, NULL, '/b/v7.epub', 1, 1, 0.4, 4000, 4000, 4000, 0, 4000, NULL, 0, '[]', 'Series', 1.0, 1)
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    INSERT INTO sync_outbox (docId, mutationType, payloadJson, createdAtMs, attemptCount) VALUES
+                        ('art_feed', 'UPDATE_PROGRESS', '{"readingProgress":0.1}', 100, 0),
+                        ('orphan_feed_seen', 'MARK_SEEN', '{}', 101, 0),
+                        ('orphan_feed_unseen', 'MARK_UNSEEN', '{}', 102, 0),
+                        ('orphan_book_fin', 'FINISH_BOOK', '{"readwiseBookId":"rw_9"}', 103, 0),
+                        ('orphan_book_res', 'RESTART_BOOK', '{}', 104, 0),
+                        ('orphan_book_stat', 'SET_BOOK_STATUS', '{"status":"READING"}', 105, 0),
+                        ('orphan_book_sess', 'CREATE_BOOK_SESSION', '{}', 106, 0),
+                        ('orphan_later_move', 'MOVE_TO_LATER', '{}', 107, 0),
+                        ('orphan_later_arch', 'ARCHIVE_ARTICLE', '{}', 108, 0),
+                        ('orphan_later_save', 'SAVE_URL_TO_LATER', '{"url":"https://ex.com"}', 109, 0),
+                        ('orphan_other', 'SET_FAVORITE', '{"isFavorite":true}', 110, 0)
+                    """.trimIndent(),
+                )
+                st.execute("PRAGMA user_version = 7")
+            }
+        }
+
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val docDao = db.documentDao()
+            val outboxDao = db.outboxDao()
+
+            val feed = docDao.getById("art_feed")!!
+            val later = docDao.getById("art_later")!!
+            val arch = docDao.getById("art_arch")!!
+            val book = docDao.getById("book_v7")!!
+
+            assertEquals("FEED", feed.tabSlot)
+            assertEquals("LATER", later.tabSlot)
+            assertEquals("LATER", arch.tabSlot)
+            assertEquals("BOOKS", book.tabSlot)
+            assertEquals("rw_42", book.remoteBookId)
+            listOf(feed, later, arch, book).forEach { doc ->
+                assertEquals("readwise", doc.providerId)
+                assertEquals("readwise_legacy", doc.accountId)
+                assertEquals(doc.id, doc.remoteId)
+                assertTrue(doc.isFullTextFetched)
+            }
+
+            val outboxByDoc = outboxDao.getAllOrdered().associateBy { it.docId }
+            assertEquals("FEED", outboxByDoc["art_feed"]?.tabSlot)
+            assertEquals("FEED", outboxByDoc["orphan_feed_seen"]?.tabSlot)
+            assertEquals("FEED", outboxByDoc["orphan_feed_unseen"]?.tabSlot)
+            assertEquals("BOOKS", outboxByDoc["orphan_book_fin"]?.tabSlot)
+            assertEquals("BOOKS", outboxByDoc["orphan_book_res"]?.tabSlot)
+            assertEquals("BOOKS", outboxByDoc["orphan_book_stat"]?.tabSlot)
+            assertEquals("BOOKS", outboxByDoc["orphan_book_sess"]?.tabSlot)
+            assertEquals("LATER", outboxByDoc["orphan_later_move"]?.tabSlot)
+            assertEquals("LATER", outboxByDoc["orphan_later_arch"]?.tabSlot)
+            assertEquals("LATER", outboxByDoc["orphan_later_save"]?.tabSlot)
+            assertEquals("LATER", outboxByDoc["orphan_other"]?.tabSlot)
+            assertTrue(outboxByDoc.values.all { it.accountId == "readwise_legacy" })
+
+            // New v8 DAO helpers
+            val counts = outboxDao.countByTab().first().associate { it.tabSlot to it.count }
+            assertEquals(3, counts["FEED"])
+            assertEquals(4, counts["BOOKS"])
+            assertEquals(4, counts["LATER"])
+
+            assertEquals(1, docDao.getByTabAndAccount("FEED", "readwise_legacy").size)
+            assertEquals(0, docDao.getByTabAndAccount("FEED", "other_account").size)
+            assertEquals(
+                setOf("orphan_feed_seen", "orphan_book_fin"),
+                outboxDao.getByDocIds(listOf("orphan_feed_seen", "orphan_book_fin")).map { it.docId }.toSet(),
+            )
+
+            docDao.deleteOrphanedAccountRows(setOf("non_existent_account"))
+            assertFalse(docDao.hasAnyDocuments())
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+
+
+    @Test
+    fun documentDaoAndOutboxDao_queriesMutationsAndChunkingWorkAgainstSqlite() = runBlocking {
+        val dbFile = File(tempDir, "reader_dao.db")
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val docDao = db.documentDao()
+            val outboxDao = db.outboxDao()
+
+            val activeLaterBook = ReaderDocumentEntity(
+                id = "b_active_1",
+                tabSlot = TabSlot.BOOKS.name,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "currently_reading",
+                title = "Active Book",
+                localCoverPath = "/covers/active.png",
+                addedAtMs = 5_000L,
+                sortTimestampMs = 5_000L,
+            )
+            val finishedBook = ReaderDocumentEntity(
+                id = "b_finished",
+                tabSlot = TabSlot.BOOKS.name,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "finished",
+                title = "Finished Book",
+                sortTimestampMs = 9_000L,
+            )
+            val archivedBook = ReaderDocumentEntity(
+                id = "b_archived",
+                tabSlot = TabSlot.BOOKS.name,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                shelf = "currently_reading",
+                title = "Archived Book",
+                sortTimestampMs = 9_500L,
+            )
+            docDao.upsertAll(listOf(activeLaterBook, finishedBook, archivedBook))
+
+            val books = docDao.observeBooks().first()
+            assertEquals(listOf("b_archived", "b_finished", "b_active_1"), books.map { it.id })
+            assertEquals(setOf("b_active_1", "b_finished", "b_archived"), docDao.getAllBookIds().toSet())
+            assertEquals(listOf("b_archived", "b_finished"), docDao.getTopBookIds(2))
+
+            // getPendingAutoDownloadCandidates includes finished books missing covers when coverUrl is non-empty,
+            // and excludes finished books that already have localCoverPath or lack coverUrl.
+            docDao.upsertAll(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = "b_fin_uncached_cover",
+                        tabSlot = TabSlot.BOOKS.name,
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.ARCHIVE,
+                        shelf = "finished",
+                        title = "Finished Missing Cover",
+                        coverUrl = "https://covers.example.com/fin.jpg",
+                        localCoverPath = null,
+                        isDownloaded = false,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "b_fin_cached_cover",
+                        tabSlot = TabSlot.BOOKS.name,
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.ARCHIVE,
+                        shelf = "finished",
+                        title = "Finished Cached Cover",
+                        coverUrl = "https://covers.example.com/fin2.jpg",
+                        localCoverPath = "/covers/fin2.png",
+                        isDownloaded = false,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "b_fin_no_cover",
+                        tabSlot = TabSlot.BOOKS.name,
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.LATER,
+                        shelf = "finished",
+                        title = "Finished No Cover",
+                        coverUrl = null,
+                        localCoverPath = null,
+                        isDownloaded = false,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "b_fin_empty_cover",
+                        tabSlot = TabSlot.BOOKS.name,
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.LATER,
+                        shelf = "finished",
+                        title = "Finished Empty Cover",
+                        coverUrl = "",
+                        localCoverPath = null,
+                        isDownloaded = false,
+                    ),
+                ),
+            )
+            val candidateIds = docDao.getPendingAutoDownloadCandidatesForTab(TabSlot.BOOKS.name).map { it.id }.toSet()
+            assertTrue("b_fin_uncached_cover" in candidateIds)
+            assertFalse("b_fin_cached_cover" in candidateIds)
+            assertFalse("b_fin_no_cover" in candidateIds)
+            assertFalse("b_fin_empty_cover" in candidateIds)
+
+            // updateDownloadState: clearCover = false preserves existing localCoverPath when null is passed
+            docDao.updateDownloadState(
+                id = "b_active_1",
+                isDownloaded = true,
+                localContentPath = "/books/active.epub",
+                localCoverPath = null,
+                clearCover = false,
+                charCount = 42_000,
+            )
+            val afterDl = docDao.getById("b_active_1")!!
+            assertTrue(afterDl.isDownloaded)
+            assertEquals("/covers/active.png", afterDl.localCoverPath)
+            assertEquals(42_000, afterDl.charCount)
+
+            // clearCover = true wipes localCoverPath
+            docDao.updateDownloadState(
+                id = "b_active_1",
+                isDownloaded = true,
+                localContentPath = "/books/active.epub",
+                localCoverPath = null,
+                clearCover = true,
+                charCount = 0,
+            )
+            val afterClear = docDao.getById("b_active_1")!!
+            assertNull(afterClear.localCoverPath)
+            assertEquals(42_000, afterClear.charCount)
+
+            // updateLocalProgress computes MAX(lastReadAtMs, addedAtMs)
+            docDao.updateLocalProgress("b_active_1", readingProgress = 0.5f, lastReadAtMs = 2_000L)
+            assertEquals(5_000L, docDao.getById("b_active_1")!!.sortTimestampMs)
+            docDao.updateLocalProgress("b_active_1", readingProgress = 0.75f, lastReadAtMs = 12_000L)
+            assertEquals(12_000L, docDao.getById("b_active_1")!!.sortTimestampMs)
+
+            // Chunked getByIds (> 500 bind params) and OutboxDao insertAll + deleteByDocsAndTypes (> 500 docs)
+            val bulkDocs = (1..620).map { i ->
+                ReaderDocumentEntity(
+                    id = "bulk_$i",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Article $i",
+                )
+            }
+            docDao.upsertAll(bulkDocs)
+            val fetchedBulk = docDao.getByIds(bulkDocs.map { it.id })
+            assertEquals(620, fetchedBulk.size)
+
+            val mutations = bulkDocs.mapIndexed { idx, d ->
+                OutboxMutationEntity(
+                    docId = d.id,
+                    mutationType = if (idx % 2 == 0) MutationTypes.MARK_SEEN else MutationTypes.UPDATE_PROGRESS,
+                    payloadJson = "{}",
+                    createdAtMs = 1_000L + idx,
+                )
+            }
+            outboxDao.insertAll(mutations)
+            assertEquals(620, outboxDao.getAllOrdered().size)
+
+            outboxDao.deleteByDocsAndTypes(
+                docIds = bulkDocs.map { it.id },
+                types = listOf(MutationTypes.MARK_SEEN),
+            )
+            val remaining = outboxDao.getAllOrdered()
+            assertEquals(310, remaining.size)
+            assertTrue(remaining.all { it.mutationType == MutationTypes.UPDATE_PROGRESS })
+
+            // deleteByDocId removes all mutation types for target docId without affecting other docs
+            outboxDao.insertAll(
+                listOf(
+                    OutboxMutationEntity(
+                        docId = "doc_del",
+                        mutationType = MutationTypes.UPDATE_PROGRESS,
+                        payloadJson = """{"readingProgress":0.2}""",
+                        createdAtMs = 5_000L,
+                    ),
+                    OutboxMutationEntity(
+                        docId = "doc_del",
+                        mutationType = MutationTypes.SET_BOOK_STATUS,
+                        payloadJson = """{"status":"READING"}""",
+                        createdAtMs = 5_100L,
+                    ),
+                    OutboxMutationEntity(
+                        docId = "doc_keep",
+                        mutationType = MutationTypes.SET_FAVORITE,
+                        payloadJson = """{"isFavorite":true}""",
+                        createdAtMs = 5_200L,
+                    ),
+                ),
+            )
+            outboxDao.deleteByDocId("doc_del")
+            val afterDeleteByDoc = outboxDao.getAllOrdered()
+            assertTrue(afterDeleteByDoc.none { it.docId == "doc_del" })
+            assertEquals(1, afterDeleteByDoc.count { it.docId == "doc_keep" })
+
+            outboxDao.rebindDocTabAndAccount("doc_keep", TabSlot.LATER.name, "readwise_later_2")
+            val reboundRow = outboxDao.getOrderedForTab(TabSlot.LATER.name).single { it.docId == "doc_keep" }
+            assertEquals("readwise_later_2", reboundRow.accountId)
+            assertEquals(MutationTypes.SET_FAVORITE, reboundRow.mutationType)
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+
+
+    @Test
+    fun v7SeriesColumnsAndDnfStatus_updateQueriesExcludeDnfFromAutoDownloadAndPreserveDnfProgress() = runBlocking {
+        val dbFile = File(tempDir, "reader_v7_series_dnf.db")
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val docDao = db.documentDao()
+
+            val wtrBook = ReaderDocumentEntity(
+                id = "b_wtr",
+                tabSlot = TabSlot.BOOKS.name,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "WTR Book",
+                readingProgress = 0f,
+                seriesMetadataScanned = false,
+            )
+            val wtrProgressBook = ReaderDocumentEntity(
+                id = "b_wtr_progress",
+                tabSlot = TabSlot.BOOKS.name,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "WTR With Progress",
+                readingProgress = 0.42f,
+                localCoverPath = "/covers/wtr_prog.png",
+                seriesMetadataScanned = true,
+            )
+            val wtrMissingCoverBook = ReaderDocumentEntity(
+                id = "b_wtr_cover",
+                tabSlot = TabSlot.BOOKS.name,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "WTR Missing Cover",
+                coverUrl = "https://covers.example.com/wtr.jpg",
+                localCoverPath = null,
+                readingProgress = 0f,
+                seriesMetadataScanned = true,
+            )
+            val startedNullShelfBook = ReaderDocumentEntity(
+                id = "b_started_null",
+                tabSlot = TabSlot.BOOKS.name,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = null,
+                title = "Started Null Shelf",
+                readingProgress = 0.1f,
+                seriesMetadataScanned = true,
+            )
+            val readingBook = ReaderDocumentEntity(
+                id = "b_reading",
+                tabSlot = TabSlot.BOOKS.name,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "currently_reading",
+                title = "Reading Book",
+                readingProgress = 0.2f,
+                seriesMetadataScanned = true,
+            )
+            val dnfBook = ReaderDocumentEntity(
+                id = "b_dnf",
+                tabSlot = TabSlot.BOOKS.name,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "did_not_finish",
+                title = "DNF Book",
+                readingProgress = 0.34f,
+                localCoverPath = "/covers/dnf.png",
+                isDownloaded = false,
+                seriesMetadataScanned = false,
+            )
+            val archivedDnfBook = ReaderDocumentEntity(
+                id = "b_dnf_arch",
+                tabSlot = TabSlot.BOOKS.name,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                shelf = "did_not_finish",
+                title = "Archived DNF Book",
+                readingProgress = 0.42f,
+                seriesMetadataScanned = true,
+            )
+            val finishedBook = ReaderDocumentEntity(
+                id = "b_fin",
+                tabSlot = TabSlot.BOOKS.name,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.ARCHIVE,
+                shelf = "finished",
+                title = "Finished Book",
+                readingProgress = 0.75f,
+                seriesMetadataScanned = true,
+            )
+
+            docDao.upsertAll(
+                listOf(
+                    wtrBook,
+                    wtrProgressBook,
+                    wtrMissingCoverBook,
+                    startedNullShelfBook,
+                    readingBook,
+                    dnfBook,
+                    archivedDnfBook,
+                    finishedBook,
+                ),
+            )
+
+            // Entity status & DNF progress invariants
+            assertEquals(BookStatus.WANT_TO_READ, wtrBook.resolvedBookStatus)
+            assertEquals(BookStatus.WANT_TO_READ, wtrProgressBook.resolvedBookStatus)
+            assertEquals(BookStatus.READING, startedNullShelfBook.resolvedBookStatus)
+            assertEquals(BookStatus.READING, readingBook.resolvedBookStatus)
+            assertEquals(BookStatus.DID_NOT_FINISH, dnfBook.resolvedBookStatus)
+            assertEquals(BookStatus.DID_NOT_FINISH, archivedDnfBook.resolvedBookStatus)
+            assertTrue(archivedDnfBook.isDnfBook)
+            assertFalse(archivedDnfBook.isFinishedBook)
+            assertTrue(archivedDnfBook.isDoneBook)
+            assertEquals(0.42f, archivedDnfBook.bookListProgress, 0.0001f)
+            assertTrue(finishedBook.isFinishedBook)
+            assertTrue(finishedBook.isDoneBook)
+            assertEquals(1f, finishedBook.bookListProgress, 0.0001f)
+
+            // Auto-download candidates match READING books (+ books missing covers) and exclude WTR (even with >0% progress) and DNF/Finished
+            val candidateIds = docDao.getPendingAutoDownloadCandidatesForTab(TabSlot.BOOKS.name).map { it.id }.toSet()
+            assertFalse("b_wtr" in candidateIds)
+            assertFalse("b_wtr_progress" in candidateIds)
+            assertTrue("b_wtr_cover" in candidateIds)
+            assertTrue("b_started_null" in candidateIds)
+            assertTrue("b_reading" in candidateIds)
+            assertFalse("b_dnf" in candidateIds)
+            assertFalse("b_dnf_arch" in candidateIds)
+            assertFalse("b_fin" in candidateIds)
+
+            // Unscanned book candidates & updateBookSeriesMetadata
+            assertEquals(setOf("b_wtr", "b_dnf"), docDao.getUnscannedBookCandidates().map { it.id }.toSet())
+
+            docDao.updateBookSeriesMetadata(
+                id = "b_wtr",
+                seriesName = "The Expanse",
+                seriesIndex = 1.5f,
+                seriesMetadataScanned = true,
+            )
+            val updatedWtr = docDao.getById("b_wtr")!!
+            assertEquals("The Expanse", updatedWtr.seriesName)
+            assertEquals(1.5f, updatedWtr.seriesIndex!!, 0.0001f)
+            assertTrue(updatedWtr.seriesMetadataScanned)
+            assertEquals(setOf("b_dnf"), docDao.getUnscannedBookCandidates().map { it.id }.toSet())
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+
+
+    @Test
+    fun batchUpdateAndTargetedQueries_workCorrectlyOnRealSqlite() = runBlocking {
+        val dbFile = File(tempDir, "reader_batch_queries.db")
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val docDao = db.documentDao()
+            val outboxDao = db.outboxDao()
+
+            val downloadedArt = ReaderDocumentEntity(
+                id = "acc1:a1",
+                tabSlot = TabSlot.FEED.name,
+                accountId = "acc1",
+                remoteId = "a1",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Downloaded Article",
+                isDownloaded = true,
+                localContentPath = "/files/articles/a1.html",
+            )
+            val localOnlyPathArt = ReaderDocumentEntity(
+                id = "acc1:a2",
+                tabSlot = TabSlot.LATER.name,
+                accountId = "acc1",
+                remoteId = "a2",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.ARCHIVE,
+                title = "Local Path Only",
+                isDownloaded = false,
+                localContentPath = "/files/articles/a2.html",
+            )
+            val undownloadedArt = ReaderDocumentEntity(
+                id = "acc2:a3",
+                tabSlot = TabSlot.LATER.name,
+                accountId = "acc2",
+                remoteId = "a3",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Pinned Unfetched Later",
+                isDownloaded = false,
+                localContentPath = null,
+            )
+            val readingBook = ReaderDocumentEntity(
+                id = "acc3:b1",
+                tabSlot = TabSlot.BOOKS.name,
+                accountId = "acc3",
+                remoteId = "b1",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "currently_reading",
+                title = "Reading Book",
+                isDownloaded = true,
+                localContentPath = "/files/books/b1.epub",
+            )
+
+            docDao.upsertAll(listOf(downloadedArt, localOnlyPathArt, undownloadedArt, readingBook))
+
+            assertEquals(
+                setOf("acc1:a1", "acc1:a2", "acc3:b1"),
+                docDao.getDownloadedOrLocalDocs().map { it.id }.toSet(),
+            )
+            assertEquals(
+                setOf("acc2:a3", "acc3:b1"),
+                docDao.getPinnedDocIds().toSet(),
+            )
+            assertEquals(
+                setOf(
+                    TabAccountPair(TabSlot.FEED.name, "acc1"),
+                    TabAccountPair(TabSlot.LATER.name, "acc1"),
+                    TabAccountPair(TabSlot.LATER.name, "acc2"),
+                    TabAccountPair(TabSlot.BOOKS.name, "acc3"),
+                ),
+                docDao.getDistinctTabAccountPairs().toSet(),
+            )
+            assertEquals(setOf("acc1:a1", "acc1:a2"), docDao.getIdsByAccountId("acc1").toSet())
+            assertEquals(
+                setOf("acc2:a3"),
+                docDao.getIdsForTabNotMatchingAccount(TabSlot.LATER.name, "acc1").toSet(),
+            )
+
+            docDao.updateFullTextBatch(
+                listOf(
+                    InlineHtmlUpdate(
+                        id = "acc2:a3",
+                        localContentPath = "/files/articles/a3.html",
+                        charCount = 1234,
+                        isFullText = true,
+                    ),
+                ),
+            )
+            val updatedArt3 = docDao.getById("acc2:a3")!!
+            assertTrue(updatedArt3.isDownloaded)
+            assertTrue(updatedArt3.isFullTextFetched)
+            assertEquals("/files/articles/a3.html", updatedArt3.localContentPath)
+            assertEquals(1234, updatedArt3.charCount)
+
+            docDao.updateLocalCoverPathsBatch(listOf(LocalCoverUpdate(id = "acc3:b1", localCoverPath = "/covers/b1.png")))
+            docDao.updateBookSeriesMetadataBatch(
+                listOf(
+                    BookSeriesMetadataUpdate(
+                        id = "acc3:b1",
+                        seriesName = "Foundation",
+                        seriesIndex = 1f,
+                        seriesMetadataScanned = true,
+                    ),
+                ),
+            )
+            val updatedBook = docDao.getById("acc3:b1")!!
+            assertEquals("/covers/b1.png", updatedBook.localCoverPath)
+            assertEquals("Foundation", updatedBook.seriesName)
+            assertEquals(1f, updatedBook.seriesIndex!!, 0.0001f)
+            assertTrue(updatedBook.seriesMetadataScanned)
+
+            val m1Id = outboxDao.insert(
+                OutboxMutationEntity(
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = "acc2",
+                    docId = "acc2:a3",
+                    mutationType = MutationTypes.SET_FAVORITE,
+                    payloadJson = "{}",
+                    createdAtMs = 1000L,
+                ),
+            )
+            val m2Id = outboxDao.insert(
+                OutboxMutationEntity(
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = "acc2",
+                    docId = "acc2:a3",
+                    mutationType = MutationTypes.SET_FAVORITE,
+                    payloadJson = "{}",
+                    createdAtMs = 2000L,
+                ),
+            )
+            assertEquals(m1Id, outboxDao.getById(m1Id)!!.id)
+            assertTrue(outboxDao.hasNewerMutation(TabSlot.LATER.name, "acc2:a3", MutationTypes.SET_FAVORITE, m1Id))
+            assertFalse(outboxDao.hasNewerMutation(TabSlot.LATER.name, "acc2:a3", MutationTypes.SET_FAVORITE, m2Id))
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+
+
+    @Test
+    fun observeArticles_laterSortsByAddedAtDescRegardlessOfProgressWhileArchiveSortsBySortTimestampDesc() = runBlocking {
+        val dbFile = File(tempDir, "reader_later_sort.db")
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val docDao = db.documentDao()
+            docDao.upsertAll(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = "later_older_saved",
+                        tabSlot = TabSlot.LATER.name,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Older Saved",
+                        addedAtMs = 1_000L,
+                        lastReadAtMs = 0L,
+                        sortTimestampMs = 1_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "later_newer_saved",
+                        tabSlot = TabSlot.LATER.name,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Newer Saved",
+                        addedAtMs = 5_000L,
+                        lastReadAtMs = 0L,
+                        sortTimestampMs = 5_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "later_tie_b",
+                        tabSlot = TabSlot.LATER.name,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Tie B",
+                        addedAtMs = 3_000L,
+                        sortTimestampMs = 3_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "later_tie_a",
+                        tabSlot = TabSlot.LATER.name,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Tie A",
+                        addedAtMs = 3_000L,
+                        sortTimestampMs = 3_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "arch_older_saved_recent",
+                        tabSlot = TabSlot.LATER.name,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.ARCHIVE,
+                        title = "Archive Recent Read",
+                        addedAtMs = 1_000L,
+                        lastReadAtMs = 20_000L,
+                        sortTimestampMs = 20_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "arch_newer_saved_older_activity",
+                        tabSlot = TabSlot.LATER.name,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.ARCHIVE,
+                        title = "Archive Newer Saved",
+                        addedAtMs = 8_000L,
+                        lastReadAtMs = 8_000L,
+                        sortTimestampMs = 8_000L,
+                    ),
+                ),
+            )
+
+            // Updating progress/lastReadAtMs raises sortTimestampMs on older-saved Later article,
+            // yet Later must remain sorted strictly by addedAtMs DESC, id ASC.
+            docDao.updateLocalProgress(
+                id = "later_older_saved",
+                readingProgress = 0.65f,
+                lastReadAtMs = 50_000L,
+            )
+            assertEquals(50_000L, docDao.getById("later_older_saved")!!.sortTimestampMs)
+
+            val laterIds = docDao.observeArticles(DocumentLocations.LATER).first().map { it.id }
+            assertEquals(
+                listOf("later_newer_saved", "later_tie_a", "later_tie_b", "later_older_saved"),
+                laterIds,
+            )
+
+            // Archive preserves sortTimestampMs DESC, id ASC.
+            val archiveIds = docDao.observeArticles(DocumentLocations.ARCHIVE).first().map { it.id }
+            assertEquals(
+                listOf("arch_older_saved_recent", "arch_newer_saved_older_activity"),
+                archiveIds,
+            )
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+
+}

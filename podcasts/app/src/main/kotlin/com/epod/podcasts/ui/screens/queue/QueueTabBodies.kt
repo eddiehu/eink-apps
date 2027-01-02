@@ -32,8 +32,8 @@ import com.epod.eink.ui.components.VerticalChevronGlyph
 import com.epod.eink.ui.components.eInkCombinedClickable
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
-import com.epod.podcasts.data.FeedEpisodeEntity
-import com.epod.podcasts.data.QueuedEpisodeEntity
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
 
 @Composable
 internal fun QueueFeedTabBody(

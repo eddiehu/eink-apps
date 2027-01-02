@@ -1,7 +1,10 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.xray
 
 import java.util.Locale
 import kotlin.math.ln
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.TocEntry
 
 /**
  * Pure-Kotlin (<50 ms) offline X-Ray spoiler cutoff, causal entity graph resolver,

@@ -49,9 +49,9 @@ import com.epod.eink.ui.components.InstantPageFlipContainer
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
-import com.epod.podcasts.data.PodcastsLayoutMode
-import com.epod.podcasts.data.SubscribedPodcastEntity
 import com.epod.podcasts.ui.components.EInkFormatters
+import com.epod.podcasts.data.db.PodcastsLayoutMode
+import com.epod.podcasts.data.db.SubscribedPodcastEntity
 
 internal data class PodcastsGridPageSpec(
     val columns: Int,

@@ -1,6 +1,18 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.html
 
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.splitClassTokens
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.splitClassTokens
+import com.epod.reader.engine.epub.EpubCssParser
+import com.epod.reader.engine.epub.EpubCssStylesheet
+import com.epod.reader.engine.model.BlockTextAlign
+import com.epod.reader.engine.model.CssFontStyle
+import com.epod.reader.engine.model.CssFontWeight
+import com.epod.reader.engine.model.CssLength
+import com.epod.reader.engine.model.CssLengthUnit
+import com.epod.reader.engine.model.CssTextTransform
+import com.epod.reader.engine.model.InlineStyle
+import com.epod.reader.engine.model.InlineStyleSpan
+import com.epod.reader.engine.model.PublisherBlockStyle
+import com.epod.reader.engine.model.PublisherImageStyle
 
 internal data class OpenInlineSpan(
     val style: InlineStyle,

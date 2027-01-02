@@ -1,10 +1,10 @@
 package com.epod.reader.ui.screens
 
-import com.epod.reader.engine.BlockTextStyle
-import com.epod.reader.engine.MeasureRequest
-import com.epod.reader.engine.MeasuredParagraph
-import com.epod.reader.engine.ParagraphMeasurer
-import com.epod.reader.engine.RichText
+import com.epod.reader.engine.model.BlockTextStyle
+import com.epod.reader.engine.model.MeasureRequest
+import com.epod.reader.engine.model.MeasuredParagraph
+import com.epod.reader.engine.model.ParagraphMeasurer
+import com.epod.reader.engine.model.RichText
 import kotlin.math.roundToInt
 
 private const val DEFAULT_PREVIEW_LINE_PX = 18

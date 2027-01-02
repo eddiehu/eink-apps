@@ -32,8 +32,8 @@ import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.data.BookSortOption
-import com.epod.reader.data.BookViewMode
+import com.epod.reader.data.db.BookSortOption
+import com.epod.reader.data.db.BookViewMode
 import com.epod.reader.ui.components.CompactGridViewGlyph
 import com.epod.reader.ui.components.LargeGridViewGlyph
 import com.epod.reader.ui.components.ListViewGlyph

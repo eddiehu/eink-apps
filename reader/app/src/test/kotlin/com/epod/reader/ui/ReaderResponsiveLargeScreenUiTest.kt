@@ -15,15 +15,15 @@ import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.RichText
-import com.epod.reader.engine.TableCell
-import com.epod.reader.engine.TableColumnAlign
-import com.epod.reader.engine.TableRow
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TableCell
+import com.epod.reader.engine.model.TableColumnAlign
+import com.epod.reader.engine.model.TableRow
 import com.epod.reader.ui.screens.FormattingSheet
 import com.epod.reader.ui.screens.ReaderTableViewerSheet
 import com.epod.reader.ui.screens.ReaderTopOverlayBar
@@ -33,6 +33,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.epod.reader.ui.state.ConfirmAction
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w632dp-h840dp-xhdpi", application = Application::class)

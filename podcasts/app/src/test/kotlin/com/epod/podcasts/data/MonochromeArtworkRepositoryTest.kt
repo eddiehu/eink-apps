@@ -25,6 +25,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.podcasts.data.db.ArtworkCacheMetaEntity
+import com.epod.podcasts.data.media.ArtworkCacheMetadataStore
+import com.epod.podcasts.data.media.MonochromeArtworkRepository
 
 class MonochromeArtworkRepositoryTest {
 
@@ -1005,6 +1008,98 @@ class MonochromeArtworkRepositoryTest {
             assertFalse(inFlightReval.await())
             assertTrue("artwork_cache_meta must not be resurrected by stale 304 after clearCache", metaMap.isEmpty())
         }
+
+    @Test
+    fun `MonochromeArtworkRepository requests 960px first and prunes legacy v1 png cache files`() = runTest {
+        val tmpDir = tempFolder.newFolder("art_v2_cache_test")
+        val requestedUrls = mutableListOf<String>()
+        val api = FakePocketCastsApi().apply {
+            onFetchRawBytes = { url ->
+                requestedUrls.add(url)
+                byteArrayOf(1, 2, 3, 4)
+            }
+        }
+        val repo = MonochromeArtworkRepository(
+            artworkDir = tmpDir,
+            api = api,
+            imageTranscoder = { raw -> raw },
+        )
+        // Pre-populate legacy .png file on disk (same safe stem as pod-1)
+        val v2File = repo.cachedFileFor("pod-1")
+        assertTrue(v2File.name.endsWith(".v2.png"))
+        val legacyV1File = File(tmpDir, v2File.name.removeSuffix(".v2.png") + ".png").apply {
+            writeBytes(byteArrayOf(9, 9))
+        }
+
+        // Legacy .png file must NOT satisfy v2 lookup; 960px URL is fetched first
+        val fetched = repo.getArtworkPngBytes("pod-1")
+        assertEquals(listOf(1.toByte(), 2, 3, 4), fetched?.toList())
+        assertEquals(
+            listOf("https://static.pocketcasts.com/discover/images/webp/960/pod-1.webp"),
+            requestedUrls,
+        )
+        assertTrue(v2File.exists())
+
+        // Pruning cleans up legacy .png files while keeping active .v2.png files
+        repo.pruneOrphanedArtwork(setOf("pod-1"))
+        assertTrue(v2File.exists())
+        assertTrue(!legacyV1File.exists())
+    }
+
+    @Test
+    fun `MonochromeArtworkRepository isolates color and mono caches and prunes both suffixes`() = runTest {
+        val tmpDir = tempFolder.newFolder("art_color_cache_test")
+        var isColorMode = false
+        var online = true
+        val api = FakePocketCastsApi().apply {
+            onFetchRawBytes = {
+                if (online) byteArrayOf(7, 8, 9) else throw java.io.IOException("offline")
+            }
+        }
+        val repo = MonochromeArtworkRepository(
+            artworkDir = tmpDir,
+            api = api,
+            colorModeProvider = { isColorMode },
+            imageTranscoder = { raw -> raw + byteArrayOf(0x01) },
+            colorImageTranscoder = { raw -> raw + byteArrayOf(0x02) },
+        )
+
+        // 1. Monochrome mode stores .v2.png
+        val monoBytes = repo.getArtworkPngBytes("pod-1")
+        assertEquals(listOf<Byte>(7, 8, 9, 1), monoBytes?.toList())
+        val monoFile = repo.cachedFileFor("pod-1", colorMode = false)
+        assertTrue(monoFile.name.endsWith(".v2.png"))
+        assertTrue(monoFile.exists())
+
+        // 2. Toggle color mode while offline falls back to .v2.png without creating .color.png
+        isColorMode = true
+        online = false
+        val colorFile = repo.cachedFileFor("pod-1", colorMode = true)
+        assertTrue(colorFile.name.endsWith(".color.png"))
+        val fallbackBytes = repo.getArtworkPngBytes("pod-1")
+        assertEquals(listOf<Byte>(7, 8, 9, 1), fallbackBytes?.toList())
+        assertTrue(!colorFile.exists())
+
+        // 3. Back online: color mode clears failure cooldown and fetches/stores .color.png separately in RAM and disk
+        online = true
+        repo.clearFailureCooldowns()
+        val colorBytes = repo.getArtworkPngBytes("pod-1")
+        assertEquals(listOf<Byte>(7, 8, 9, 2), colorBytes?.toList())
+        assertTrue(colorFile.exists())
+        assertEquals(listOf<Byte>(7, 8, 9, 2), repo.getCachedPngBytesOrNull("pod-1")?.toList())
+
+        isColorMode = false
+        assertEquals(listOf<Byte>(7, 8, 9, 1), repo.getCachedPngBytesOrNull("pod-1")?.toList())
+
+        // 4. Orphan pruning retains both .v2.png and .color.png for active pod-1 and removes both for pod-orphan
+        val orphanMono = repo.cachedFileFor("pod-orphan", colorMode = false).apply { writeBytes(byteArrayOf(1)) }
+        val orphanColor = repo.cachedFileFor("pod-orphan", colorMode = true).apply { writeBytes(byteArrayOf(2)) }
+        repo.pruneOrphanedArtwork(setOf("pod-1"))
+        assertTrue(monoFile.exists())
+        assertTrue(colorFile.exists())
+        assertTrue(!orphanMono.exists())
+        assertTrue(!orphanColor.exists())
+    }
 
     private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
         size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }

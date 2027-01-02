@@ -6,7 +6,7 @@ import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.ResolvedTabBackend
+import com.epod.reader.data.content.ResolvedTabBackend
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.FakeAssetDownloader
 import com.epod.reader.testutil.FakeFeedBackend
@@ -29,6 +29,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.engine.html.GifFirstFrameExtractor
+import com.epod.reader.engine.html.HtmlBlockParser
+import com.epod.reader.engine.html.ResolvedImageAsset
+import com.epod.reader.engine.layout.PageLayoutEngine
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.EmbedKind
+import com.epod.reader.engine.model.ImageAltText
+import com.epod.reader.engine.model.InlineLinkSpan
+import com.epod.reader.engine.model.InlineStyle
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.resolveImageAltDisplay
 
 
 class HtmlInlineAndMediaParserTest {
@@ -528,8 +541,8 @@ class HtmlInlineAndMediaParserTest {
         val tempDir = tempFolder.newFolder("cdm_bounds_test")
         val downloader = FakeAssetDownloader()
         val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao()
-        val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
-        val dm = com.epod.reader.data.ContentDownloadManager(
+        val artwork = com.epod.reader.data.content.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
+        val dm = com.epod.reader.data.content.ContentDownloadManager(
             filesRootDir = File(tempDir, "files"),
             cacheRootDir = File(tempDir, "cache"),
             assetDownloader = downloader,
@@ -751,26 +764,26 @@ class HtmlInlineAndMediaParserTest {
     @Test
     fun contentDownloadManager_backfillMissingSourceUrlPersistsForLegacyArticlesAndSkipsBooksOrExisting() = runTest {
         val tempDir = tempFolder.newFolder("cdm_backfill_src_test")
-        val legacyDoc = com.epod.reader.data.ReaderDocumentEntity(
+        val legacyDoc = com.epod.reader.data.db.ReaderDocumentEntity(
             id = "art_legacy",
-            kind = com.epod.reader.data.DocumentKinds.ARTICLE,
-            location = com.epod.reader.data.DocumentLocations.LATER,
+            kind = com.epod.reader.data.db.DocumentKinds.ARTICLE,
+            location = com.epod.reader.data.db.DocumentLocations.LATER,
             title = "Legacy Article",
             sourceUrl = null,
             isDownloaded = true,
         )
-        val populatedDoc = com.epod.reader.data.ReaderDocumentEntity(
+        val populatedDoc = com.epod.reader.data.db.ReaderDocumentEntity(
             id = "art_populated",
-            kind = com.epod.reader.data.DocumentKinds.ARTICLE,
-            location = com.epod.reader.data.DocumentLocations.LATER,
+            kind = com.epod.reader.data.db.DocumentKinds.ARTICLE,
+            location = com.epod.reader.data.db.DocumentLocations.LATER,
             title = "Populated Article",
             sourceUrl = "https://existing.example.com/post",
             isDownloaded = true,
         )
-        val bookDoc = com.epod.reader.data.ReaderDocumentEntity(
+        val bookDoc = com.epod.reader.data.db.ReaderDocumentEntity(
             id = "book_legacy",
-            kind = com.epod.reader.data.DocumentKinds.BOOK,
-            location = com.epod.reader.data.DocumentLocations.LATER,
+            kind = com.epod.reader.data.db.DocumentKinds.BOOK,
+            location = com.epod.reader.data.db.DocumentLocations.LATER,
             title = "Book",
             sourceUrl = null,
             isDownloaded = true,
@@ -794,8 +807,8 @@ class HtmlInlineAndMediaParserTest {
             listOf(legacyDoc, populatedDoc, bookDoc),
         )
         val downloader = FakeAssetDownloader()
-        val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
-        val dm = com.epod.reader.data.ContentDownloadManager(
+        val artwork = com.epod.reader.data.content.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
+        val dm = com.epod.reader.data.content.ContentDownloadManager(
             filesRootDir = File(tempDir, "files"),
             cacheRootDir = File(tempDir, "cache"),
             assetDownloader = downloader,
@@ -826,10 +839,10 @@ class HtmlInlineAndMediaParserTest {
     @Test
     fun contentDownloadManager_backfillMissingSourceUrlAbortsOnGenerationChangeAndRethrowsCancellation() = runTest {
         val tempDir = tempFolder.newFolder("cdm_backfill_gen_cancel_test")
-        val legacyDoc = com.epod.reader.data.ReaderDocumentEntity(
+        val legacyDoc = com.epod.reader.data.db.ReaderDocumentEntity(
             id = "art_gen",
-            kind = com.epod.reader.data.DocumentKinds.ARTICLE,
-            location = com.epod.reader.data.DocumentLocations.LATER,
+            kind = com.epod.reader.data.db.DocumentKinds.ARTICLE,
+            location = com.epod.reader.data.db.DocumentLocations.LATER,
             title = "Generation Article",
             sourceUrl = null,
             isDownloaded = true,
@@ -854,8 +867,8 @@ class HtmlInlineAndMediaParserTest {
         )
         val dao = com.epod.reader.testutil.InMemoryReaderDocumentDao(listOf(legacyDoc))
         val downloader = FakeAssetDownloader()
-        val artwork = com.epod.reader.data.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
-        val dm = com.epod.reader.data.ContentDownloadManager(
+        val artwork = com.epod.reader.data.content.MonochromeArtworkRepository(File(tempDir, "covers"), downloader)
+        val dm = com.epod.reader.data.content.ContentDownloadManager(
             filesRootDir = File(tempDir, "files"),
             cacheRootDir = File(tempDir, "cache"),
             assetDownloader = downloader,
@@ -883,7 +896,7 @@ class HtmlInlineAndMediaParserTest {
                 throw kotlinx.coroutines.CancellationException("cancelled")
             },
         )
-        val cancelDm = com.epod.reader.data.ContentDownloadManager(
+        val cancelDm = com.epod.reader.data.content.ContentDownloadManager(
             filesRootDir = File(tempDir, "files2"),
             cacheRootDir = File(tempDir, "cache2"),
             assetDownloader = downloader,

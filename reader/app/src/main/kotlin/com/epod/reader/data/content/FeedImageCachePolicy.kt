@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.content
 
 import android.content.Context
 import android.hardware.display.DisplayManager

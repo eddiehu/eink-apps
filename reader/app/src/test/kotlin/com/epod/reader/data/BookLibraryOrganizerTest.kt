@@ -4,6 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.data.db.BookLibraryItem
+import com.epod.reader.data.db.BookLibraryOrganizer
+import com.epod.reader.data.db.BookShelfFilter
+import com.epod.reader.data.db.BookSortOption
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
 
 class BookLibraryOrganizerTest {
 

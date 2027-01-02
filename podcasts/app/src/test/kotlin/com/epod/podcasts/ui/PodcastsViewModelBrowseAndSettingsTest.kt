@@ -27,17 +27,6 @@ import com.epod.podcasts.api.ShowNotesResponse
 import com.epod.podcasts.api.UpNextEpisodeDto
 import com.epod.podcasts.api.UpNextSyncResponse
 import com.epod.podcasts.api.UpNextSyncResult
-import com.epod.podcasts.data.DownloadStatus
-import com.epod.podcasts.data.PodcastCatalogEntity
-import com.epod.podcasts.data.PodcastEpisodeEntity
-import com.epod.podcasts.data.PodcastLocalStore
-import com.epod.podcasts.data.PodcastsSortOrder
-import com.epod.podcasts.data.QueueCandidate
-import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.data.SubscribedPodcastEntity
-import com.epod.podcasts.data.SyncCoordinator
-import com.epod.podcasts.data.parsePublishedEpochMs
-import com.epod.podcasts.data.toQueueCandidate
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.shouldCommitAutofillOnRouteChange
 import com.epod.podcasts.testutil.FakePlayerController
@@ -67,6 +56,17 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.epod.podcasts.data.db.DownloadStatus
+import com.epod.podcasts.data.db.PodcastCatalogEntity
+import com.epod.podcasts.data.db.PodcastEpisodeEntity
+import com.epod.podcasts.data.db.PodcastLocalStore
+import com.epod.podcasts.data.db.PodcastsSortOrder
+import com.epod.podcasts.data.db.QueueCandidate
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.db.SubscribedPodcastEntity
+import com.epod.podcasts.data.db.parsePublishedEpochMs
+import com.epod.podcasts.data.db.toQueueCandidate
+import com.epod.podcasts.data.sync.SyncCoordinator
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PodcastsViewModelBrowseAndSettingsTest {
@@ -1278,7 +1278,7 @@ class PodcastsViewModelBrowseAndSettingsTest {
                 appPreferences = syncHarness.prefs,
                 syncCoordinator = syncHarness.coordinator,
                 downloadController = syncHarness.downloads,
-                chapterExtractor = com.epod.podcasts.data.ChapterExtractor(api = syncHarness.api, localStore = gatedStore, ioDispatcher = testDispatcher),
+                chapterExtractor = com.epod.podcasts.data.media.ChapterExtractor(api = syncHarness.api, localStore = gatedStore, ioDispatcher = testDispatcher),
                 playerController = player,
                 ioDispatcher = testDispatcher,
                 defaultDispatcher = testDispatcher,

@@ -36,7 +36,7 @@ import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.ui.RemoteProgressSyncSheetState
+import com.epod.reader.ui.state.RemoteProgressSyncSheetState
 import com.epod.reader.ui.components.EInkFormatters
 import java.util.Locale
 

@@ -14,18 +14,11 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -33,14 +26,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsCompat
@@ -68,21 +55,16 @@ import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.EInkApplication
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.MuditaDisplayModeController
-import com.epod.eink.ui.components.BindMuditaDisplayMode
+import com.epod.eink.ui.components.EInkAppShellFrame
 import com.epod.eink.ui.components.EInkBootstrapSplashHost
 import com.epod.eink.ui.components.EInkPushNavigationHost
 import com.epod.eink.ui.components.EInkSettingsRoutes
-import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.components.applyEInkSystemBars
-import com.epod.eink.ui.components.computeNonImmersiveCutoutInsetsPx
 import com.epod.eink.ui.components.createMuditaDisplayModeController
 import com.epod.eink.ui.components.enableEInkEdgeToEdge
-import com.epod.eink.ui.components.rememberDisplayCutoutState
-import com.epod.eink.ui.components.rememberEInkShellCutoutInsets
 import com.epod.eink.ui.components.rememberIsScreenInteractive
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.formatUiFontSelectionSummary
-import com.epod.eink.ui.theme.EInkTheme
 import kotlinx.coroutines.awaitCancellation
 
 class MainActivity : ComponentActivity() {
@@ -347,19 +329,7 @@ private fun CameraAppShell(
     } else {
         state.muditaDisplayMode
     }
-    BindMuditaDisplayMode(
-        controller = muditaDisplayModeController,
-        nonEInkMode = state.nonEInkMode,
-        isScreenInteractive = isScreenInteractive,
-        preferredMode = activeMuditaMode,
-        kompaktModeEnabled = state.muditaKompaktMode,
-    )
-
-    // Report Time-To-Full-Display after Frame 1 composition & layout
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        onFirstFrameDrawn()
-    }
+    val showStatusBar = state.route != CameraRoute.Viewfinder
 
     // Lifecycle-gated MediaStore ContentObserver: RESUMED + interactive only (0 Hz screen-off)
     LaunchedEffect(lifecycleOwner, isScreenInteractive) {
@@ -392,227 +362,173 @@ private fun CameraAppShell(
         }
     }
 
-    EInkTheme(
-        nightModeSetting = state.nightModeSetting,
-        nonEInkMode = state.nonEInkMode,
-        lightColorTheme = state.lightColorTheme,
-        darkColorTheme = state.darkColorTheme,
-        uiFontSelection = state.uiFontSelection,
+    EInkAppShellFrame(
+        appearance = state.appearanceState,
         userFonts = state.userFonts,
         customFontGeneration = state.customFontGeneration,
-        uiFontScalePercent = state.uiFontScalePercent,
+        muditaDisplayModeController = muditaDisplayModeController,
+        onFirstFrameDrawn = onFirstFrameDrawn,
+        onExitKompaktPreview = { viewModel.setKompaktPreviewMode(KompaktPreviewMode.OFF) },
+        onApplySystemBars = { nightMode, bgArgb -> onApplySystemBars(nightMode, bgArgb, showStatusBar) },
+        isScreenInteractive = isScreenInteractive,
+        preferredMuditaDisplayMode = activeMuditaMode,
+        showStatusBar = showStatusBar,
+        backHandlerEnabled = state.route != CameraRoute.Viewfinder || state.isStockPickerOpen,
+        onNavigateBack = { viewModel.navigateBack() },
     ) {
-        val colors = EInkTheme.colors
-        val bgArgb = colors.background.toArgb()
-        val showStatusBar = state.route != CameraRoute.Viewfinder
+        EInkPushNavigationHost(
+            currentKey = state.route,
+            parentKey = ::resolveCameraRouteParent,
+            isRootKey = ::isCameraRootRoute,
+            swipeBackEnabled = state.route != CameraRoute.Viewfinder,
+            onBack = { viewModel.navigateBack() },
+            modifier = Modifier.fillMaxSize(),
+        ) { route ->
+            when (route) {
+                CameraRoute.Viewfinder -> {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        ViewfinderScreen(
+                            stock = state.stock,
+                            flashMode = state.flashMode,
+                            evBias = state.evBias,
+                            pendingCount = state.pendingCount,
+                            permissionState = state.permissionState,
+                            isCameraReady = state.cameraState == com.epod.camera.camera.CameraState.OPEN ||
+                                state.cameraState == com.epod.camera.camera.CameraState.CAPTURING,
+                            isCapturing = state.isCapturing,
+                            captureFlashCounter = state.captureFlashCounter,
+                            statusMessage = state.statusMessage,
+                            onCycleFlash = viewModel::cycleFlashMode,
+                            onCycleEv = viewModel::cycleEvBias,
+                            onOpenSettings = viewModel::openSettings,
+                            onOpenGallery = viewModel::openGallery,
+                            onShutterClick = viewModel::triggerCapture,
+                            onOpenStockPicker = viewModel::openStockPicker,
+                            onRetryPermission = onRetryPermission,
+                            onOpenAppSettings = onOpenAppSettings,
+                            isDeveloping = state.isDeveloping,
+                            onDevelopNow = viewModel::developNow,
+                            latestGalleryItem = state.galleryItems.firstOrNull(),
+                            cachedThumbnailLookup = { viewModel.peekCachedBitmapOrNull(it, isPreview = true) },
+                            thumbnailLoader = { viewModel.loadBitmap(it, isPreview = true) },
+                            previewContent = { previewMod ->
+                                CameraPreviewView(
+                                    previewSize = previewSize,
+                                    onSurfaceTextureChanged = { surfaceTexture = it },
+                                    modifier = previewMod,
+                                )
+                            },
+                        )
 
-        LaunchedEffect(colors.isNightMode, bgArgb, showStatusBar) {
-            onApplySystemBars(colors.isNightMode, bgArgb, showStatusBar)
-        }
-
-        BackHandler(enabled = state.route != CameraRoute.Viewfinder || state.isStockPickerOpen) {
-            viewModel.navigateBack()
-        }
-
-        val hostDensity = LocalDensity.current
-        val cutoutState = rememberDisplayCutoutState()
-        val nonImmersiveCutout = computeNonImmersiveCutoutInsetsPx(
-            effectiveEdgeInsets = cutoutState.snapshot.effectiveEdgeInsets,
-            bufferPx = with(hostDensity) { 6.dp.roundToPx() },
-        )
-        val appliedHorizontalCutoutDp = with(hostDensity) { nonImmersiveCutout.horizontalPx.toDp() }
-        val shellCutoutInsets = rememberEInkShellCutoutInsets(cutoutState = cutoutState)
-        val contentInsets = if (showStatusBar) {
-            shellCutoutInsets
-        } else {
-            WindowInsets.navigationBars.union(WindowInsets.displayCutout)
-        }
-        val style = EInkTheme.style
-        val statusBarTopPx = contentInsets.getTop(hostDensity)
-        val paintStatusBarSurface = showStatusBar &&
-            style.isTonal &&
-            state.kompaktPreviewMode == KompaktPreviewMode.OFF &&
-            statusBarTopPx > 0
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawBehind {
-                    drawRect(colors.background)
-                    if (paintStatusBarSurface) {
-                        drawRect(
-                            color = colors.surface,
-                            size = Size(size.width, statusBarTopPx.toFloat()),
+                        StockPickerSheet(
+                            visible = state.isStockPickerOpen,
+                            selectedStock = state.stock,
+                            onSelectStock = viewModel::selectStock,
+                            onDismiss = viewModel::dismissStockPicker,
                         )
                     }
-                },
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(contentInsets)
-                    .imePadding(),
-            ) {
-                KompaktPreviewContainer(
-                    mode = state.kompaktPreviewMode,
-                    onExitPreview = { viewModel.setKompaktPreviewMode(KompaktPreviewMode.OFF) },
-                ) {
-                    EInkPushNavigationHost(
-                        currentKey = state.route,
-                        parentKey = ::resolveCameraRouteParent,
-                        isRootKey = ::isCameraRootRoute,
-                        swipeBackEnabled = state.route != CameraRoute.Viewfinder,
+                }
+
+                CameraRoute.Gallery -> {
+                    GalleryScreen(
+                        items = state.galleryItems,
+                        nonEInkMode = state.nonEInkMode,
+                        cachedThumbnailLookup = { item ->
+                            viewModel.peekCachedBitmapOrNull(item, isPreview = true)
+                        },
+                        thumbnailLoader = { item ->
+                            viewModel.loadBitmap(item, isPreview = true)
+                        },
                         onBack = { viewModel.navigateBack() },
-                        modifier = Modifier.fillMaxSize(),
-                    ) { route ->
-                        when (route) {
-                            CameraRoute.Viewfinder -> {
-                                Box(modifier = Modifier.fillMaxSize()) {
-                                    ViewfinderScreen(
-                                        stock = state.stock,
-                                        flashMode = state.flashMode,
-                                        evBias = state.evBias,
-                                        pendingCount = state.pendingCount,
-                                        permissionState = state.permissionState,
-                                        isCameraReady = state.cameraState == com.epod.camera.camera.CameraState.OPEN ||
-                                            state.cameraState == com.epod.camera.camera.CameraState.CAPTURING,
-                                        isCapturing = state.isCapturing,
-                                        captureFlashCounter = state.captureFlashCounter,
-                                        statusMessage = state.statusMessage,
-                                        onCycleFlash = viewModel::cycleFlashMode,
-                                        onCycleEv = viewModel::cycleEvBias,
-                                        onOpenSettings = viewModel::openSettings,
-                                        onOpenGallery = viewModel::openGallery,
-                                        onShutterClick = viewModel::triggerCapture,
-                                        onOpenStockPicker = viewModel::openStockPicker,
-                                        onRetryPermission = onRetryPermission,
-                                        onOpenAppSettings = onOpenAppSettings,
-                                        isDeveloping = state.isDeveloping,
-                                        onDevelopNow = viewModel::developNow,
-                                        latestGalleryItem = state.galleryItems.firstOrNull(),
-                                        cachedThumbnailLookup = { viewModel.peekCachedBitmapOrNull(it, isPreview = true) },
-                                        thumbnailLoader = { viewModel.loadBitmap(it, isPreview = true) },
-                                        previewContent = { previewMod ->
-                                            CameraPreviewView(
-                                                previewSize = previewSize,
-                                                onSurfaceTextureChanged = { surfaceTexture = it },
-                                                modifier = previewMod,
-                                            )
-                                        },
-                                    )
+                        onSelectItem = viewModel::openPhotoViewer,
+                        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                    )
+                }
 
-                                    StockPickerSheet(
-                                        visible = state.isStockPickerOpen,
-                                        selectedStock = state.stock,
-                                        onSelectStock = viewModel::selectStock,
-                                        onDismiss = viewModel::dismissStockPicker,
-                                    )
+                is CameraRoute.PhotoViewer -> {
+                    val viewedItem = remember(state.galleryItems, route.itemId, route.expectedDisplayName) {
+                        state.galleryItems.firstOrNull { it.id == route.itemId }
+                            ?: route.expectedDisplayName?.let { expectedName ->
+                                state.galleryItems.firstOrNull {
+                                    it is com.epod.camera.model.GalleryItem.Developed &&
+                                        it.displayName == expectedName
                                 }
                             }
-
-                            CameraRoute.Gallery -> {
-                                GalleryScreen(
-                                    items = state.galleryItems,
-                                    nonEInkMode = state.nonEInkMode,
-                                    cachedThumbnailLookup = { item ->
-                                        viewModel.peekCachedBitmapOrNull(item, isPreview = true)
-                                    },
-                                    thumbnailLoader = { item ->
-                                        viewModel.loadBitmap(item, isPreview = true)
-                                    },
-                                    onBack = { viewModel.navigateBack() },
-                                    onSelectItem = viewModel::openPhotoViewer,
-                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                                )
-                            }
-
-                            is CameraRoute.PhotoViewer -> {
-                                val viewedItem = remember(state.galleryItems, route.itemId, route.expectedDisplayName) {
-                                    state.galleryItems.firstOrNull { it.id == route.itemId }
-                                        ?: route.expectedDisplayName?.let { expectedName ->
-                                            state.galleryItems.firstOrNull {
-                                                it is com.epod.camera.model.GalleryItem.Developed &&
-                                                    it.displayName == expectedName
-                                            }
-                                        }
-                                }
-                                PhotoViewerScreen(
-                                    item = viewedItem,
-                                    cachedPreviewLookup = { item ->
-                                        viewModel.peekCachedBitmapOrNull(item, isPreview = false)
-                                    },
-                                    previewLoader = { item ->
-                                        viewModel.loadBitmap(item, isPreview = false)
-                                    },
-                                    stockLabelLoader = viewModel::loadStockLabel,
-                                    onBack = { viewModel.navigateBack() },
-                                    onDeleteConfirmed = viewModel::deleteGalleryItem,
-                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                                )
-                            }
-
-                            is CameraRoute.Settings -> {
-                                CameraSettingsContent(
-                                    state = state,
-                                    viewModel = viewModel,
-                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                                )
-                            }
-
-                            is CameraRoute.AppearanceSettings -> {
-                                EInkSettingsRoutes.Appearance(
-                                    appearance = state.appearanceState,
-                                    onBack = { viewModel.navigateBack() },
-                                    onSetNightModeSetting = viewModel::setNightModeSetting,
-                                    onSetDarkAppIcon = viewModel::setDarkAppIcon,
-                                    onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
-                                    onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
-                                    onSetLightColorTheme = viewModel::setLightColorTheme,
-                                    onSetDarkColorTheme = viewModel::setDarkColorTheme,
-                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                                )
-                            }
-
-                            is CameraRoute.UiFontPicker -> {
-                                EInkSettingsRoutes.UiFontPicker(
-                                    appearance = state.appearanceState,
-                                    userFonts = state.userFonts,
-                                    customFontFolderName = state.customFontFolderName,
-                                    isScanningCustomFonts = state.isScanningCustomFonts,
-                                    onBack = { viewModel.navigateBack() },
-                                    onSelectUiFontSelection = viewModel::setUiFontSelection,
-                                    onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
-                                    onSelectCustomFontFolder = viewModel::selectCustomFontFolder,
-                                    onRescanCustomFontFolder = viewModel::rescanCustomFontFolder,
-                                    onClearCustomFontFolder = viewModel::clearCustomFontFolder,
-                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                                )
-                            }
-
-                            is CameraRoute.DevSettings -> {
-                                EInkSettingsRoutes.DevSettings(
-                                    appearance = state.appearanceState,
-                                    storageSummary = state.storageSummary,
-                                    muditaDisplayModeController = muditaDisplayModeController,
-                                    onBack = { viewModel.navigateBack() },
-                                    onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
-                                    onRefreshStorageStats = viewModel::refreshStorageStats,
-                                    onSetMuditaKompaktMode = viewModel::setMuditaKompaktMode,
-                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                                    extraSections = {
-                                        CameraRawCaptureDevSection(
-                                            keepRawCaptures = state.keepRawCaptures,
-                                            rawCaptureSummary = state.rawCaptureSummary,
-                                            rawCaptureCount = state.rawCaptureCount,
-                                            rawCaptureTotalBytes = state.rawCaptureTotalBytes,
-                                            onSetKeepRawCaptures = viewModel::setKeepRawCaptures,
-                                            onClearRawCaptures = viewModel::clearRawCaptures,
-                                        )
-                                    },
-                                )
-                            }
-                        }
                     }
+                    PhotoViewerScreen(
+                        item = viewedItem,
+                        cachedPreviewLookup = { item ->
+                            viewModel.peekCachedBitmapOrNull(item, isPreview = false)
+                        },
+                        previewLoader = { item ->
+                            viewModel.loadBitmap(item, isPreview = false)
+                        },
+                        stockLabelLoader = viewModel::loadStockLabel,
+                        onBack = { viewModel.navigateBack() },
+                        onDeleteConfirmed = viewModel::deleteGalleryItem,
+                        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                    )
+                }
+
+                is CameraRoute.Settings -> {
+                    CameraSettingsContent(
+                        state = state,
+                        viewModel = viewModel,
+                        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                    )
+                }
+
+                is CameraRoute.AppearanceSettings -> {
+                    EInkSettingsRoutes.Appearance(
+                        appearance = state.appearanceState,
+                        onBack = { viewModel.navigateBack() },
+                        onSetNightModeSetting = viewModel::setNightModeSetting,
+                        onSetDarkAppIcon = viewModel::setDarkAppIcon,
+                        onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+                        onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
+                        onSetLightColorTheme = viewModel::setLightColorTheme,
+                        onSetDarkColorTheme = viewModel::setDarkColorTheme,
+                        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                    )
+                }
+
+                is CameraRoute.UiFontPicker -> {
+                    EInkSettingsRoutes.UiFontPicker(
+                        appearance = state.appearanceState,
+                        userFonts = state.userFonts,
+                        customFontFolderName = state.customFontFolderName,
+                        isScanningCustomFonts = state.isScanningCustomFonts,
+                        onBack = { viewModel.navigateBack() },
+                        onSelectUiFontSelection = viewModel::setUiFontSelection,
+                        onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
+                        onSelectCustomFontFolder = viewModel::selectCustomFontFolder,
+                        onRescanCustomFontFolder = viewModel::rescanCustomFontFolder,
+                        onClearCustomFontFolder = viewModel::clearCustomFontFolder,
+                        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                    )
+                }
+
+                is CameraRoute.DevSettings -> {
+                    EInkSettingsRoutes.DevSettings(
+                        appearance = state.appearanceState,
+                        storageSummary = state.storageSummary,
+                        muditaDisplayModeController = muditaDisplayModeController,
+                        onBack = { viewModel.navigateBack() },
+                        onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
+                        onRefreshStorageStats = viewModel::refreshStorageStats,
+                        onSetMuditaKompaktMode = viewModel::setMuditaKompaktMode,
+                        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                        extraSections = {
+                            CameraRawCaptureDevSection(
+                                keepRawCaptures = state.keepRawCaptures,
+                                rawCaptureSummary = state.rawCaptureSummary,
+                                rawCaptureCount = state.rawCaptureCount,
+                                rawCaptureTotalBytes = state.rawCaptureTotalBytes,
+                                onSetKeepRawCaptures = viewModel::setKeepRawCaptures,
+                                onClearRawCaptures = viewModel::clearRawCaptures,
+                            )
+                        },
+                    )
                 }
             }
         }

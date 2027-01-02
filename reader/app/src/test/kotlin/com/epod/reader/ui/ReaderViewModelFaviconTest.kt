@@ -8,11 +8,11 @@ import com.epod.reader.backends.common.sha256Hex
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.FaviconCacheRepository
-import com.epod.reader.data.FaviconImageTranscoder
-import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.favicon.FaviconCacheRepository
+import com.epod.reader.data.favicon.FaviconImageTranscoder
+import com.epod.reader.data.db.ReaderDocumentEntity
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.FakeAssetDownloader
 import com.epod.eink.testutil.FakeNetworkMonitor
@@ -157,10 +157,10 @@ class ReaderViewModelFaviconTest : ReaderViewModelTestBase() {
             advanceUntilIdle()
 
             assertEquals(0, harness.viewModel.uiState.value.faviconCacheVersion)
-            assertNull(harness.viewModel.peekCachedFavicon(article))
-            assertNull(harness.viewModel.peekCachedFavicon(book))
+            assertNull(harness.viewModel.media.peekCachedFavicon(article))
+            assertNull(harness.viewModel.media.peekCachedFavicon(book))
 
-            val loaded = harness.viewModel.loadFaviconBitmap(article)
+            val loaded = harness.viewModel.media.loadFaviconBitmap(article)
             advanceUntilIdle()
 
             assertNotNull(loaded)
@@ -170,13 +170,13 @@ class ReaderViewModelFaviconTest : ReaderViewModelTestBase() {
 
             // Subsequent peek returns the exact RAM FaviconBitmap with zero network or disk I/O
             assetDownloader.binaryAssets.clear()
-            val peeked = harness.viewModel.peekCachedFavicon(article)
+            val peeked = harness.viewModel.media.peekCachedFavicon(article)
             assertSame(loaded, peeked)
             assertEquals(1, assetDownloader.rawFetchCounts[iconUrl]?.get() ?: 0)
 
             // Books are always ignored
-            assertNull(harness.viewModel.loadFaviconBitmap(book))
-            assertNull(harness.viewModel.peekCachedFavicon(book))
+            assertNull(harness.viewModel.media.loadFaviconBitmap(book))
+            assertNull(harness.viewModel.media.peekCachedFavicon(book))
             assertEquals(1, assetDownloader.rawFetchCounts[iconUrl]?.get() ?: 0)
         }
 
@@ -229,7 +229,7 @@ class ReaderViewModelFaviconTest : ReaderViewModelTestBase() {
                 sourceIconUrl = otherUrl,
             )
 
-            val pageResult = harness.viewModel.loadFaviconsForPage(listOf(docA, docB, docC, book))
+            val pageResult = harness.viewModel.media.loadFaviconsForPage(listOf(docA, docB, docC, book))
             advanceUntilIdle()
 
             assertEquals(setOf("a1", "a2", "a3"), pageResult.keys)

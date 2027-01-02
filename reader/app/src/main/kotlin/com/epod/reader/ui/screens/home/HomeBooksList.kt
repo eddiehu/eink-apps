@@ -44,10 +44,10 @@ import com.epod.eink.ui.theme.EInkStyle
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.data.BookLibraryItem
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.db.BookLibraryItem
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
 import com.epod.reader.ui.components.CloudDownloadGlyph
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.HeartGlyph

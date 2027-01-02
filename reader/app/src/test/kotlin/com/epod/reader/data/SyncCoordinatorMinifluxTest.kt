@@ -31,6 +31,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.favicon.FaviconKeyResolver
+import com.epod.reader.data.sync.PublicShareActionResult
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SyncCoordinatorMinifluxTest {

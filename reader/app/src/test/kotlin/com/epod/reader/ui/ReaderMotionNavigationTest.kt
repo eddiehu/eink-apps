@@ -34,32 +34,32 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.isReaderSwipeBackEnabled
 import com.epod.reader.backends.model.ProviderType
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.XRayBookStateEntity
-import com.epod.reader.data.XRayModelCatalog
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.FootnoteDefinition
-import com.epod.reader.engine.ImageAltText
-import com.epod.reader.engine.PageLayoutMetrics
-import com.epod.reader.engine.PageSlice
-import com.epod.reader.engine.PaginatedDocument
-import com.epod.reader.engine.ParsedDocument
-import com.epod.reader.engine.ProvisionalBookPageEstimate
-import com.epod.reader.engine.ReaderFooterMetricMode
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.RenderedPage
-import com.epod.reader.engine.RichText
-import com.epod.reader.engine.TableCell
-import com.epod.reader.engine.TableColumnAlign
-import com.epod.reader.engine.TableRow
-import com.epod.reader.engine.TocEntry
-import com.epod.reader.engine.XRayBookIndexStatus
-import com.epod.reader.engine.XRayEntityCard
-import com.epod.reader.engine.XRayEntityCategory
-import com.epod.reader.engine.XRayEntityTimelineEntry
-import com.epod.reader.engine.charLength
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.db.XRayBookStateEntity
+import com.epod.reader.data.xray.XRayModelCatalog
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.FootnoteDefinition
+import com.epod.reader.engine.model.ImageAltText
+import com.epod.reader.engine.model.PageLayoutMetrics
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.PaginatedDocument
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.ProvisionalBookPageEstimate
+import com.epod.reader.engine.model.ReaderFooterMetricMode
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RenderedPage
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TableCell
+import com.epod.reader.engine.model.TableColumnAlign
+import com.epod.reader.engine.model.TableRow
+import com.epod.reader.engine.model.TocEntry
+import com.epod.reader.engine.xray.XRayBookIndexStatus
+import com.epod.reader.engine.xray.XRayEntityCard
+import com.epod.reader.engine.xray.XRayEntityCategory
+import com.epod.reader.engine.xray.XRayEntityTimelineEntry
+import com.epod.reader.engine.model.charLength
 import com.epod.reader.ui.screens.FormattingSheet
 import com.epod.reader.ui.screens.PaginatedPagerSyncAction
 import com.epod.reader.ui.screens.ReaderFootnoteBox
@@ -82,6 +82,19 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ConfirmAction
+import com.epod.reader.ui.state.ReaderReturnAnchor
+import com.epod.reader.ui.state.ReaderShareSheetState
+import com.epod.reader.ui.state.ReaderUiState
+import com.epod.reader.ui.state.XRayTab
+import com.epod.reader.ui.state.isReaderRootRoute
+import com.epod.reader.ui.state.resolveReaderPushParent
+import com.epod.reader.ui.screens.ReaderActionCallbacks
+import com.epod.reader.ui.screens.ReaderDocumentInputs
+import com.epod.reader.ui.screens.ReaderFormattingInputs
+import com.epod.reader.ui.screens.ReaderMediaAndChromeInputs
+import com.epod.reader.ui.screens.ReaderOverlayInputs
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
@@ -404,46 +417,56 @@ class ReaderMotionNavigationTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 ReaderScreen(
-                    doc = sampleArticleEntity(),
-                    parsedDocument = sampleParsedDocument(),
-                    paginatedDocument = paginatedDoc,
-                    currentPage = currentPage,
-                    formatting = ReaderFormatting(),
-                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-                    nightModeSetting = NightModeSetting.OFF,
-                    nonEInkMode = true,
-                    paginationEnabled = true,
-                    isDownloading = false,
-                    isLoading = false,
-                    loadError = null,
-                    showOverlay = showOverlay,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    readerJumpSeq = readerJumpSeq,
-                    onViewportMeasured = { _, _, _, _, _, _ -> },
-                    onPrevPage = { prevCalls++ },
-                    onNextPage = { nextCalls++ },
-                    onGoToPage = { page ->
-                        goToCalls += page
-                        currentPage = page
-                    },
-                    onToggleOverlay = { showOverlay = !showOverlay },
-                    onBack = {},
-                    onOpenToc = {},
-                    onToggleFormattingSheet = {},
-                    onRequestConfirmAction = {},
-                    onConfirmPendingAction = {},
-                    onCancelConfirmAction = {},
-                    onRetryLoad = {},
-                    onSetFontSizeSp = {},
-                    onSetLineHeightMultiplier = {},
-                    onSetHorizontalMarginDp = {},
-                    onSetVerticalMarginDp = {},
-                    onSetJustified = {},
-                    onSetNightModeSetting = {},
-                    onCycleFooterMetricMode = {},
-                    peekInlineImageBitmap = { null },
-                    loadInlineImageBitmap = { null },
+                    docInputs = ReaderDocumentInputs(
+                        doc = sampleArticleEntity(),
+                        parsedDocument = sampleParsedDocument(),
+                        paginatedDocument = paginatedDoc,
+                        currentPage = currentPage,
+                        isDownloading = false,
+                        isLoading = false,
+                        loadError = null,
+                        readerJumpSeq = readerJumpSeq,
+                    ),
+                    formattingInputs = ReaderFormattingInputs(
+                        formatting = ReaderFormatting(),
+                        footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = true,
+                        paginationEnabled = true,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    ),
+                    overlayInputs = ReaderOverlayInputs(
+                        showOverlay = showOverlay,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                    ),
+                    mediaInputs = ReaderMediaAndChromeInputs(
+                        peekInlineImageBitmap = { null },
+                        loadInlineImageBitmap = { null },
+                    ),
+                    callbacks = ReaderActionCallbacks(
+                        onViewportMeasured = { _, _, _, _, _, _ -> },
+                        onPrevPage = { prevCalls++ },
+                        onNextPage = { nextCalls++ },
+                        onGoToPage = { page ->
+                            goToCalls += page
+                            currentPage = page
+                        },
+                        onToggleOverlay = { showOverlay = !showOverlay },
+                        onBack = {},
+                        onOpenToc = {},
+                        onToggleFormattingSheet = {},
+                        onRequestConfirmAction = {},
+                        onConfirmPendingAction = {},
+                        onCancelConfirmAction = {},
+                        onRetryLoad = {},
+                        onCycleFooterMetricMode = {},
+                    ),
                 )
             }
         }
@@ -508,47 +531,57 @@ class ReaderMotionNavigationTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 ReaderScreen(
-                    doc = sampleArticleEntity(),
-                    parsedDocument = sampleParsedDocument(),
-                    paginatedDocument = paginatedDoc,
-                    currentPage = currentPage,
-                    formatting = ReaderFormatting(),
-                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-                    nightModeSetting = NightModeSetting.OFF,
-                    nonEInkMode = true,
-                    paginationEnabled = true,
-                    isDownloading = false,
-                    isLoading = false,
-                    loadError = null,
-                    showOverlay = false,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    supportsDualPane = true,
-                    isDualPane = true,
-                    onViewportMeasured = { _, _, _, _, _, _ -> },
-                    onPrevPage = {},
-                    onNextPage = {},
-                    onGoToPage = { page ->
-                        goToCalls += page
-                        currentPage = page
-                    },
-                    onToggleOverlay = {},
-                    onBack = {},
-                    onOpenToc = {},
-                    onToggleFormattingSheet = {},
-                    onRequestConfirmAction = {},
-                    onConfirmPendingAction = {},
-                    onCancelConfirmAction = {},
-                    onRetryLoad = {},
-                    onSetFontSizeSp = {},
-                    onSetLineHeightMultiplier = {},
-                    onSetHorizontalMarginDp = {},
-                    onSetVerticalMarginDp = {},
-                    onSetJustified = {},
-                    onSetNightModeSetting = {},
-                    onCycleFooterMetricMode = {},
-                    peekInlineImageBitmap = { null },
-                    loadInlineImageBitmap = { null },
+                    docInputs = ReaderDocumentInputs(
+                        doc = sampleArticleEntity(),
+                        parsedDocument = sampleParsedDocument(),
+                        paginatedDocument = paginatedDoc,
+                        currentPage = currentPage,
+                        isDownloading = false,
+                        isLoading = false,
+                        loadError = null,
+                        supportsDualPane = true,
+                        isDualPane = true,
+                    ),
+                    formattingInputs = ReaderFormattingInputs(
+                        formatting = ReaderFormatting(),
+                        footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = true,
+                        paginationEnabled = true,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    ),
+                    overlayInputs = ReaderOverlayInputs(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                    ),
+                    mediaInputs = ReaderMediaAndChromeInputs(
+                        peekInlineImageBitmap = { null },
+                        loadInlineImageBitmap = { null },
+                    ),
+                    callbacks = ReaderActionCallbacks(
+                        onViewportMeasured = { _, _, _, _, _, _ -> },
+                        onPrevPage = {},
+                        onNextPage = {},
+                        onGoToPage = { page ->
+                            goToCalls += page
+                            currentPage = page
+                        },
+                        onToggleOverlay = {},
+                        onBack = {},
+                        onOpenToc = {},
+                        onToggleFormattingSheet = {},
+                        onRequestConfirmAction = {},
+                        onConfirmPendingAction = {},
+                        onCancelConfirmAction = {},
+                        onRetryLoad = {},
+                        onCycleFooterMetricMode = {},
+                    ),
                 )
             }
         }
@@ -577,42 +610,52 @@ class ReaderMotionNavigationTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = false) {
                 ReaderScreen(
-                    doc = sampleArticleEntity(),
-                    parsedDocument = sampleParsedDocument(),
-                    paginatedDocument = paginatedDoc,
-                    currentPage = 0,
-                    formatting = ReaderFormatting(),
-                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-                    nightModeSetting = NightModeSetting.OFF,
-                    nonEInkMode = false,
-                    paginationEnabled = true,
-                    isDownloading = false,
-                    isLoading = false,
-                    loadError = null,
-                    showOverlay = false,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    onViewportMeasured = { _, _, _, _, _, _ -> },
-                    onPrevPage = {},
-                    onNextPage = { nextCalls++ },
-                    onGoToPage = { goToCalls++ },
-                    onToggleOverlay = {},
-                    onBack = {},
-                    onOpenToc = {},
-                    onToggleFormattingSheet = {},
-                    onRequestConfirmAction = {},
-                    onConfirmPendingAction = {},
-                    onCancelConfirmAction = {},
-                    onRetryLoad = {},
-                    onSetFontSizeSp = {},
-                    onSetLineHeightMultiplier = {},
-                    onSetHorizontalMarginDp = {},
-                    onSetVerticalMarginDp = {},
-                    onSetJustified = {},
-                    onSetNightModeSetting = {},
-                    onCycleFooterMetricMode = {},
-                    peekInlineImageBitmap = { null },
-                    loadInlineImageBitmap = { null },
+                    docInputs = ReaderDocumentInputs(
+                        doc = sampleArticleEntity(),
+                        parsedDocument = sampleParsedDocument(),
+                        paginatedDocument = paginatedDoc,
+                        currentPage = 0,
+                        isDownloading = false,
+                        isLoading = false,
+                        loadError = null,
+                    ),
+                    formattingInputs = ReaderFormattingInputs(
+                        formatting = ReaderFormatting(),
+                        footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = false,
+                        paginationEnabled = true,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    ),
+                    overlayInputs = ReaderOverlayInputs(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                    ),
+                    mediaInputs = ReaderMediaAndChromeInputs(
+                        peekInlineImageBitmap = { null },
+                        loadInlineImageBitmap = { null },
+                    ),
+                    callbacks = ReaderActionCallbacks(
+                        onViewportMeasured = { _, _, _, _, _, _ -> },
+                        onPrevPage = {},
+                        onNextPage = { nextCalls++ },
+                        onGoToPage = { goToCalls++ },
+                        onToggleOverlay = {},
+                        onBack = {},
+                        onOpenToc = {},
+                        onToggleFormattingSheet = {},
+                        onRequestConfirmAction = {},
+                        onConfirmPendingAction = {},
+                        onCancelConfirmAction = {},
+                        onRetryLoad = {},
+                        onCycleFooterMetricMode = {},
+                    ),
                 )
             }
         }
@@ -674,45 +717,55 @@ class ReaderMotionNavigationTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 ReaderScreen(
-                    doc = sampleArticleEntity(),
-                    parsedDocument = sampleParsedDocument(),
-                    paginatedDocument = paginatedDoc,
-                    currentPage = currentPage,
-                    formatting = ReaderFormatting(),
-                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-                    nightModeSetting = NightModeSetting.OFF,
-                    nonEInkMode = true,
-                    paginationEnabled = true,
-                    isDownloading = false,
-                    isLoading = false,
-                    loadError = null,
-                    showOverlay = false,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    onViewportMeasured = { _, _, _, _, _, _ -> },
-                    onPrevPage = {},
-                    onNextPage = {},
-                    onGoToPage = { page ->
-                        goToCalls += page
-                        currentPage = page
-                    },
-                    onToggleOverlay = {},
-                    onBack = {},
-                    onOpenToc = {},
-                    onToggleFormattingSheet = {},
-                    onRequestConfirmAction = {},
-                    onConfirmPendingAction = {},
-                    onCancelConfirmAction = {},
-                    onRetryLoad = {},
-                    onSetFontSizeSp = {},
-                    onSetLineHeightMultiplier = {},
-                    onSetHorizontalMarginDp = {},
-                    onSetVerticalMarginDp = {},
-                    onSetJustified = {},
-                    onSetNightModeSetting = {},
-                    onCycleFooterMetricMode = {},
-                    peekInlineImageBitmap = { null },
-                    loadInlineImageBitmap = { null },
+                    docInputs = ReaderDocumentInputs(
+                        doc = sampleArticleEntity(),
+                        parsedDocument = sampleParsedDocument(),
+                        paginatedDocument = paginatedDoc,
+                        currentPage = currentPage,
+                        isDownloading = false,
+                        isLoading = false,
+                        loadError = null,
+                    ),
+                    formattingInputs = ReaderFormattingInputs(
+                        formatting = ReaderFormatting(),
+                        footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = true,
+                        paginationEnabled = true,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    ),
+                    overlayInputs = ReaderOverlayInputs(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                    ),
+                    mediaInputs = ReaderMediaAndChromeInputs(
+                        peekInlineImageBitmap = { null },
+                        loadInlineImageBitmap = { null },
+                    ),
+                    callbacks = ReaderActionCallbacks(
+                        onViewportMeasured = { _, _, _, _, _, _ -> },
+                        onPrevPage = {},
+                        onNextPage = {},
+                        onGoToPage = { page ->
+                            goToCalls += page
+                            currentPage = page
+                        },
+                        onToggleOverlay = {},
+                        onBack = {},
+                        onOpenToc = {},
+                        onToggleFormattingSheet = {},
+                        onRequestConfirmAction = {},
+                        onConfirmPendingAction = {},
+                        onCancelConfirmAction = {},
+                        onRetryLoad = {},
+                        onCycleFooterMetricMode = {},
+                    ),
                 )
             }
         }
@@ -736,42 +789,52 @@ class ReaderMotionNavigationTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 ReaderScreen(
-                    doc = sampleArticleEntity(),
-                    parsedDocument = sampleParsedDocument(),
-                    paginatedDocument = null,
-                    currentPage = 0,
-                    formatting = ReaderFormatting(),
-                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-                    nightModeSetting = NightModeSetting.OFF,
-                    nonEInkMode = true,
-                    paginationEnabled = false,
-                    isDownloading = false,
-                    isLoading = false,
-                    loadError = null,
-                    showOverlay = false,
-                    showFormattingSheet = showFormattingSheet,
-                    confirmAction = ConfirmAction.NONE,
-                    onViewportMeasured = { _, _, _, _, _, _ -> },
-                    onPrevPage = {},
-                    onNextPage = {},
-                    onGoToPage = {},
-                    onToggleOverlay = {},
-                    onBack = {},
-                    onOpenToc = {},
-                    onToggleFormattingSheet = { showFormattingSheet = !showFormattingSheet },
-                    onRequestConfirmAction = {},
-                    onConfirmPendingAction = {},
-                    onCancelConfirmAction = {},
-                    onRetryLoad = {},
-                    onSetFontSizeSp = {},
-                    onSetLineHeightMultiplier = {},
-                    onSetHorizontalMarginDp = {},
-                    onSetVerticalMarginDp = {},
-                    onSetJustified = {},
-                    onSetNightModeSetting = {},
-                    onCycleFooterMetricMode = {},
-                    peekInlineImageBitmap = { null },
-                    loadInlineImageBitmap = { null },
+                    docInputs = ReaderDocumentInputs(
+                        doc = sampleArticleEntity(),
+                        parsedDocument = sampleParsedDocument(),
+                        paginatedDocument = null,
+                        currentPage = 0,
+                        isDownloading = false,
+                        isLoading = false,
+                        loadError = null,
+                    ),
+                    formattingInputs = ReaderFormattingInputs(
+                        formatting = ReaderFormatting(),
+                        footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = true,
+                        paginationEnabled = false,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    ),
+                    overlayInputs = ReaderOverlayInputs(
+                        showOverlay = false,
+                        showFormattingSheet = showFormattingSheet,
+                        confirmAction = ConfirmAction.NONE,
+                    ),
+                    mediaInputs = ReaderMediaAndChromeInputs(
+                        peekInlineImageBitmap = { null },
+                        loadInlineImageBitmap = { null },
+                    ),
+                    callbacks = ReaderActionCallbacks(
+                        onViewportMeasured = { _, _, _, _, _, _ -> },
+                        onPrevPage = {},
+                        onNextPage = {},
+                        onGoToPage = {},
+                        onToggleOverlay = {},
+                        onBack = {},
+                        onOpenToc = {},
+                        onToggleFormattingSheet = { showFormattingSheet = !showFormattingSheet },
+                        onRequestConfirmAction = {},
+                        onConfirmPendingAction = {},
+                        onCancelConfirmAction = {},
+                        onRetryLoad = {},
+                        onCycleFooterMetricMode = {},
+                    ),
                 )
             }
         }
@@ -832,46 +895,56 @@ class ReaderMotionNavigationTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 ReaderScreen(
-                    doc = sampleArticleEntity(),
-                    parsedDocument = parsedWithTable,
-                    paginatedDocument = paginatedDoc,
-                    currentPage = 0,
-                    formatting = ReaderFormatting(),
-                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-                    nightModeSetting = NightModeSetting.OFF,
-                    nonEInkMode = true,
-                    paginationEnabled = true,
-                    isDownloading = false,
-                    isLoading = false,
-                    loadError = null,
-                    showOverlay = false,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    footnoteReturnAnchor = returnAnchor,
-                    activeTableBlockIndex = activeTableBlockIndex,
-                    activeTableTitle = "Benchmark Table",
-                    onViewportMeasured = { _, _, _, _, _, _ -> },
-                    onPrevPage = {},
-                    onNextPage = {},
-                    onGoToPage = {},
-                    onToggleOverlay = {},
-                    onBack = {},
-                    onOpenToc = {},
-                    onToggleFormattingSheet = {},
-                    onRequestConfirmAction = {},
-                    onConfirmPendingAction = {},
-                    onCancelConfirmAction = {},
-                    onRetryLoad = {},
-                    onSetFontSizeSp = {},
-                    onSetLineHeightMultiplier = {},
-                    onSetHorizontalMarginDp = {},
-                    onSetVerticalMarginDp = {},
-                    onSetJustified = {},
-                    onSetNightModeSetting = {},
-                    onCycleFooterMetricMode = {},
-                    onDismissTableViewer = { activeTableBlockIndex = null },
-                    peekInlineImageBitmap = { null },
-                    loadInlineImageBitmap = { null },
+                    docInputs = ReaderDocumentInputs(
+                        doc = sampleArticleEntity(),
+                        parsedDocument = parsedWithTable,
+                        paginatedDocument = paginatedDoc,
+                        currentPage = 0,
+                        isDownloading = false,
+                        isLoading = false,
+                        loadError = null,
+                    ),
+                    formattingInputs = ReaderFormattingInputs(
+                        formatting = ReaderFormatting(),
+                        footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = true,
+                        paginationEnabled = true,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    ),
+                    overlayInputs = ReaderOverlayInputs(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        footnoteReturnAnchor = returnAnchor,
+                        activeTableBlockIndex = activeTableBlockIndex,
+                        activeTableTitle = "Benchmark Table",
+                    ),
+                    mediaInputs = ReaderMediaAndChromeInputs(
+                        peekInlineImageBitmap = { null },
+                        loadInlineImageBitmap = { null },
+                    ),
+                    callbacks = ReaderActionCallbacks(
+                        onViewportMeasured = { _, _, _, _, _, _ -> },
+                        onPrevPage = {},
+                        onNextPage = {},
+                        onGoToPage = {},
+                        onToggleOverlay = {},
+                        onBack = {},
+                        onOpenToc = {},
+                        onToggleFormattingSheet = {},
+                        onRequestConfirmAction = {},
+                        onConfirmPendingAction = {},
+                        onCancelConfirmAction = {},
+                        onRetryLoad = {},
+                        onCycleFooterMetricMode = {},
+                        onDismissTableViewer = { activeTableBlockIndex = null },
+                    ),
                 )
             }
         }
@@ -912,42 +985,52 @@ class ReaderMotionNavigationTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 ReaderScreen(
-                    doc = sampleArticleEntity().copy(kind = DocumentKinds.BOOK),
-                    parsedDocument = sampleParsedDocument(),
-                    paginatedDocument = midChapterPartial,
-                    currentPage = currentPage,
-                    formatting = ReaderFormatting(),
-                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-                    nightModeSetting = NightModeSetting.OFF,
-                    nonEInkMode = true,
-                    paginationEnabled = true,
-                    isDownloading = false,
-                    isLoading = false,
-                    loadError = null,
-                    showOverlay = false,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    onViewportMeasured = { _, _, _, _, _, _ -> },
-                    onPrevPage = { prevCalls++ },
-                    onNextPage = { nextCalls++ },
-                    onGoToPage = { currentPage = it },
-                    onToggleOverlay = {},
-                    onBack = {},
-                    onOpenToc = {},
-                    onToggleFormattingSheet = {},
-                    onRequestConfirmAction = {},
-                    onConfirmPendingAction = {},
-                    onCancelConfirmAction = {},
-                    onRetryLoad = {},
-                    onSetFontSizeSp = {},
-                    onSetLineHeightMultiplier = {},
-                    onSetHorizontalMarginDp = {},
-                    onSetVerticalMarginDp = {},
-                    onSetJustified = {},
-                    onSetNightModeSetting = {},
-                    onCycleFooterMetricMode = {},
-                    peekInlineImageBitmap = { null },
-                    loadInlineImageBitmap = { null },
+                    docInputs = ReaderDocumentInputs(
+                        doc = sampleArticleEntity().copy(kind = DocumentKinds.BOOK),
+                        parsedDocument = sampleParsedDocument(),
+                        paginatedDocument = midChapterPartial,
+                        currentPage = currentPage,
+                        isDownloading = false,
+                        isLoading = false,
+                        loadError = null,
+                    ),
+                    formattingInputs = ReaderFormattingInputs(
+                        formatting = ReaderFormatting(),
+                        footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = true,
+                        paginationEnabled = true,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    ),
+                    overlayInputs = ReaderOverlayInputs(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                    ),
+                    mediaInputs = ReaderMediaAndChromeInputs(
+                        peekInlineImageBitmap = { null },
+                        loadInlineImageBitmap = { null },
+                    ),
+                    callbacks = ReaderActionCallbacks(
+                        onViewportMeasured = { _, _, _, _, _, _ -> },
+                        onPrevPage = { prevCalls++ },
+                        onNextPage = { nextCalls++ },
+                        onGoToPage = { currentPage = it },
+                        onToggleOverlay = {},
+                        onBack = {},
+                        onOpenToc = {},
+                        onToggleFormattingSheet = {},
+                        onRequestConfirmAction = {},
+                        onConfirmPendingAction = {},
+                        onCancelConfirmAction = {},
+                        onRetryLoad = {},
+                        onCycleFooterMetricMode = {},
+                    ),
                 )
             }
         }
@@ -995,42 +1078,52 @@ class ReaderMotionNavigationTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 ReaderScreen(
-                    doc = sampleArticleEntity().copy(kind = DocumentKinds.BOOK),
-                    parsedDocument = sampleParsedDocument(),
-                    paginatedDocument = midChapterPartial,
-                    currentPage = currentPage,
-                    formatting = ReaderFormatting(),
-                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-                    nightModeSetting = NightModeSetting.OFF,
-                    nonEInkMode = true,
-                    paginationEnabled = true,
-                    isDownloading = false,
-                    isLoading = false,
-                    loadError = null,
-                    showOverlay = false,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    onViewportMeasured = { _, _, _, _, _, _ -> },
-                    onPrevPage = { prevCalls++ },
-                    onNextPage = { nextCalls++ },
-                    onGoToPage = { currentPage = it },
-                    onToggleOverlay = {},
-                    onBack = {},
-                    onOpenToc = {},
-                    onToggleFormattingSheet = {},
-                    onRequestConfirmAction = {},
-                    onConfirmPendingAction = {},
-                    onCancelConfirmAction = {},
-                    onRetryLoad = {},
-                    onSetFontSizeSp = {},
-                    onSetLineHeightMultiplier = {},
-                    onSetHorizontalMarginDp = {},
-                    onSetVerticalMarginDp = {},
-                    onSetJustified = {},
-                    onSetNightModeSetting = {},
-                    onCycleFooterMetricMode = {},
-                    peekInlineImageBitmap = { null },
-                    loadInlineImageBitmap = { null },
+                    docInputs = ReaderDocumentInputs(
+                        doc = sampleArticleEntity().copy(kind = DocumentKinds.BOOK),
+                        parsedDocument = sampleParsedDocument(),
+                        paginatedDocument = midChapterPartial,
+                        currentPage = currentPage,
+                        isDownloading = false,
+                        isLoading = false,
+                        loadError = null,
+                    ),
+                    formattingInputs = ReaderFormattingInputs(
+                        formatting = ReaderFormatting(),
+                        footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = true,
+                        paginationEnabled = true,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    ),
+                    overlayInputs = ReaderOverlayInputs(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                    ),
+                    mediaInputs = ReaderMediaAndChromeInputs(
+                        peekInlineImageBitmap = { null },
+                        loadInlineImageBitmap = { null },
+                    ),
+                    callbacks = ReaderActionCallbacks(
+                        onViewportMeasured = { _, _, _, _, _, _ -> },
+                        onPrevPage = { prevCalls++ },
+                        onNextPage = { nextCalls++ },
+                        onGoToPage = { currentPage = it },
+                        onToggleOverlay = {},
+                        onBack = {},
+                        onOpenToc = {},
+                        onToggleFormattingSheet = {},
+                        onRequestConfirmAction = {},
+                        onConfirmPendingAction = {},
+                        onCancelConfirmAction = {},
+                        onRetryLoad = {},
+                        onCycleFooterMetricMode = {},
+                    ),
                 )
             }
         }
@@ -1086,45 +1179,55 @@ class ReaderMotionNavigationTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 ReaderScreen(
-                    doc = sampleArticleEntity().copy(kind = DocumentKinds.BOOK),
-                    parsedDocument = sampleParsedDocument(),
-                    paginatedDocument = paginatedDoc,
-                    currentPage = currentPage,
-                    formatting = ReaderFormatting(),
-                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-                    nightModeSetting = NightModeSetting.OFF,
-                    nonEInkMode = true,
-                    paginationEnabled = true,
-                    isDownloading = false,
-                    isLoading = false,
-                    loadError = null,
-                    showOverlay = false,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    onViewportMeasured = { _, _, _, _, _, _ -> },
-                    onPrevPage = {},
-                    onNextPage = {},
-                    onGoToPage = { page ->
-                        goToCalls += page
-                        currentPage = page
-                    },
-                    onToggleOverlay = {},
-                    onBack = {},
-                    onOpenToc = {},
-                    onToggleFormattingSheet = {},
-                    onRequestConfirmAction = {},
-                    onConfirmPendingAction = {},
-                    onCancelConfirmAction = {},
-                    onRetryLoad = {},
-                    onSetFontSizeSp = {},
-                    onSetLineHeightMultiplier = {},
-                    onSetHorizontalMarginDp = {},
-                    onSetVerticalMarginDp = {},
-                    onSetJustified = {},
-                    onSetNightModeSetting = {},
-                    onCycleFooterMetricMode = {},
-                    peekInlineImageBitmap = { null },
-                    loadInlineImageBitmap = { null },
+                    docInputs = ReaderDocumentInputs(
+                        doc = sampleArticleEntity().copy(kind = DocumentKinds.BOOK),
+                        parsedDocument = sampleParsedDocument(),
+                        paginatedDocument = paginatedDoc,
+                        currentPage = currentPage,
+                        isDownloading = false,
+                        isLoading = false,
+                        loadError = null,
+                    ),
+                    formattingInputs = ReaderFormattingInputs(
+                        formatting = ReaderFormatting(),
+                        footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = true,
+                        paginationEnabled = true,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    ),
+                    overlayInputs = ReaderOverlayInputs(
+                        showOverlay = false,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                    ),
+                    mediaInputs = ReaderMediaAndChromeInputs(
+                        peekInlineImageBitmap = { null },
+                        loadInlineImageBitmap = { null },
+                    ),
+                    callbacks = ReaderActionCallbacks(
+                        onViewportMeasured = { _, _, _, _, _, _ -> },
+                        onPrevPage = {},
+                        onNextPage = {},
+                        onGoToPage = { page ->
+                            goToCalls += page
+                            currentPage = page
+                        },
+                        onToggleOverlay = {},
+                        onBack = {},
+                        onOpenToc = {},
+                        onToggleFormattingSheet = {},
+                        onRequestConfirmAction = {},
+                        onConfirmPendingAction = {},
+                        onCancelConfirmAction = {},
+                        onRetryLoad = {},
+                        onCycleFooterMetricMode = {},
+                    ),
                 )
             }
         }

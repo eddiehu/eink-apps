@@ -1,4 +1,4 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.epub
 
 import com.epod.reader.backends.api.AssetDownloader
 import com.epod.reader.backends.api.RangeBytesResult

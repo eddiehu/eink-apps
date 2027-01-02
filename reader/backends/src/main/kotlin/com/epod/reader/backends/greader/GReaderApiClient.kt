@@ -20,9 +20,7 @@ import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BulkMutationOutcome
-import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -55,27 +53,19 @@ internal class GReaderApiClient(
         val activeToken: String,
     )
 
-    private data class CachedWriteToken(
-        val token: String,
-        val fetchedAtMs: Long,
-        val serverBaseUrl: String,
-        val username: String,
-    )
-
     private sealed interface AuthCallResult<out T> {
         data class Ok<T>(val value: T) : AuthCallResult<T>
         data object NeedsAuthRefresh : AuthCallResult<Nothing>
     }
 
-    private sealed interface EditTagAttemptResult {
-        data object Ok : EditTagAttemptResult
-        data object BadWriteToken : EditTagAttemptResult
-        data class PermanentFailure(val statusCode: Int, val message: String) : EditTagAttemptResult
-    }
-
     private val authMutexByAccount = ConcurrentHashMap<AccountId, Mutex>()
     private val cachedAuthTokenByAccount = ConcurrentHashMap<AccountId, CachedAuthToken>()
-    private val writeTokenByAccount = ConcurrentHashMap<AccountId, CachedWriteToken>()
+    private val writeExecutor = GReaderWriteExecutor(
+        apiClient = this,
+        ioDispatcher = ioDispatcher,
+        nowMs = nowMs,
+        maxJsonResponseBytes = maxJsonResponseBytes,
+    )
 
     suspend fun clientLogin(
         baseUrl: String,
@@ -320,79 +310,12 @@ internal class GReaderApiClient(
     suspend fun getWriteToken(
         account: AccountRecord,
         forceRefresh: Boolean = false,
-    ): String = withContext(ioDispatcher) {
-        val creds = requireGReaderAuth(account)
-        val baseHttpUrl = requireBaseHttpUrl(account)
-        if (!forceRefresh) {
-            val cached = writeTokenByAccount[account.id]
-            if (cached != null &&
-                cached.serverBaseUrl == creds.serverBaseUrl &&
-                cached.username == creds.username &&
-                (nowMs() - cached.fetchedAtMs) in 0L until WRITE_TOKEN_TTL_MS
-            ) {
-                return@withContext cached.token
-            }
-        } else {
-            writeTokenByAccount.remove(account.id)
-        }
-
-        val tokenUrl = "${baseHttpUrl.toString().trimEnd('/')}/reader/api/0/token".toHttpUrl()
-        val fetched = executeAuthenticatedRequest(
-            account = account,
-            baseHttpUrl = baseHttpUrl,
-            buildRequest = { authToken ->
-                Request.Builder()
-                    .url(tokenUrl)
-                    .get()
-                    .apply { attachSameOriginAuth(this, tokenUrl, baseHttpUrl, authToken) }
-                    .header("Accept", "text/plain, */*;q=0.8")
-                    .build()
-            },
-        ) { response ->
-            val body = readResponseBodyOrThrow(
-                response = response,
-                opName = "GReader write token fetch",
-                maxBytes = MAX_WRITE_TOKEN_BODY_BYTES,
-                maxErrorBytes = MAX_ERROR_BODY_BYTES,
-                errorMapper = ::mapHttpError,
-            ).trim()
-            if (body.isEmpty()) {
-                throw BackendException.PermanentProtocol(500, "Empty GReader write token")
-            }
-            body
-        }
-
-        writeTokenByAccount[account.id] = CachedWriteToken(
-            token = fetched,
-            fetchedAtMs = nowMs(),
-            serverBaseUrl = creds.serverBaseUrl,
-            username = creds.username,
-        )
-        fetched
-    }
+    ): String = writeExecutor.getWriteToken(account, forceRefresh)
 
     suspend fun quickAddSubscription(
         account: AccountRecord,
         feedUrl: String,
-    ): GReaderQuickAddResponseDto = withContext(ioDispatcher) {
-        val cleanUrl = feedUrl.trim()
-        if (cleanUrl.isEmpty()) {
-            throw BackendException.PermanentProtocol(400, "Enter a valid feed URL.")
-        }
-        executeFormWriteWithTokenRefresh(
-            account = account,
-            endpointPath = "/reader/api/0/subscription/quickadd",
-            opName = "GReader subscription/quickadd",
-            acceptHeader = "application/json",
-            buildFields = { add("quickadd", cleanUrl) },
-        ) { body ->
-            if (body.isBlank()) {
-                GReaderQuickAddResponseDto()
-            } else {
-                SharedJson.json.decodeFromString(GReaderQuickAddResponseDto.serializer(), body)
-            }
-        }
-    }
+    ): GReaderQuickAddResponseDto = writeExecutor.quickAddSubscription(account, feedUrl)
 
     suspend fun editSubscription(
         account: AccountRecord,
@@ -401,411 +324,27 @@ internal class GReaderApiClient(
         title: String? = null,
         addCategory: String? = null,
         removeCategory: String? = null,
-    ) = withContext(ioDispatcher) {
-        executeFormWriteWithTokenRefresh(
-            account = account,
-            endpointPath = "/reader/api/0/subscription/edit",
-            opName = "GReader subscription/edit",
-            acceptHeader = "text/plain, */*;q=0.8",
-            buildFields = {
-                add("ac", action)
-                add("s", streamId)
-                if (title != null) add("t", title)
-                if (!addCategory.isNullOrBlank()) add("a", addCategory)
-                if (!removeCategory.isNullOrBlank()) add("r", removeCategory)
-            },
-        ) { _ -> Unit }
-    }
+    ) = writeExecutor.editSubscription(account, action, streamId, title, addCategory, removeCategory)
 
     suspend fun renameTag(
         account: AccountRecord,
         oldStreamId: String,
         newStreamId: String,
-    ) = withContext(ioDispatcher) {
-        executeFormWriteWithTokenRefresh(
-            account = account,
-            endpointPath = "/reader/api/0/rename-tag",
-            opName = "GReader rename-tag",
-            acceptHeader = "text/plain, */*;q=0.8",
-            buildFields = {
-                add("s", oldStreamId)
-                add("dest", newStreamId)
-            },
-        ) { _ -> Unit }
-    }
+    ) = writeExecutor.renameTag(account, oldStreamId, newStreamId)
 
     suspend fun disableTag(
         account: AccountRecord,
         streamId: String,
-    ) = withContext(ioDispatcher) {
-        executeFormWriteWithTokenRefresh(
-            account = account,
-            endpointPath = "/reader/api/0/disable-tag",
-            opName = "GReader disable-tag",
-            acceptHeader = "text/plain, */*;q=0.8",
-            buildFields = {
-                add("s", streamId)
-            },
-        ) { _ -> Unit }
-    }
-
-    private sealed interface FormWriteAttempt<out T> {
-        data class Ok<T>(val value: T) : FormWriteAttempt<T>
-        data object BadWriteToken : FormWriteAttempt<Nothing>
-    }
-
-    private suspend fun <T> executeFormWriteWithTokenRefresh(
-        account: AccountRecord,
-        endpointPath: String,
-        opName: String,
-        acceptHeader: String,
-        buildFields: FormBody.Builder.() -> Unit,
-        parseBody: (String) -> T,
-    ): T {
-        val baseHttpUrl = requireBaseHttpUrl(account)
-        val url = "${baseHttpUrl.toString().trimEnd('/')}$endpointPath".toHttpUrl()
-        val firstToken = getWriteToken(account, forceRefresh = false)
-        val first = tryFormWriteOnce(
-            account = account,
-            baseHttpUrl = baseHttpUrl,
-            url = url,
-            writeToken = firstToken,
-            opName = opName,
-            acceptHeader = acceptHeader,
-            allowAuthRefreshOn401 = true,
-            buildFields = buildFields,
-            parseBody = parseBody,
-        )
-        if (first is FormWriteAttempt.Ok) return first.value
-        writeTokenByAccount.remove(account.id)
-        val freshToken = getWriteToken(account, forceRefresh = true)
-        return when (
-            val second = tryFormWriteOnce(
-                account = account,
-                baseHttpUrl = baseHttpUrl,
-                url = url,
-                writeToken = freshToken,
-                opName = opName,
-                acceptHeader = acceptHeader,
-                allowAuthRefreshOn401 = false,
-                buildFields = buildFields,
-                parseBody = parseBody,
-            )
-        ) {
-            is FormWriteAttempt.Ok -> second.value
-            FormWriteAttempt.BadWriteToken ->
-                throw BackendException.Unauthorized(401, "$opName rejected refreshed write token")
-        }
-    }
-
-    private suspend fun <T> tryFormWriteOnce(
-        account: AccountRecord,
-        baseHttpUrl: HttpUrl,
-        url: HttpUrl,
-        writeToken: String,
-        opName: String,
-        acceptHeader: String,
-        allowAuthRefreshOn401: Boolean,
-        buildFields: FormBody.Builder.() -> Unit,
-        parseBody: (String) -> T,
-    ): FormWriteAttempt<T> = executeAuthenticatedRequest(
-        account = account,
-        baseHttpUrl = baseHttpUrl,
-        allowClientLoginRefresh = allowAuthRefreshOn401,
-        onFinal401 = { response ->
-            val badTokenHeader = response.header("X-Reader-Google-Bad-Token")
-                ?.trim()
-                ?.equals("true", ignoreCase = true) == true
-            if (allowAuthRefreshOn401 || badTokenHeader) {
-                FormWriteAttempt.BadWriteToken
-            } else {
-                throw BackendException.Unauthorized(401, "$opName unauthorized (HTTP 401)")
-            }
-        },
-        buildRequest = { authToken ->
-            val formBody = FormBody.Builder()
-                .add("T", writeToken)
-                .apply(buildFields)
-                .build()
-            Request.Builder()
-                .url(url)
-                .post(formBody)
-                .apply { attachSameOriginAuth(this, url, baseHttpUrl, authToken) }
-                .header("Accept", acceptHeader)
-                .build()
-        },
-    ) { response ->
-        val badTokenHeader = response.header("X-Reader-Google-Bad-Token")
-            ?.trim()
-            ?.equals("true", ignoreCase = true) == true
-        if (badTokenHeader) {
-            return@executeAuthenticatedRequest FormWriteAttempt.BadWriteToken
-        }
-        if (response.code == 400 && allowAuthRefreshOn401) {
-            return@executeAuthenticatedRequest FormWriteAttempt.BadWriteToken
-        }
-        val body = readResponseBodyOrThrow(
-            response = response,
-            opName = opName,
-            maxBytes = maxJsonResponseBytes,
-            maxErrorBytes = MAX_ERROR_BODY_BYTES,
-            errorMapper = ::mapHttpError,
-        )
-        val trimmed = body.trim()
-        if (trimmed.contains("BadToken", ignoreCase = true)) {
-            return@executeAuthenticatedRequest FormWriteAttempt.BadWriteToken
-        }
-        if (trimmed.startsWith("Error=", ignoreCase = true)) {
-            throw BackendException.PermanentProtocol(400, "$opName failed: ${trimmed.take(200)}")
-        }
-        FormWriteAttempt.Ok(parseBody(body))
-    }
+    ) = writeExecutor.disableTag(account, streamId)
 
     suspend fun editTag(
         account: AccountRecord,
         canonicalToOriginalIds: Map<String, List<String>>,
         addTag: String?,
         removeTag: String?,
-    ): BulkMutationOutcome = withContext(ioDispatcher) {
-        if (canonicalToOriginalIds.isEmpty()) return@withContext BulkMutationOutcome()
-        val baseHttpUrl = requireBaseHttpUrl(account)
-        val editUrl = "${baseHttpUrl.toString().trimEnd('/')}/reader/api/0/edit-tag".toHttpUrl()
+    ): BulkMutationOutcome = writeExecutor.editTag(account, canonicalToOriginalIds, addTag, removeTag)
 
-        val succeededIds = LinkedHashSet<String>()
-        val permanentFailedIds = LinkedHashSet<String>()
-        val transientFailedIds = LinkedHashSet<String>()
-
-        for (chunk in canonicalToOriginalIds.keys.chunked(EDIT_TAG_CHUNK_SIZE)) {
-            editTagChunkSplittingOnBadItems(
-                account = account,
-                baseHttpUrl = baseHttpUrl,
-                editUrl = editUrl,
-                canonicalIds = chunk,
-                addTag = addTag,
-                removeTag = removeTag,
-                canonicalToOriginalIds = canonicalToOriginalIds,
-                succeededIds = succeededIds,
-                permanentFailedIds = permanentFailedIds,
-                transientFailedIds = transientFailedIds,
-            )
-        }
-
-        BulkMutationOutcome(
-            succeededRemoteIds = succeededIds,
-            permanentFailedRemoteIds = permanentFailedIds,
-            transientFailedRemoteIds = transientFailedIds,
-        )
-    }
-
-    private suspend fun editTagChunkSplittingOnBadItems(
-        account: AccountRecord,
-        baseHttpUrl: HttpUrl,
-        editUrl: HttpUrl,
-        canonicalIds: List<String>,
-        addTag: String?,
-        removeTag: String?,
-        canonicalToOriginalIds: Map<String, List<String>>,
-        succeededIds: MutableSet<String>,
-        permanentFailedIds: MutableSet<String>,
-        transientFailedIds: MutableSet<String>,
-    ) {
-        try {
-            val outcome = executeEditTagWithTokenRefresh(
-                account = account,
-                baseHttpUrl = baseHttpUrl,
-                editUrl = editUrl,
-                canonicalIds = canonicalIds,
-                addTag = addTag,
-                removeTag = removeTag,
-            )
-            when (outcome) {
-                EditTagAttemptResult.Ok -> {
-                    for (cid in canonicalIds) {
-                        succeededIds.addAll(canonicalToOriginalIds[cid].orEmpty())
-                    }
-                }
-                EditTagAttemptResult.BadWriteToken -> {
-                    for (cid in canonicalIds) {
-                        transientFailedIds.addAll(canonicalToOriginalIds[cid].orEmpty())
-                    }
-                }
-                is EditTagAttemptResult.PermanentFailure -> {
-                    if (canonicalIds.size > 1) {
-                        val mid = canonicalIds.size / 2
-                        editTagChunkSplittingOnBadItems(
-                            account = account,
-                            baseHttpUrl = baseHttpUrl,
-                            editUrl = editUrl,
-                            canonicalIds = canonicalIds.subList(0, mid),
-                            addTag = addTag,
-                            removeTag = removeTag,
-                            canonicalToOriginalIds = canonicalToOriginalIds,
-                            succeededIds = succeededIds,
-                            permanentFailedIds = permanentFailedIds,
-                            transientFailedIds = transientFailedIds,
-                        )
-                        editTagChunkSplittingOnBadItems(
-                            account = account,
-                            baseHttpUrl = baseHttpUrl,
-                            editUrl = editUrl,
-                            canonicalIds = canonicalIds.subList(mid, canonicalIds.size),
-                            addTag = addTag,
-                            removeTag = removeTag,
-                            canonicalToOriginalIds = canonicalToOriginalIds,
-                            succeededIds = succeededIds,
-                            permanentFailedIds = permanentFailedIds,
-                            transientFailedIds = transientFailedIds,
-                        )
-                    } else {
-                        for (cid in canonicalIds) {
-                            permanentFailedIds.addAll(canonicalToOriginalIds[cid].orEmpty())
-                        }
-                    }
-                }
-            }
-        } catch (err: CancellationException) {
-            throw err
-        } catch (err: BackendException.Unauthorized) {
-            throw err
-        } catch (err: BackendException.RateLimited) {
-            throw err
-        } catch (_: BackendException.PermanentProtocol) {
-            for (cid in canonicalIds) {
-                permanentFailedIds.addAll(canonicalToOriginalIds[cid].orEmpty())
-            }
-        } catch (_: BackendException) {
-            for (cid in canonicalIds) {
-                transientFailedIds.addAll(canonicalToOriginalIds[cid].orEmpty())
-            }
-        } catch (_: IOException) {
-            for (cid in canonicalIds) {
-                transientFailedIds.addAll(canonicalToOriginalIds[cid].orEmpty())
-            }
-        }
-    }
-
-    private suspend fun executeEditTagWithTokenRefresh(
-        account: AccountRecord,
-        baseHttpUrl: HttpUrl,
-        editUrl: HttpUrl,
-        canonicalIds: List<String>,
-        addTag: String?,
-        removeTag: String?,
-    ): EditTagAttemptResult {
-        val writeToken = getWriteToken(account, forceRefresh = false)
-        val firstAttempt = tryEditTagOnce(
-            account = account,
-            baseHttpUrl = baseHttpUrl,
-            editUrl = editUrl,
-            writeToken = writeToken,
-            canonicalIds = canonicalIds,
-            addTag = addTag,
-            removeTag = removeTag,
-            allowAuthRefreshOn401 = true,
-        )
-        if (firstAttempt !is EditTagAttemptResult.BadWriteToken) {
-            return firstAttempt
-        }
-
-        // Refresh write token T once on 400 / 401 / X-Reader-Google-Bad-Token: true
-        writeTokenByAccount.remove(account.id)
-        val freshWriteToken = getWriteToken(account, forceRefresh = true)
-        val secondAttempt = tryEditTagOnce(
-            account = account,
-            baseHttpUrl = baseHttpUrl,
-            editUrl = editUrl,
-            writeToken = freshWriteToken,
-            canonicalIds = canonicalIds,
-            addTag = addTag,
-            removeTag = removeTag,
-            allowAuthRefreshOn401 = false,
-        )
-        return when (secondAttempt) {
-            EditTagAttemptResult.BadWriteToken ->
-                throw BackendException.Unauthorized(401, "GReader edit-tag rejected refreshed write token")
-            else -> secondAttempt
-        }
-    }
-
-    private suspend fun tryEditTagOnce(
-        account: AccountRecord,
-        baseHttpUrl: HttpUrl,
-        editUrl: HttpUrl,
-        writeToken: String,
-        canonicalIds: List<String>,
-        addTag: String?,
-        removeTag: String?,
-        allowAuthRefreshOn401: Boolean,
-    ): EditTagAttemptResult {
-        val buildEditRequest: (String) -> Request = { authToken ->
-            val formBuilder = FormBody.Builder()
-                .add("T", writeToken)
-            if (!addTag.isNullOrBlank()) formBuilder.add("a", addTag)
-            if (!removeTag.isNullOrBlank()) formBuilder.add("r", removeTag)
-            for (id in canonicalIds) {
-                formBuilder.add("i", id)
-            }
-            Request.Builder()
-                .url(editUrl)
-                .post(formBuilder.build())
-                .apply { attachSameOriginAuth(this, editUrl, baseHttpUrl, authToken) }
-                .header("Accept", "text/plain, */*;q=0.8")
-                .build()
-        }
-
-        return executeAuthenticatedRequest(
-            account = account,
-            baseHttpUrl = baseHttpUrl,
-            allowClientLoginRefresh = allowAuthRefreshOn401,
-            onFinal401 = { response ->
-                val badTokenHeader = response.header("X-Reader-Google-Bad-Token")
-                    ?.trim()
-                    ?.equals("true", ignoreCase = true) == true
-                if (allowAuthRefreshOn401 || badTokenHeader) {
-                    EditTagAttemptResult.BadWriteToken
-                } else {
-                    throw BackendException.Unauthorized(401, "GReader edit-tag unauthorized (HTTP 401)")
-                }
-            },
-            buildRequest = buildEditRequest,
-        ) { response ->
-            val badTokenHeader = response.header("X-Reader-Google-Bad-Token")
-                ?.trim()
-                ?.equals("true", ignoreCase = true) == true
-            if (badTokenHeader) {
-                return@executeAuthenticatedRequest EditTagAttemptResult.BadWriteToken
-            }
-            if (response.code == 400) {
-                return@executeAuthenticatedRequest if (allowAuthRefreshOn401) {
-                    EditTagAttemptResult.BadWriteToken
-                } else {
-                    val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                    EditTagAttemptResult.PermanentFailure(400, "GReader edit-tag failed (HTTP 400): ${errBody.take(200)}")
-                }
-            }
-            if (!response.isSuccessful) {
-                if (response.code in 400..499 && response.code != 403 && response.code != 429) {
-                    val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                    return@executeAuthenticatedRequest EditTagAttemptResult.PermanentFailure(
-                        response.code,
-                        "GReader edit-tag failed (HTTP ${response.code}): ${errBody.take(200)}",
-                    )
-                }
-                throwHttpError(response, "GReader edit-tag", MAX_ERROR_BODY_BYTES, ::mapHttpError)
-            }
-            // Plain-text response handling: accept trimmed "OK" or empty 200 without SharedJson
-            val plainBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES).trim()
-            when {
-                plainBody.isEmpty() || plainBody.equals("OK", ignoreCase = true) -> EditTagAttemptResult.Ok
-                plainBody.contains("BadToken", ignoreCase = true) -> EditTagAttemptResult.BadWriteToken
-                plainBody.startsWith("Error=", ignoreCase = true) ->
-                    EditTagAttemptResult.PermanentFailure(400, "GReader edit-tag returned error: ${plainBody.take(200)}")
-                else -> EditTagAttemptResult.Ok
-            }
-        }
-    }
-
-    private suspend fun <T> executeAuthenticatedRequest(
+    internal suspend fun <T> executeAuthenticatedRequest(
         account: AccountRecord,
         baseHttpUrl: HttpUrl,
         allowClientLoginRefresh: Boolean = true,
@@ -885,7 +424,7 @@ internal class GReaderApiClient(
             )
             if (!persisted) {
                 cachedAuthTokenByAccount.remove(account.id)
-                writeTokenByAccount.remove(account.id)
+                writeExecutor.invalidateWriteToken(account.id)
                 throw BackendException.Unauthorized(
                     401,
                     "GReader account credentials changed or removed during token refresh",
@@ -895,7 +434,7 @@ internal class GReaderApiClient(
                 sourceToken = creds.authToken,
                 activeToken = newToken,
             )
-            writeTokenByAccount.remove(account.id)
+            writeExecutor.invalidateWriteToken(account.id)
             newToken
         }
     }
@@ -950,7 +489,7 @@ internal class GReaderApiClient(
             .header("Accept", "application/json")
             .build()
 
-    private fun attachSameOriginAuth(
+    internal fun attachSameOriginAuth(
         builder: Request.Builder,
         targetUrl: HttpUrl,
         baseOrigin: HttpUrl,
@@ -961,11 +500,11 @@ internal class GReaderApiClient(
         }
     }
 
-    private fun requireGReaderAuth(account: AccountRecord): AuthCredentials.GReaderAuth =
+    internal fun requireGReaderAuth(account: AccountRecord): AuthCredentials.GReaderAuth =
         (account.credentials as? AuthCredentials.GReaderAuth)
             ?: throw BackendException.Unauthorized(401, "Missing Google Reader credentials")
 
-    private fun requireBaseHttpUrl(account: AccountRecord): HttpUrl {
+    internal fun requireBaseHttpUrl(account: AccountRecord): HttpUrl {
         val creds = requireGReaderAuth(account)
         val parsed = creds.serverBaseUrl.trim().trimEnd('/').toHttpUrlOrNull()
             ?: throw BackendException.PermanentProtocol(400, "Invalid Google Reader base URL")
@@ -987,7 +526,7 @@ internal class GReaderApiClient(
     private fun rateLimitKeyFor(account: AccountRecord, baseHttpUrl: HttpUrl): RateLimitKey =
         RateLimitKey.forAccount(account, account.serverHost ?: baseHttpUrl.host)
 
-    private fun mapHttpError(statusCode: Int, message: String): BackendException =
+    internal fun mapHttpError(statusCode: Int, message: String): BackendException =
         mapStandardHttpError(statusCode, message)
 
     internal fun parseClientLoginAuthToken(body: String): String {

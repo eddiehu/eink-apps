@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.content
 
 import com.epod.eink.artwork.ImageHeaderSniffer
 import com.epod.eink.artwork.MonochromeLuminanceConverter
@@ -8,10 +8,10 @@ import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.EpubParser
-import com.epod.reader.engine.GifFirstFrameExtractor
-import com.epod.reader.engine.ZipEntryIndex
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.epub.EpubParser
+import com.epod.reader.engine.html.GifFirstFrameExtractor
+import com.epod.reader.engine.epub.ZipEntryIndex
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipFile
@@ -22,6 +22,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.ReaderDocumentEntity
 
 data class ViewerHighResImage(
     val localPath: String,

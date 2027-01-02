@@ -1,96 +1,63 @@
 package com.epod.reader.screenshot
 
 import android.app.Application
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
-import androidx.test.core.app.ApplicationProvider
-import com.epod.eink.system.LauncherIconStyle
-import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
-import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LightColorTheme
-import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.data.XRayBookStateEntity
-import com.epod.reader.data.XRayCacheStats
-import com.epod.reader.data.XRayModelCatalog
-import com.epod.reader.data.XRayThinkingLevel
-import com.epod.reader.engine.XRayBookIndexStatus
-import com.epod.reader.engine.XRayEntityCard
-import com.epod.reader.engine.XRayEntityCategory
-import com.epod.reader.engine.XRayEntityTimelineEntry
-import com.epod.reader.engine.XRayMentionExcerpt
-import com.epod.reader.ui.WordLookupSheetState
-import com.epod.reader.ui.XRayConfigTestStatus
-import com.epod.reader.ui.XRayTab
+import com.epod.reader.data.db.XRayBookStateEntity
+import com.epod.reader.data.xray.XRayModelCatalog
+import com.epod.reader.data.xray.XRayThinkingLevel
+import com.epod.reader.engine.xray.XRayBookIndexStatus
+import com.epod.reader.ui.state.XRayTab
 import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
-import com.epod.reader.backends.model.AuthSpec
-import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.testutil.testMinifluxDescriptor
-import com.epod.reader.data.BookLibraryOrganizer
-import com.epod.reader.data.BookShelfFilter
-import com.epod.reader.data.BookSortOption
-import com.epod.reader.data.BookViewMode
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.engine.AndroidStaticLayoutMeasurer
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.ImageAltText
-import com.epod.reader.engine.PageLayoutEngine
-import com.epod.reader.engine.PageSlice
-import com.epod.reader.engine.PaginatedDocument
-import com.epod.reader.engine.ParsedDocument
-import com.epod.reader.engine.ReaderFooterMetricMode
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.RenderedPage
-import com.epod.reader.engine.RichText
-import com.epod.reader.engine.TableCell
-import com.epod.reader.engine.TableColumnAlign
-import com.epod.reader.engine.TableRow
-import com.epod.reader.engine.TocEntry
-import com.epod.reader.ui.ArticleFilter
-import com.epod.reader.ui.ConfirmAction
-import com.epod.reader.ui.HomeTab
-import com.epod.reader.ui.ReaderReturnAnchor
-import com.epod.reader.ui.ReaderShareSheetState
-import com.epod.reader.ui.RemoteProgressSyncSheetState
-import com.epod.reader.ui.components.HomeFaviconBadgeEInkDayPreview
-import com.epod.reader.ui.components.HomeFaviconBadgeEInkNightPreview
-import com.epod.reader.ui.components.HomeFaviconBadgeNavyDarkPreview
-import com.epod.reader.ui.components.HomeFaviconBadgeSepiaLargeFontPreview
+import com.epod.reader.data.db.BookLibraryOrganizer
+import com.epod.reader.data.db.BookShelfFilter
+import com.epod.reader.data.db.BookSortOption
+import com.epod.reader.data.db.BookViewMode
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.ImageAltText
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RenderedPage
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TableCell
+import com.epod.reader.engine.model.TableColumnAlign
+import com.epod.reader.engine.model.TableRow
+import com.epod.reader.ui.state.ArticleFilter
+import com.epod.reader.ui.state.HomeTab
+import com.epod.reader.ui.state.ReaderReturnAnchor
+import com.epod.reader.ui.state.ReaderShareSheetState
+import com.epod.reader.ui.state.RemoteProgressSyncSheetState
 import com.epod.reader.ui.components.ReaderInlineTableKompaktPreview
 import com.epod.reader.ui.components.ReaderPageView
 import com.epod.reader.ui.components.ReaderSocialEmbedCardKompaktPreview
@@ -99,68 +66,47 @@ import com.epod.reader.ui.screens.AccountsKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageEInkDayKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageEInkLargeUiFontKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageEInkNightKompaktPreview
-import com.epod.reader.ui.screens.ArticleRowPageNavyDarkKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageSepiaLargeFontKompaktPreview
 import com.epod.reader.ui.screens.BookDetailsSheet
-import com.epod.reader.ui.screens.BookDetailsSheetKompaktPreview
-import com.epod.reader.ui.screens.BooksContinueReadingHomeKompaktPreview
-import com.epod.reader.ui.screens.BooksListContinueReadingKompaktPreview
 import com.epod.reader.ui.screens.BooksSixRowListPageKompaktPreview
 import com.epod.reader.ui.screens.BooksSortAndViewSheetKompaktPreview
 import com.epod.reader.ui.screens.BooksThreeByTwoGridPageKompaktPreview
 import com.epod.reader.ui.screens.BooksTwoByTwoGridPageKompaktPreview
-import com.epod.reader.ui.ConnectSourceUiState
-import com.epod.reader.ui.screens.ConnectFeedbinKompaktPreview
 import com.epod.reader.ui.screens.ConnectGReaderKompaktPreview
 import com.epod.reader.ui.screens.ConnectMinifluxKompaktPreview
 import com.epod.reader.ui.screens.ConnectReadwiseKompaktPreview
 import com.epod.reader.ui.screens.ConnectReadwiseMismatchKompaktPreview
-import com.epod.reader.ui.screens.ConnectSourceScreen
 import com.epod.reader.ui.screens.FinalPageInlineActionBarKompaktPreview
-import com.epod.reader.ui.screens.FormattingSheet
-import com.epod.reader.ui.screens.HomeArchiveInlineActionsLargeUiFontKompaktPreview
 import com.epod.reader.ui.screens.HomeFeedInlineActionsEInkDayKompaktPreview
-import com.epod.reader.ui.screens.HomeFeedInlineActionsEInkNightKompaktPreview
 import com.epod.reader.ui.screens.HomeLaterSwipeActionsSepiaKompaktPreview
 import com.epod.reader.ui.screens.HomeScreen
-import com.epod.reader.ui.screens.LaterContinueReadingHomeKompaktPreview
 import com.epod.reader.ui.screens.LaterContinueReadingLargeUiFontKompaktPreview
 import com.epod.reader.ui.screens.ReaderFootnoteBoxEInkKompaktPreview
 import com.epod.reader.ui.screens.ReaderFootnoteReturnPill
 import com.epod.reader.ui.screens.ReaderImageAltBox
 import com.epod.reader.ui.screens.ReaderImageAltBoxEInkDayKompaktPreview
-import com.epod.reader.ui.screens.ReaderImageAltBoxTonalSepiaKompaktPreview
-import com.epod.reader.ui.screens.ReaderScreen
-import com.epod.reader.ui.screens.ReaderFootnoteBoxNonEInkDarkKompaktPreview
 import com.epod.reader.ui.screens.ReaderLinkActionSheetKompaktPreview
 import com.epod.reader.ui.screens.ReaderShareActionSheet
 import com.epod.reader.ui.screens.ReaderTableViewerDayEInkPreview
-import com.epod.reader.ui.screens.ReaderTableViewerNonEInkDarkPreview
 import com.epod.reader.ui.screens.ReaderTableViewerSheet
-import com.epod.reader.ui.screens.ReaderTopOverlayBar
-import com.epod.reader.ui.screens.ReaderTopOverlayBarBookStatusKompaktPreview
 import com.epod.reader.ui.screens.ReaderTopOverlayBarConfirmKompaktPreview
 import com.epod.reader.ui.screens.ReaderTopOverlayBarFeedSixActionsKompaktPreview
 import com.epod.reader.ui.screens.RemoteProgressSyncSheet
-import com.epod.reader.ui.screens.SettingsScreen
-import com.epod.reader.ui.screens.TocScreen
 import com.epod.reader.ui.screens.UnconfiguredFeedHomeKompaktPreview
-import com.epod.reader.ui.screens.WordLookupSheet
-import com.epod.reader.ui.screens.XRayConfigScreen
-import com.epod.reader.ui.screens.XRayEntityCardSheet
 import com.epod.reader.ui.screens.XRayScreen
 import com.epod.reader.ui.screens.previewSampleXRayState
 import com.github.takahirom.roborazzi.captureRoboImage
-import java.util.Locale
-import java.util.TimeZone
-import org.junit.After
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.epod.reader.ui.screens.HomeBooksActions
+import com.epod.reader.ui.screens.HomeLaterActions
+import com.epod.reader.ui.screens.HomeMediaLoaders
+import com.epod.reader.ui.screens.HomeNavigationActions
+import com.epod.reader.ui.screens.HomeScreenState
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -684,36 +630,46 @@ class ReaderKompaktScreenshotTest {
             uiFontScalePercent = uiFontScalePercent,
         ) {
             HomeScreen(
-                selectedTab = HomeTab.BOOKS,
-                articleFilter = ArticleFilter.LATER,
-                laterArticles = emptyList(),
-                archiveArticles = emptyList(),
-                books = books,
-                organizedBooks = organized.items,
-                continueReadingBook = expanse2,
-                bookViewMode = bookViewMode,
-                bookShelfCounts = organized.shelfCounts,
-                laterPage = 0,
-                archivePage = 0,
-                booksPage = 0,
-                nonEInkMode = nonEInkMode,
-                activeDownloads = emptySet(),
-                accountSnapshot = AccountStoreSnapshot(
-                    legacyMigrationDone = true,
-                    accounts = listOf(rwAcc),
-                    tabBindings = mapOf(TabSlot.BOOKS to rwAcc.id),
+                state = HomeScreenState(
+                    selectedTab = HomeTab.BOOKS,
+                    articleFilter = ArticleFilter.LATER,
+                    laterArticles = emptyList(),
+                    archiveArticles = emptyList(),
+                    books = books,
+                    organizedBooks = organized.items,
+                    continueReadingBook = expanse2,
+                    bookViewMode = bookViewMode,
+                    bookShelfCounts = organized.shelfCounts,
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    nonEInkMode = nonEInkMode,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = AccountStoreSnapshot(
+                        legacyMigrationDone = true,
+                        accounts = listOf(rwAcc),
+                        tabBindings = mapOf(TabSlot.BOOKS to rwAcc.id),
+                    ),
                 ),
-                onSelectTab = {},
-                onSelectArticleFilter = {},
-                onLaterPageChange = {},
-                onArchivePageChange = {},
-                onBooksPageChange = {},
-                onResetPageToZero = {},
-                onSyncNow = {},
-                onOpenSettings = {},
-                onOpenDocument = {},
-                peekCachedCover = { null },
-                loadCoverBitmap = { null },
+                navigationActions = HomeNavigationActions(
+                    onSelectTab = {},
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                ),
+                laterActions = HomeLaterActions(
+                    onSelectArticleFilter = {},
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                ),
+                booksActions = HomeBooksActions(
+                    onBooksPageChange = {},
+                ),
+                mediaLoaders = HomeMediaLoaders(
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                ),
             )
         }
     }
@@ -1025,521 +981,6 @@ class ReaderKompaktScreenshotTest {
         RenderWordLookupSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
     }
 
-    @Composable
-    private fun RenderBookTopBarSample(
-        nightMode: Boolean,
-        nonEInkMode: Boolean,
-        uiFontScalePercent: Int,
-    ) {
-        EInkTheme(
-            nightMode = nightMode,
-            nonEInkMode = nonEInkMode,
-            lightColorTheme = LightColorTheme.SEPIA,
-            darkColorTheme = DarkColorTheme.NAVY,
-            uiFontScalePercent = uiFontScalePercent,
-        ) {
-            EInkPickerHost {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(EInkTheme.colors.background),
-                ) {
-                    ReaderTopOverlayBar(
-                        doc = ReaderDocumentEntity(
-                            id = "preview_book_xray",
-                            kind = DocumentKinds.BOOK,
-                            location = DocumentLocations.ARCHIVE,
-                            shelf = "finished",
-                            title = "The Way of Kings",
-                            isFavorite = true,
-                        ),
-                        hasToc = true,
-                        showFormattingSheet = false,
-                        confirmAction = ConfirmAction.NONE,
-                        onBack = {},
-                        onOpenXRay = {},
-                    )
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun RenderXRayConfigSample(
-        nightMode: Boolean,
-        nonEInkMode: Boolean,
-        uiFontScalePercent: Int,
-        modelId: String = XRayModelCatalog.FLASH_MODEL_ID,
-        thinkingLevel: XRayThinkingLevel = XRayThinkingLevel.AUTO,
-    ) {
-        EInkTheme(
-            nightMode = nightMode,
-            nonEInkMode = nonEInkMode,
-            lightColorTheme = LightColorTheme.SEPIA,
-            darkColorTheme = DarkColorTheme.NAVY,
-            uiFontScalePercent = uiFontScalePercent,
-        ) {
-            XRayConfigScreen(
-                hasApiKey = true,
-                apiKeyInput = "",
-                modelId = modelId,
-                autoIndexOnWifi = true,
-                testStatus = XRayConfigTestStatus.Success(
-                    if (modelId == XRayModelCatalog.FLASH_MODEL_ID) {
-                        "Verified \u00B7 gemini-3-flash-preview"
-                    } else {
-                        "Verified \u00B7 $modelId"
-                    },
-                ),
-                cacheStats = XRayCacheStats(
-                    indexedBookCount = 3,
-                    readyBookCount = 2,
-                    totalBlockCount = 42,
-                    totalEntityCount = 118,
-                    estimatedBytes = 94_208L,
-                ),
-                isClearingAllData = false,
-                thinkingLevel = thinkingLevel,
-                onApiKeyInputChanged = {},
-                onSaveApiKey = {},
-                onClearApiKey = {},
-                onTestApiKey = {},
-                onSelectModelPreset = {},
-                onSelectModelId = {},
-                onSetAutoIndexOnWifi = {},
-                onClearAllData = {},
-                onBack = {},
-            )
-        }
-    }
-
-    @Composable
-    private fun RenderXRayScreenSample(
-        tab: XRayTab,
-        nightMode: Boolean,
-        nonEInkMode: Boolean,
-        uiFontScalePercent: Int,
-    ) {
-        EInkTheme(
-            nightMode = nightMode,
-            nonEInkMode = nonEInkMode,
-            lightColorTheme = LightColorTheme.SEPIA,
-            darkColorTheme = DarkColorTheme.NAVY,
-            uiFontScalePercent = uiFontScalePercent,
-        ) {
-            XRayScreen(
-                bookId = "book_1",
-                bookTitle = "The Way of Kings",
-                xrayState = previewSampleXRayState(tab),
-                isOnline = true,
-                canRefineOnline = true,
-                onBack = {},
-                onOpenConfig = {},
-                onSelectTab = {},
-                onStepRecentBlock = {},
-                onRecapPageChange = {},
-                onRecapTotalPagesChange = {},
-                onSearchQueryChanged = {},
-                onIndexPageChange = {},
-                onIndexTotalPagesChange = {},
-                onOpenEntityCard = {},
-                onDismissEntityCard = {},
-                onPrepareOrResume = {},
-                onPauseIndexing = {},
-                onClearBookXRay = {},
-                onConfirmCellular = {},
-                onDismissCellularConfirm = {},
-                onRefineCurrentChapter = {},
-                nonEInkMode = nonEInkMode,
-            )
-        }
-    }
-
-    @Composable
-    private fun RenderXRayEntityCardSample(
-        nightMode: Boolean,
-        nonEInkMode: Boolean,
-        uiFontScalePercent: Int,
-    ) {
-        EInkTheme(
-            nightMode = nightMode,
-            nonEInkMode = nonEInkMode,
-            lightColorTheme = LightColorTheme.SEPIA,
-            darkColorTheme = DarkColorTheme.NAVY,
-            uiFontScalePercent = uiFontScalePercent,
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(EInkTheme.colors.background),
-            ) {
-                XRayEntityCardSheet(
-                    card = XRayEntityCard(
-                        entityId = "kaladin",
-                        category = XRayEntityCategory.CHARACTER,
-                        canonicalName = "Kaladin Stormblessed",
-                        aliases = listOf("Bridgeboy", "Kal"),
-                        firstBlockIndex = 1,
-                        latestBio = "Former army surgeon turned spearman enslaved in Bridge Four on the Shattered Plains.",
-                        timeline = listOf(
-                            XRayEntityTimelineEntry(
-                                blockIndex = 4,
-                                blockTitle = "Chapter 4: The Chasm",
-                                bioSnapshot = "",
-                                eventInBlock = "Led Bridge Four through the chasm run.",
-                            ),
-                            XRayEntityTimelineEntry(
-                                blockIndex = 1,
-                                blockTitle = "Chapter 1: Honor Is Dead",
-                                bioSnapshot = "",
-                                eventInBlock = "Arrived at the Shattered Plains in a slave wagon.",
-                            ),
-                        ),
-                        lastSeenBlockIndex = 4,
-                    ),
-                    onDismiss = {},
-                )
-            }
-        }
-    }
-
-    @Composable
-    private fun RenderXRayEntityCardMultiMatchSample(
-        nightMode: Boolean,
-        nonEInkMode: Boolean,
-        uiFontScalePercent: Int,
-    ) {
-        val matches = listOf(
-            XRayEntityCard(
-                entityId = "dalinar",
-                category = XRayEntityCategory.CHARACTER,
-                canonicalName = "Dalinar Kholin",
-                aliases = listOf("Blackthorn"),
-                firstBlockIndex = 1,
-                latestBio = "Highprince of Alethkar leading the Alethi warcamp coalition on the Shattered Plains.",
-                timeline = listOf(
-                    XRayEntityTimelineEntry(
-                        blockIndex = 3,
-                        blockTitle = "Chapter 3: Highprince of War",
-                        bioSnapshot = "",
-                        eventInBlock = "Proposed a unified assault on the chasmfiend plateau.",
-                    ),
-                ),
-                lastSeenBlockIndex = 3,
-            ),
-            XRayEntityCard(
-                entityId = "adolin",
-                category = XRayEntityCategory.CHARACTER,
-                canonicalName = "Adolin Kholin",
-                aliases = emptyList(),
-                firstBlockIndex = 2,
-                latestBio = "Eldest son of Dalinar and renowned Shardbearer.",
-                timeline = emptyList(),
-                lastSeenBlockIndex = 3,
-            ),
-            XRayEntityCard(
-                entityId = "jasnah",
-                category = XRayEntityCategory.CHARACTER,
-                canonicalName = "Jasnah Kholin",
-                aliases = emptyList(),
-                firstBlockIndex = 1,
-                latestBio = "Royal scholar researching the Voidbringers.",
-                timeline = emptyList(),
-                lastSeenBlockIndex = 2,
-            ),
-            XRayEntityCard(
-                entityId = "navani",
-                category = XRayEntityCategory.CHARACTER,
-                canonicalName = "Navani Kholin",
-                aliases = emptyList(),
-                firstBlockIndex = 2,
-                latestBio = "Royal artifabrian overseeing fabrial engineering.",
-                timeline = emptyList(),
-                lastSeenBlockIndex = 3,
-            ),
-        )
-        EInkTheme(
-            nightMode = nightMode,
-            nonEInkMode = nonEInkMode,
-            lightColorTheme = LightColorTheme.SEPIA,
-            darkColorTheme = DarkColorTheme.NAVY,
-            uiFontScalePercent = uiFontScalePercent,
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(EInkTheme.colors.background),
-            ) {
-                XRayEntityCardSheet(
-                    card = matches.first(),
-                    matchedEntities = matches,
-                    selectedMatchIndex = 0,
-                    onDismiss = {},
-                )
-            }
-        }
-    }
-
-    @Composable
-    private fun RenderWordLookupSample(
-        nightMode: Boolean,
-        nonEInkMode: Boolean,
-        uiFontScalePercent: Int,
-    ) {
-        EInkTheme(
-            nightMode = nightMode,
-            nonEInkMode = nonEInkMode,
-            lightColorTheme = LightColorTheme.SEPIA,
-            darkColorTheme = DarkColorTheme.NAVY,
-            uiFontScalePercent = uiFontScalePercent,
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(EInkTheme.colors.background),
-            ) {
-                WordLookupSheet(
-                    state = WordLookupSheetState(
-                        docId = "book_1",
-                        tappedWord = "Highstorm",
-                        expandedPhrase = "Highstorm",
-                        globalCharOffset = 1800,
-                        priorExcerpts = listOf(
-                            XRayMentionExcerpt(
-                                blockIndex = 0,
-                                globalCharOffset = 420,
-                                chapterTitle = "Prologue",
-                                snippet = "…sheltered beneath the leeward stone before the Highstorm wall of wind struck the ridge…",
-                                matchStartInSnippet = 48,
-                                matchEndInSnippet = 57,
-                            ),
-                        ),
-                        hasApiKey = true,
-                        isOnline = true,
-                    ),
-                    onExplainOnline = {},
-                    onDismiss = {},
-                )
-            }
-        }
-    }
-
-    @Composable
-    private fun RenderConnectMinifluxSample(uiFontScalePercent: Int) {
-        EInkTheme(
-            nightMode = false,
-            nonEInkMode = false,
-            uiFontScalePercent = uiFontScalePercent,
-        ) {
-            ConnectSourceScreen(
-                state = ConnectSourceUiState(
-                    provider = ProviderType.MINIFLUX,
-                    targetTab = TabSlot.FEED,
-                    serverUrl = "https://reader.miniflux.app",
-                ),
-                descriptor = testMinifluxDescriptor(capabilities = null),
-                onTokenChanged = {},
-                onEmailChanged = {},
-                onUsernameChanged = {},
-                onPasswordChanged = {},
-                onSelectGReaderPreset = {},
-                onServerUrlChanged = {},
-                onSubmit = {},
-                onConfirmReadwiseRotatedToken = {},
-                onConfirmReadwiseDifferentAccount = {},
-                onBack = {},
-            )
-        }
-    }
-
-    @Composable
-    private fun RenderFormattingSheetSample(
-        nightMode: Boolean,
-        nonEInkMode: Boolean,
-        uiFontScalePercent: Int,
-        showFeedAutoFullText: Boolean = false,
-        feedAutoFullTextEnabled: Boolean = false,
-        feedAutoFullTextSourceName: String = "",
-    ) {
-        EInkTheme(
-            nightMode = nightMode,
-            nonEInkMode = nonEInkMode,
-            lightColorTheme = LightColorTheme.SEPIA,
-            uiFontScalePercent = uiFontScalePercent,
-        ) {
-            FormattingSheet(
-                formatting = ReaderFormatting(),
-                nightModeSetting = if (nightMode) NightModeSetting.ON else NightModeSetting.OFF,
-                nonEInkMode = nonEInkMode,
-                showFeedAutoFullText = showFeedAutoFullText,
-                feedAutoFullTextEnabled = feedAutoFullTextEnabled,
-                feedAutoFullTextSourceName = feedAutoFullTextSourceName,
-                onSetFontSizeSp = {},
-                onSetLineHeightMultiplier = {},
-                onSetHorizontalMarginDp = {},
-                onSetVerticalMarginDp = {},
-                onSetJustified = {},
-                onSetNightModeSetting = {},
-            )
-        }
-    }
-
-    @Composable
-    private fun RenderTocScreenSample(
-        nightMode: Boolean,
-        nonEInkMode: Boolean,
-        uiFontScalePercent: Int,
-    ) {
-        val toc = listOf(
-            TocEntry(title = "Prologue: The Expanse", blockIndex = 0, charOffset = 0, depth = 0),
-            TocEntry(title = "Chapter 1: Ceres Station", blockIndex = 1, charOffset = 400, depth = 0),
-            TocEntry(title = "Section 1.1: Ice Haulers", blockIndex = 2, charOffset = 900, depth = 1),
-            TocEntry(title = "Chapter 2: The Canterbury", blockIndex = 3, charOffset = 1500, depth = 0),
-        )
-        EInkTheme(
-            nightMode = nightMode,
-            nonEInkMode = nonEInkMode,
-            lightColorTheme = LightColorTheme.SEPIA,
-            uiFontScalePercent = uiFontScalePercent,
-        ) {
-            TocScreen(
-                toc = toc,
-                parsedDocument = null,
-                currentCharOffset = 450,
-                tocPage = 0,
-                tocTotalPages = 1,
-                onBack = {},
-                onTocPageChange = {},
-                onTocTotalPagesChange = {},
-                onSelectEntry = {},
-            )
-        }
-    }
-
-    @Composable
-    private fun RenderReaderSettingsSample(
-        nightMode: Boolean,
-        nonEInkMode: Boolean,
-        uiFontScalePercent: Int,
-    ) {
-        EInkTheme(
-            nightMode = nightMode,
-            nonEInkMode = nonEInkMode,
-            lightColorTheme = LightColorTheme.SEPIA,
-            uiFontScalePercent = uiFontScalePercent,
-        ) {
-            SettingsScreen(
-                nightModeSetting = if (nightMode) NightModeSetting.ON else NightModeSetting.OFF,
-                wifiOnlyDownloads = true,
-                postSessionsToFeed = false,
-                nonEInkMode = nonEInkMode,
-                lightColorTheme = LightColorTheme.SEPIA,
-                onBack = {},
-                onSetWifiOnlyDownloads = {},
-                onSetPostSessionsToFeed = {},
-                onSetNonEInkMode = {},
-                onOpenAppearance = {},
-                uiFontSummary = if (uiFontScalePercent == 100) "Lato" else "Lato \u00B7 $uiFontScalePercent%",
-                onOpenUiFontPicker = {},
-                onOpenDevSettings = {},
-                accountsButtonLabel = "Accounts (2)",
-                xRaySummary = "Not Set",
-                showPostToFeed = true,
-            )
-        }
-    }
-
-    @Composable
-    private fun RenderReaderTextPageSample(
-        nightMode: Boolean,
-        uiFontScalePercent: Int,
-    ) {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val engine = PageLayoutEngine(AndroidStaticLayoutMeasurer(context))
-        val docEntity = ReaderDocumentEntity(
-            id = "sample-text-page",
-            kind = DocumentKinds.BOOK,
-            location = DocumentLocations.LATER,
-            title = "Designing Calm Pocket Readers",
-            author = "E-Pod Press",
-        )
-        val parsed = ParsedDocument.create(
-            docId = docEntity.id,
-            title = docEntity.title,
-            author = docEntity.author,
-            blocks = listOf(
-                DocBlock.Heading(level = 1, text = RichText.plain("Chapter 1: Static Typesetting")),
-                DocBlock.Paragraph(
-                    RichText.plain(
-                        "Carta 1300 displays reward deliberate contrast, generous line spacing, and clean margins. Each paginated spread renders deterministically without scroll inertia or subpixel shimmer.",
-                    ),
-                ),
-                DocBlock.Paragraph(
-                    RichText.plain(
-                        "When text stays still between page flips, reading feels like ink pressed onto matte paper rather than glowing glass.",
-                    ),
-                ),
-            ),
-        )
-        val formatting = ReaderFormatting(fontSizeSp = 18)
-        var paginated by androidx.compose.runtime.remember { mutableStateOf<PaginatedDocument?>(null) }
-
-        EInkTheme(
-            nightMode = nightMode,
-            uiFontScalePercent = uiFontScalePercent,
-        ) {
-            ReaderScreen(
-                doc = docEntity,
-                parsedDocument = parsed,
-                paginatedDocument = paginated,
-                currentPage = 0,
-                formatting = formatting,
-                footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
-                nightModeSetting = if (nightMode) NightModeSetting.ON else NightModeSetting.OFF,
-                nonEInkMode = false,
-                paginationEnabled = true,
-                isDownloading = false,
-                isLoading = false,
-                loadError = null,
-                showOverlay = false,
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
-                onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
-                    paginated = engine.paginate(
-                        doc = parsed,
-                        viewportWidthPx = w,
-                        viewportHeightPx = h,
-                        formatting = formatting,
-                        density = d,
-                        scaledDensity = sd,
-                        finalPageFooterReservePx = footerReserve,
-                        cutoutInsets = cutouts,
-                        dualPane = false,
-                    )
-                },
-                onPrevPage = {},
-                onNextPage = {},
-                onToggleOverlay = {},
-                onBack = {},
-                onOpenToc = {},
-                onToggleFormattingSheet = {},
-                onRequestConfirmAction = {},
-                onConfirmPendingAction = {},
-                onCancelConfirmAction = {},
-                onRetryLoad = {},
-                onSetFontSizeSp = {},
-                onSetLineHeightMultiplier = {},
-                onSetHorizontalMarginDp = {},
-                onSetVerticalMarginDp = {},
-                onSetJustified = {},
-                onSetNightModeSetting = {},
-                onCycleFooterMetricMode = {},
-                peekInlineImageBitmap = { null },
-                loadInlineImageBitmap = { null },
-                statusClockBatteryLabelOverride = "9:42 AM \u00B7 87%",
-            )
-        }
-    }
 
     private companion object {
         const val CAPTURE_TAG = "screenshot_target"

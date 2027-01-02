@@ -1,8 +1,12 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.xray
 
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.TocEntry
+import com.epod.reader.engine.model.charLength
 
 /**
  * Normalizes a [ParsedDocument] into causal narrative chunks (~3k–6k words / ~15k–28k chars)

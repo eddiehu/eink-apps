@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.db
 
 import androidx.annotation.VisibleForTesting
 import androidx.room.Dao

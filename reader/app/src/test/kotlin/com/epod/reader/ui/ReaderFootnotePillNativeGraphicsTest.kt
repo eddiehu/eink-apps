@@ -6,7 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.text.TextPaint
-import com.epod.reader.engine.FootnotePillSpan
+import com.epod.reader.engine.layout.FootnotePillSpan
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

@@ -6,10 +6,12 @@ on:
       - main
     paths:
       - 'core-eink/**'
+      - 'gradle/**'
       - '.github/workflows/core-eink-ci.yml'
   pull_request:
     paths:
       - 'core-eink/**'
+      - 'gradle/**'
       - '.github/workflows/core-eink-ci.yml'
 
 concurrency:

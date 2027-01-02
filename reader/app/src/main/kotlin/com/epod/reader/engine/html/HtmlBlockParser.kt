@@ -1,25 +1,33 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.html
 
 import com.epod.common.HtmlEntities
 import com.epod.reader.backends.common.resolveExternalHttpUrl
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.MAX_SOCIAL_BODY_CHARS
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.MAX_SOCIAL_PARAGRAPHS_HARD
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.MAX_SOCIAL_PARAGRAPHS_WITHOUT_PERMALINK
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.buildSocialEmbedFromCapture
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.buildSubstackTweetBody
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.classifySubstackYoutubeWrapper
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.classifyYoutubeWrapperDiv
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.decodeEmbedAttr
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.detectSocialBlockquote
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.isSocialAvatarOrIconImage
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.joinRichTextParagraphs
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.mergeAdjacentLinks
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.mergeAdjacentSpans
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.parseSubstackTweetWrapper
-import com.epod.reader.engine.HtmlSocialAndMediaEmbedParser.splitClassTokens
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.MAX_SOCIAL_BODY_CHARS
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.MAX_SOCIAL_PARAGRAPHS_HARD
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.MAX_SOCIAL_PARAGRAPHS_WITHOUT_PERMALINK
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.buildSocialEmbedFromCapture
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.buildSubstackTweetBody
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.classifySubstackYoutubeWrapper
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.classifyYoutubeWrapperDiv
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.decodeEmbedAttr
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.detectSocialBlockquote
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.isSocialAvatarOrIconImage
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.joinRichTextParagraphs
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.mergeAdjacentLinks
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.mergeAdjacentSpans
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.parseSubstackTweetWrapper
+import com.epod.reader.engine.html.HtmlSocialAndMediaEmbedParser.splitClassTokens
 import java.util.Locale
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.epod.reader.engine.epub.EpubCssStylesheet
+import com.epod.reader.engine.epub.EpubParser
+import com.epod.reader.engine.model.AnchorPosition
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.EmbedKind
+import com.epod.reader.engine.model.ImageUnavailableReason
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.TocEntry
 
 data class ResolvedImageAsset(
     val resolvedSrc: String? = null,

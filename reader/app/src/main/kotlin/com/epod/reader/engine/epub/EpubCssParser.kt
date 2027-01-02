@@ -1,6 +1,12 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.epub
 
 import java.util.Locale
+import com.epod.reader.engine.model.BlockTextAlign
+import com.epod.reader.engine.model.CssFontStyle
+import com.epod.reader.engine.model.CssFontWeight
+import com.epod.reader.engine.model.CssLength
+import com.epod.reader.engine.model.CssLengthUnit
+import com.epod.reader.engine.model.CssTextTransform
 
 /**
  * Resolved CSS typographic properties for an element after specificity and `!important` cascading.

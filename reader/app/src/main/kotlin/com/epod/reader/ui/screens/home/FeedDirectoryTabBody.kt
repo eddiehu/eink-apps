@@ -52,17 +52,17 @@ import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.FaviconBitmap
-import com.epod.reader.data.FaviconKeyResolver
-import com.epod.reader.data.FaviconMonogram
-import com.epod.reader.data.FeedDestination
-import com.epod.reader.data.FeedDirectoryRow
-import com.epod.reader.data.FeedFolderEntity
-import com.epod.reader.data.FeedSubscriptionEntity
-import com.epod.reader.data.SyncProgress
-import com.epod.reader.ui.FeedMarkReadConfirmTarget
-import com.epod.reader.ui.HomePaginationHelper
-import com.epod.reader.ui.HomeTab
+import com.epod.reader.data.favicon.FaviconBitmap
+import com.epod.reader.data.favicon.FaviconKeyResolver
+import com.epod.reader.data.favicon.FaviconMonogram
+import com.epod.reader.data.db.FeedDestination
+import com.epod.reader.data.db.FeedDirectoryRow
+import com.epod.reader.data.db.FeedFolderEntity
+import com.epod.reader.data.db.FeedSubscriptionEntity
+import com.epod.reader.data.sync.SyncProgress
+import com.epod.reader.ui.state.FeedMarkReadConfirmTarget
+import com.epod.reader.ui.home.HomePaginationHelper
+import com.epod.reader.ui.state.HomeTab
 import com.epod.reader.ui.components.ChevronGlyph
 import com.epod.reader.ui.components.EditPencilGlyph
 import com.epod.reader.ui.components.FolderGlyph
@@ -82,84 +82,64 @@ internal fun computeFeedDirectoryRowsPerPage(
 
 @Composable
 internal fun HomeFeedDirectoryBody(
-    rows: List<FeedDirectoryRow>,
+    state: HomeScreenState,
+    chrome: HomeTabChromeContext,
+    navigationActions: HomeNavigationActions,
+    feedActions: HomeFeedActions,
+    mediaLoaders: HomeMediaLoaders,
     activePage: Int,
     rowsPerPage: Int,
-    supportsFeedManagement: Boolean,
     providerId: String,
-    tabNeedsReauth: Boolean,
-    activeProviderLabel: String?,
-    activeTabSlot: TabSlot,
-    isTabSyncing: Boolean,
-    displayedSyncProgress: SyncProgress,
-    activeSyncingMessage: String,
-    nonEInkMode: Boolean,
     activeListState: LazyListState?,
-    scrollResetKey: Int,
-    chromePadding: PaddingValues,
-    isRefreshingIndicator: Boolean,
-    visibleTopBarBottomPx: () -> Int,
-    rowHorizPadDp: Dp,
-    isScreenInteractive: Boolean,
-    faviconCacheVersion: Int,
-    inlineActionState: EInkInlineActionState,
-    peekCachedSubscriptionFavicon: (FeedSubscriptionEntity) -> FaviconBitmap?,
-    loadSubscriptionFaviconBitmap: suspend (FeedSubscriptionEntity) -> FaviconBitmap?,
-    loadSubscriptionFaviconsForPage: suspend (List<FeedSubscriptionEntity>) -> Map<String, FaviconBitmap?>,
-    onPageChange: (Int) -> Unit,
-    onSyncNow: () -> Unit,
-    onOpenDestination: (FeedDestination) -> Unit,
-    onToggleFolderExpanded: (String) -> Unit,
-    onRequestMarkScopeRead: (FeedMarkReadConfirmTarget) -> Unit,
-    onEditFeed: (FeedSubscriptionEntity) -> Unit,
-    onEditFolder: (FeedFolderEntity, Int) -> Unit,
 ) {
-    val latestOnOpen by rememberUpdatedState(onOpenDestination)
-    val latestOnToggleFolder by rememberUpdatedState(onToggleFolderExpanded)
-    val latestOnMarkRead by rememberUpdatedState(onRequestMarkScopeRead)
-    val latestOnEditFeed by rememberUpdatedState(onEditFeed)
-    val latestOnEditFolder by rememberUpdatedState(onEditFolder)
+    val latestOnOpen by rememberUpdatedState(feedActions.onOpenFeedDestination)
+    val latestOnToggleFolder by rememberUpdatedState(feedActions.onToggleFeedFolderExpanded)
+    val latestOnMarkRead by rememberUpdatedState(feedActions.onRequestMarkDirectoryScopeRead)
+    val latestOnEditFeed by rememberUpdatedState(feedActions.onOpenEditFeedSheet)
+    val latestOnEditFolder by rememberUpdatedState(feedActions.onOpenEditFolderSheet)
+    val rows = state.feedDirectoryRows
+    val supportsFeedManagement = state.feedCapabilities.supportsFeedManagement
 
-    val emptyMessage = if (tabNeedsReauth) {
-        "${activeProviderLabel ?: activeTabSlot.label} sign-in required."
+    val emptyMessage = if (chrome.tabNeedsReauth) {
+        "${chrome.activeProviderLabel ?: chrome.activeTabSlot.label} sign-in required."
     } else {
         "No feeds yet.\nPull down to refresh or tap + to add one."
     }
 
-    if (nonEInkMode) {
+    if (state.nonEInkMode) {
         if (rows.isEmpty()) {
             HomeTabEmptyBody(
-                isSyncing = isTabSyncing,
-                syncProgress = displayedSyncProgress,
-                syncingMessage = activeSyncingMessage,
+                isSyncing = chrome.isTabSyncing,
+                syncProgress = chrome.displayedSyncProgress,
+                syncingMessage = chrome.activeSyncingMessage,
                 emptyMessage = emptyMessage,
             )
         } else if (activeListState != null) {
-            key(HomeTab.FEED, "directory", scrollResetKey) {
+            key(HomeTab.FEED, "directory", state.feedDirectoryScrollResetGeneration) {
                 EInkScrollableList(
                     items = rows,
                     state = activeListState,
-                    contentPadding = chromePadding,
+                    contentPadding = chrome.chromePadding,
                     animateItems = true,
                     key = { _, row -> row.stableKey },
                     onPullToRefresh = {
-                        inlineActionState.dismiss()
-                        onSyncNow()
+                        chrome.inlineActionState.dismiss()
+                        navigationActions.onSyncNow()
                     },
-                    isRefreshing = isRefreshingIndicator,
-                    refreshBarTopOffsetPx = visibleTopBarBottomPx,
+                    isRefreshing = chrome.isRefreshingIndicator,
+                    refreshBarTopOffsetPx = chrome.visibleTopBarBottomPx,
                     modifier = Modifier.fillMaxSize(),
                 ) { _, row ->
                     ScrollableDirectoryRow(
                         row = row,
                         supportsFeedManagement = supportsFeedManagement,
                         providerId = providerId,
-                        horizontalPadding = rowHorizPadDp,
-                        nonEInkMode = nonEInkMode,
-                        isScreenInteractive = isScreenInteractive,
-                        faviconCacheVersion = faviconCacheVersion,
-                        peekCachedSubscriptionFavicon = peekCachedSubscriptionFavicon,
-                        loadSubscriptionFaviconBitmap = loadSubscriptionFaviconBitmap,
+                        horizontalPadding = chrome.rowHorizPadDp,
+                        nonEInkMode = state.nonEInkMode,
+                        isScreenInteractive = state.isScreenInteractive,
+                        faviconCacheVersion = state.faviconCacheVersion,
+                        peekCachedSubscriptionFavicon = mediaLoaders.peekCachedSubscriptionFavicon,
+                        loadSubscriptionFaviconBitmap = mediaLoaders.loadSubscriptionFaviconBitmap,
                         onOpenDestination = latestOnOpen,
                         onToggleFolderExpanded = latestOnToggleFolder,
                         onRequestMarkScopeRead = latestOnMarkRead,
@@ -174,24 +154,24 @@ internal fun HomeFeedDirectoryBody(
             items = rows,
             currentPage = activePage,
             pageSize = rowsPerPage.coerceAtLeast(HomePaginationHelper.MIN_FEED_DIRECTORY_ROWS_PER_PAGE),
-            isSyncing = isTabSyncing,
-            syncProgress = displayedSyncProgress,
-            syncingMessage = activeSyncingMessage,
+            isSyncing = chrome.isTabSyncing,
+            syncProgress = chrome.displayedSyncProgress,
+            syncingMessage = chrome.activeSyncingMessage,
             emptyMessage = emptyMessage,
-            onPageChange = onPageChange,
+            onPageChange = feedActions.onFeedDirectoryPageChange,
         ) { pageItems ->
             FeedDirectoryPagedSlice(
                 items = pageItems,
                 rowsPerPage = rowsPerPage.coerceAtLeast(HomePaginationHelper.MIN_FEED_DIRECTORY_ROWS_PER_PAGE),
                 supportsFeedManagement = supportsFeedManagement,
                 providerId = providerId,
-                horizontalPadding = rowHorizPadDp,
-                nonEInkMode = nonEInkMode,
-                isScreenInteractive = isScreenInteractive,
-                faviconCacheVersion = faviconCacheVersion,
-                inlineActionState = inlineActionState,
-                peekCachedSubscriptionFavicon = peekCachedSubscriptionFavicon,
-                loadSubscriptionFaviconsForPage = loadSubscriptionFaviconsForPage,
+                horizontalPadding = chrome.rowHorizPadDp,
+                nonEInkMode = state.nonEInkMode,
+                isScreenInteractive = state.isScreenInteractive,
+                faviconCacheVersion = state.faviconCacheVersion,
+                inlineActionState = chrome.inlineActionState,
+                peekCachedSubscriptionFavicon = mediaLoaders.peekCachedSubscriptionFavicon,
+                loadSubscriptionFaviconsForPage = mediaLoaders.loadSubscriptionFaviconsForPage,
                 onOpenDestination = latestOnOpen,
                 onToggleFolderExpanded = latestOnToggleFolder,
                 onRequestMarkScopeRead = latestOnMarkRead,

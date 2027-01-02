@@ -1,10 +1,14 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.layout
 
 import android.text.StaticLayout
-import com.epod.reader.engine.AndroidStaticLayoutMeasurer.BacklinkHitMatch
-import com.epod.reader.engine.AndroidStaticLayoutMeasurer.FootnoteHitMatch
-import com.epod.reader.engine.AndroidStaticLayoutMeasurer.LinkHitLayout
-import com.epod.reader.engine.AndroidStaticLayoutMeasurer.LinkHitMatch
+import com.epod.reader.engine.layout.AndroidStaticLayoutMeasurer.BacklinkHitMatch
+import com.epod.reader.engine.layout.AndroidStaticLayoutMeasurer.FootnoteHitMatch
+import com.epod.reader.engine.layout.AndroidStaticLayoutMeasurer.LinkHitLayout
+import com.epod.reader.engine.layout.AndroidStaticLayoutMeasurer.LinkHitMatch
+import com.epod.reader.engine.model.InlineBacklinkSpan
+import com.epod.reader.engine.model.InlineFootnoteSpan
+import com.epod.reader.engine.model.InlineLinkSpan
+import com.epod.reader.engine.model.MeasuredParagraph
 
 internal object StaticLayoutSpanHitTester {
 

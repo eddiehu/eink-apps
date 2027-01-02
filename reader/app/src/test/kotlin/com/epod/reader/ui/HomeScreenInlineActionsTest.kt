@@ -36,10 +36,10 @@ import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.BookLibraryItem
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.db.BookLibraryItem
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
 import com.epod.reader.ui.screens.HomeScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,6 +49,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.epod.reader.ui.state.ArticleFilter
+import com.epod.reader.ui.state.FeedFilter
+import com.epod.reader.ui.state.HomeTab
+import com.epod.reader.ui.screens.HomeBooksActions
+import com.epod.reader.ui.screens.HomeFeedActions
+import com.epod.reader.ui.screens.HomeLaterActions
+import com.epod.reader.ui.screens.HomeMediaLoaders
+import com.epod.reader.ui.screens.HomeNavigationActions
+import com.epod.reader.ui.screens.HomeScreenState
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
@@ -119,34 +128,46 @@ class HomeScreenInlineActionsTest {
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF) {
                 HomeScreen(
-                    selectedTab = HomeTab.FEED,
-                    feedFilter = feedFilter,
-                    articleFilter = ArticleFilter.LATER,
-                    feedUnseenArticles = unseenDocs,
-                    feedSeenArticles = seenDocs,
-                    laterArticles = emptyList(),
-                    archiveArticles = emptyList(),
-                    books = emptyList(),
-                    sessionSeenIds = sessionSeenIds,
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    onSelectTab = {},
-                    onSelectFeedFilter = { feedFilter = it },
-                    onSelectArticleFilter = {},
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    onToggleFeedSeen = { toggledSeen += it.id },
-                    onSaveFeedToLater = { savedToLater += it.id },
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
+                    state = HomeScreenState(
+                        selectedTab = HomeTab.FEED,
+                        feedFilter = feedFilter,
+                        articleFilter = ArticleFilter.LATER,
+                        feedUnseenArticles = unseenDocs,
+                        feedSeenArticles = seenDocs,
+                        laterArticles = emptyList(),
+                        archiveArticles = emptyList(),
+                        books = emptyList(),
+                        sessionSeenIds = sessionSeenIds,
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = {},
+                        onResetPageToZero = {},
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    feedActions = HomeFeedActions(
+                        onSelectFeedFilter = { feedFilter = it },
+                        onToggleFeedSeen = { toggledSeen += it.id },
+                        onSaveFeedToLater = { savedToLater += it.id },
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = {},
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
                 )
             }
         }
@@ -194,31 +215,41 @@ class HomeScreenInlineActionsTest {
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF) {
                 HomeScreen(
-                    selectedTab = HomeTab.LATER,
-                    articleFilter = articleFilter,
-                    laterArticles = laterDocs,
-                    archiveArticles = archiveDocs,
-                    books = emptyList(),
-                    continueReadingLaterArticle = laterDocs[0],
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    laterCapabilities = capabilities,
-                    onSelectTab = {},
-                    onSelectArticleFilter = { articleFilter = it },
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    onToggleLaterArchive = { archivedIds += it.id },
-                    onToggleLaterFavorite = { favoritedIds += it.id },
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
+                    state = HomeScreenState(
+                        selectedTab = HomeTab.LATER,
+                        articleFilter = articleFilter,
+                        laterArticles = laterDocs,
+                        archiveArticles = archiveDocs,
+                        books = emptyList(),
+                        continueReadingLaterArticle = laterDocs[0],
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                        laterCapabilities = capabilities,
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = {},
+                        onResetPageToZero = {},
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = { articleFilter = it },
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                        onToggleLaterArchive = { archivedIds += it.id },
+                        onToggleLaterFavorite = { favoritedIds += it.id },
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
                 )
             }
         }
@@ -270,35 +301,47 @@ class HomeScreenInlineActionsTest {
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
                 HomeScreen(
-                    selectedTab = HomeTab.FEED,
-                    feedFilter = feedFilter,
-                    articleFilter = ArticleFilter.LATER,
-                    feedUnseenArticles = unseenDocs,
-                    feedSeenArticles = seenDocs,
-                    laterArticles = emptyList(),
-                    archiveArticles = emptyList(),
-                    books = emptyList(),
-                    sessionSeenIds = setOf("feed_u_2"),
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    nonEInkMode = true,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    onSelectTab = {},
-                    onSelectFeedFilter = { feedFilter = it },
-                    onSelectArticleFilter = {},
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    onToggleFeedSeen = { toggledSeen += it.id },
-                    onSaveFeedToLater = { savedToLater += it.id },
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
+                    state = HomeScreenState(
+                        selectedTab = HomeTab.FEED,
+                        feedFilter = feedFilter,
+                        articleFilter = ArticleFilter.LATER,
+                        feedUnseenArticles = unseenDocs,
+                        feedSeenArticles = seenDocs,
+                        laterArticles = emptyList(),
+                        archiveArticles = emptyList(),
+                        books = emptyList(),
+                        sessionSeenIds = setOf("feed_u_2"),
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        nonEInkMode = true,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = {},
+                        onResetPageToZero = {},
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    feedActions = HomeFeedActions(
+                        onSelectFeedFilter = { feedFilter = it },
+                        onToggleFeedSeen = { toggledSeen += it.id },
+                        onSaveFeedToLater = { savedToLater += it.id },
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = {},
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
                 )
             }
         }
@@ -350,32 +393,42 @@ class HomeScreenInlineActionsTest {
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
                 HomeScreen(
-                    selectedTab = HomeTab.LATER,
-                    articleFilter = articleFilter,
-                    laterArticles = laterDocs,
-                    archiveArticles = archiveDocs,
-                    books = emptyList(),
-                    continueReadingLaterArticle = laterDocs[0],
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    nonEInkMode = true,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    laterCapabilities = capabilities,
-                    onSelectTab = {},
-                    onSelectArticleFilter = { articleFilter = it },
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    onToggleLaterArchive = { archivedIds += it.id },
-                    onToggleLaterFavorite = { favoritedIds += it.id },
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
+                    state = HomeScreenState(
+                        selectedTab = HomeTab.LATER,
+                        articleFilter = articleFilter,
+                        laterArticles = laterDocs,
+                        archiveArticles = archiveDocs,
+                        books = emptyList(),
+                        continueReadingLaterArticle = laterDocs[0],
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        nonEInkMode = true,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                        laterCapabilities = capabilities,
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = {},
+                        onResetPageToZero = {},
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = { articleFilter = it },
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                        onToggleLaterArchive = { archivedIds += it.id },
+                        onToggleLaterFavorite = { favoritedIds += it.id },
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
                 )
             }
         }
@@ -467,30 +520,40 @@ class HomeScreenInlineActionsTest {
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
                 HomeScreen(
-                    selectedTab = HomeTab.BOOKS,
-                    articleFilter = ArticleFilter.LATER,
-                    laterArticles = emptyList(),
-                    archiveArticles = emptyList(),
-                    books = listOf(sampleBook),
-                    bookViewMode = com.epod.reader.data.BookViewMode.LIST,
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    nonEInkMode = true,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    onSelectTab = {},
-                    onSelectArticleFilter = {},
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onOpenBookDetails = { openedDetails += it },
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
+                    state = HomeScreenState(
+                        selectedTab = HomeTab.BOOKS,
+                        articleFilter = ArticleFilter.LATER,
+                        laterArticles = emptyList(),
+                        archiveArticles = emptyList(),
+                        books = listOf(sampleBook),
+                        bookViewMode = com.epod.reader.data.db.BookViewMode.LIST,
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        nonEInkMode = true,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = {},
+                        onResetPageToZero = {},
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = {},
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                        onOpenBookDetails = { openedDetails += it },
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
                 )
             }
         }
@@ -528,28 +591,38 @@ class HomeScreenInlineActionsTest {
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF) {
                 HomeScreen(
-                    selectedTab = HomeTab.BOOKS,
-                    articleFilter = ArticleFilter.LATER,
-                    laterArticles = emptyList(),
-                    archiveArticles = emptyList(),
-                    books = listOf(sampleBook),
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    onSelectTab = {},
-                    onSelectArticleFilter = {},
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onOpenBookDetails = { openedDetails += it },
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
+                    state = HomeScreenState(
+                        selectedTab = HomeTab.BOOKS,
+                        articleFilter = ArticleFilter.LATER,
+                        laterArticles = emptyList(),
+                        archiveArticles = emptyList(),
+                        books = listOf(sampleBook),
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = {},
+                        onResetPageToZero = {},
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = {},
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                        onOpenBookDetails = { openedDetails += it },
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
                 )
             }
         }
@@ -566,33 +639,45 @@ class HomeScreenInlineActionsTest {
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = false) {
                 HomeScreen(
-                    selectedTab = HomeTab.FEED,
-                    feedFilter = FeedFilter.UNSEEN,
-                    articleFilter = ArticleFilter.LATER,
-                    feedUnseenArticles = sampleFeed(count = 2),
-                    feedSeenArticles = emptyList(),
-                    laterArticles = emptyList(),
-                    archiveArticles = emptyList(),
-                    books = emptyList(),
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    nonEInkMode = false,
-                    homeToastMessage = "Saved",
-                    onSelectTab = {},
-                    onSelectFeedFilter = {},
-                    onSelectArticleFilter = {},
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
+                    state = HomeScreenState(
+                        selectedTab = HomeTab.FEED,
+                        feedFilter = FeedFilter.UNSEEN,
+                        articleFilter = ArticleFilter.LATER,
+                        feedUnseenArticles = sampleFeed(count = 2),
+                        feedSeenArticles = emptyList(),
+                        laterArticles = emptyList(),
+                        archiveArticles = emptyList(),
+                        books = emptyList(),
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                        nonEInkMode = false,
+                        homeToastMessage = "Saved",
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = {},
+                        onResetPageToZero = {},
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    feedActions = HomeFeedActions(
+                        onSelectFeedFilter = {},
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = {},
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
                 )
             }
         }
@@ -630,32 +715,42 @@ class HomeScreenInlineActionsTest {
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
                 HomeScreen(
-                    selectedTab = selectedTab,
-                    articleFilter = ArticleFilter.LATER,
-                    laterArticles = emptyList(),
-                    archiveArticles = emptyList(),
-                    books = seriesBooks,
-                    organizedBooks = shelfItems,
-                    openedSeriesBooks = if (openedSeriesKey != null) seriesBooks else emptyList(),
-                    openedSeriesKey = openedSeriesKey,
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    nonEInkMode = true,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    onSelectTab = { selectedTab = it },
-                    onSelectArticleFilter = {},
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onCloseSeriesStack = { closeSeriesCount++; openedSeriesKey = null },
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
+                    state = HomeScreenState(
+                        selectedTab = selectedTab,
+                        articleFilter = ArticleFilter.LATER,
+                        laterArticles = emptyList(),
+                        archiveArticles = emptyList(),
+                        books = seriesBooks,
+                        organizedBooks = shelfItems,
+                        openedSeriesBooks = if (openedSeriesKey != null) seriesBooks else emptyList(),
+                        openedSeriesKey = openedSeriesKey,
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        nonEInkMode = true,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = { selectedTab = it },
+                        onResetPageToZero = {},
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = {},
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                        onCloseSeriesStack = { closeSeriesCount++; openedSeriesKey = null },
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
                 )
             }
         }
@@ -696,38 +791,50 @@ class HomeScreenInlineActionsTest {
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
                 HomeScreen(
-                    selectedTab = HomeTab.FEED,
-                    feedFilter = feedFilter,
-                    articleFilter = ArticleFilter.LATER,
-                    feedUnseenArticles = unseenDocs,
-                    feedSeenArticles = seenDocs,
-                    laterArticles = emptyList(),
-                    archiveArticles = emptyList(),
-                    books = emptyList(),
-                    sessionSeenIds = sessionSeenIds,
-                    nonEInkMode = true,
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    onSelectTab = {},
-                    onSelectFeedFilter = { feedFilter = it },
-                    onSelectArticleFilter = {},
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onMarkFeedArticlesSeenOnScroll = { ids ->
-                        markedOnScroll += ids
-                        sessionSeenIds = sessionSeenIds + ids
-                    },
-                    onMarkAllFeedUnseenSeen = { markAllTapped++ },
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
+                    state = HomeScreenState(
+                        selectedTab = HomeTab.FEED,
+                        feedFilter = feedFilter,
+                        articleFilter = ArticleFilter.LATER,
+                        feedUnseenArticles = unseenDocs,
+                        feedSeenArticles = seenDocs,
+                        laterArticles = emptyList(),
+                        archiveArticles = emptyList(),
+                        books = emptyList(),
+                        sessionSeenIds = sessionSeenIds,
+                        nonEInkMode = true,
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = {},
+                        onResetPageToZero = {},
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    feedActions = HomeFeedActions(
+                        onSelectFeedFilter = { feedFilter = it },
+                        onMarkFeedArticlesSeenOnScroll = { ids ->
+                            markedOnScroll += ids
+                            sessionSeenIds = sessionSeenIds + ids
+                        },
+                        onMarkAllFeedUnseenSeen = { markAllTapped++ },
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = {},
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
                 )
             }
         }

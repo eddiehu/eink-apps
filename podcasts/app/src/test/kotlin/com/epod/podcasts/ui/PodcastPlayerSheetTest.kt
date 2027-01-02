@@ -41,13 +41,6 @@ import com.epod.eink.ui.components.EInkPushNavigationHost
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.podcasts.PodcastsAnimatedShellRoute
-import com.epod.podcasts.data.ChapterEntity
-import com.epod.podcasts.data.ChapterSource
-import com.epod.podcasts.data.DownloadStatus
-import com.epod.podcasts.data.ParsedShowNotes
-import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.data.ShowNotesBlock
-import com.epod.podcasts.data.TimestampSpan
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.resolveAnimatedShellParent
 import com.epod.podcasts.toAnimatedShellRoute
@@ -62,6 +55,8 @@ import com.epod.podcasts.ui.screens.PLAYER_PAGE_DESCRIPTION
 import com.epod.podcasts.ui.screens.PLAYER_PAGE_NOW_PLAYING
 import com.epod.podcasts.ui.screens.PodcastPlayerSheetHost
 import com.epod.podcasts.ui.screens.QueueScreen
+import com.epod.podcasts.ui.screens.QueueScreenActions
+import com.epod.podcasts.ui.screens.QueueScreenState
 import com.epod.podcasts.ui.screens.isPlayerPagerScrollEnabled
 import com.epod.podcasts.ui.screens.isPlayerSheetRoute
 import com.epod.podcasts.ui.screens.resolveEffectivePlayerRoute
@@ -77,6 +72,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.epod.podcasts.data.db.ChapterEntity
+import com.epod.podcasts.data.db.ChapterSource
+import com.epod.podcasts.data.db.DownloadStatus
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.media.ParsedShowNotes
+import com.epod.podcasts.data.media.ShowNotesBlock
+import com.epod.podcasts.data.media.TimestampSpan
 
 @OptIn(ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -236,15 +238,19 @@ class PodcastPlayerSheetTest {
                     onCancelMarkPlayed = {},
                 ) { miniPlayerDragModifier ->
                     QueueScreen(
-                        queue = queue,
-                        nowPlayingTitle = queue.first().title,
-                        isPlaying = false,
-                        nonEInkMode = true,
-                        onSyncNow = {},
-                        onOpenSettings = {},
-                        onEpisodeClicked = {},
-                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
-                        onTogglePlayPause = {},
+                        state = QueueScreenState(
+                            queue = queue,
+                            nowPlayingTitle = queue.first().title,
+                            isPlaying = false,
+                            nonEInkMode = true,
+                        ),
+                        actions = QueueScreenActions(
+                            onSyncNow = {},
+                            onOpenSettings = {},
+                            onEpisodeClicked = {},
+                            onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                            onTogglePlayPause = {},
+                        ),
                         pinnedBarModifier = miniPlayerDragModifier,
                     )
                 }
@@ -300,15 +306,19 @@ class PodcastPlayerSheetTest {
                     onCancelMarkPlayed = { topBarMode = NowPlayingTopBarMode.Default },
                 ) { miniPlayerDragModifier ->
                     QueueScreen(
-                        queue = queue,
-                        nowPlayingTitle = queue.first().title,
-                        isPlaying = false,
-                        nonEInkMode = true,
-                        onSyncNow = {},
-                        onOpenSettings = {},
-                        onEpisodeClicked = {},
-                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
-                        onTogglePlayPause = {},
+                        state = QueueScreenState(
+                            queue = queue,
+                            nowPlayingTitle = queue.first().title,
+                            isPlaying = false,
+                            nonEInkMode = true,
+                        ),
+                        actions = QueueScreenActions(
+                            onSyncNow = {},
+                            onOpenSettings = {},
+                            onEpisodeClicked = {},
+                            onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                            onTogglePlayPause = {},
+                        ),
                         pinnedBarModifier = miniPlayerDragModifier,
                     )
                 }
@@ -373,15 +383,19 @@ class PodcastPlayerSheetTest {
                     onCancelMarkPlayed = {},
                 ) { miniPlayerDragModifier ->
                     QueueScreen(
-                        queue = queue,
-                        nowPlayingTitle = queue.first().title,
-                        isPlaying = false,
-                        nonEInkMode = true,
-                        onSyncNow = {},
-                        onOpenSettings = {},
-                        onEpisodeClicked = {},
-                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
-                        onTogglePlayPause = {},
+                        state = QueueScreenState(
+                            queue = queue,
+                            nowPlayingTitle = queue.first().title,
+                            isPlaying = false,
+                            nonEInkMode = true,
+                        ),
+                        actions = QueueScreenActions(
+                            onSyncNow = {},
+                            onOpenSettings = {},
+                            onEpisodeClicked = {},
+                            onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                            onTogglePlayPause = {},
+                        ),
                         pinnedBarModifier = miniPlayerDragModifier,
                     )
                 }
@@ -444,15 +458,19 @@ class PodcastPlayerSheetTest {
                     onCancelMarkPlayed = {},
                 ) { miniPlayerDragModifier ->
                     QueueScreen(
-                        queue = queue,
-                        nowPlayingTitle = queue.first().title,
-                        isPlaying = false,
-                        nonEInkMode = true,
-                        onSyncNow = {},
-                        onOpenSettings = {},
-                        onEpisodeClicked = {},
-                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
-                        onTogglePlayPause = {},
+                        state = QueueScreenState(
+                            queue = queue,
+                            nowPlayingTitle = queue.first().title,
+                            isPlaying = false,
+                            nonEInkMode = true,
+                        ),
+                        actions = QueueScreenActions(
+                            onSyncNow = {},
+                            onOpenSettings = {},
+                            onEpisodeClicked = {},
+                            onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                            onTogglePlayPause = {},
+                        ),
                         pinnedBarModifier = miniPlayerDragModifier,
                     )
                 }
@@ -516,15 +534,19 @@ class PodcastPlayerSheetTest {
                     onCancelMarkPlayed = {},
                 ) { miniPlayerDragModifier ->
                     QueueScreen(
-                        queue = queue,
-                        nowPlayingTitle = queue.first().title,
-                        isPlaying = false,
-                        nonEInkMode = true,
-                        onSyncNow = {},
-                        onOpenSettings = {},
-                        onEpisodeClicked = {},
-                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
-                        onTogglePlayPause = {},
+                        state = QueueScreenState(
+                            queue = queue,
+                            nowPlayingTitle = queue.first().title,
+                            isPlaying = false,
+                            nonEInkMode = true,
+                        ),
+                        actions = QueueScreenActions(
+                            onSyncNow = {},
+                            onOpenSettings = {},
+                            onEpisodeClicked = {},
+                            onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                            onTogglePlayPause = {},
+                        ),
                         pinnedBarModifier = miniPlayerDragModifier,
                     )
                 }
@@ -581,15 +603,19 @@ class PodcastPlayerSheetTest {
                     onCancelMarkPlayed = {},
                 ) { miniPlayerDragModifier ->
                     QueueScreen(
-                        queue = queue,
-                        nowPlayingTitle = queue.first().title,
-                        isPlaying = false,
-                        nonEInkMode = true,
-                        onSyncNow = {},
-                        onOpenSettings = {},
-                        onEpisodeClicked = {},
-                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
-                        onTogglePlayPause = {},
+                        state = QueueScreenState(
+                            queue = queue,
+                            nowPlayingTitle = queue.first().title,
+                            isPlaying = false,
+                            nonEInkMode = true,
+                        ),
+                        actions = QueueScreenActions(
+                            onSyncNow = {},
+                            onOpenSettings = {},
+                            onEpisodeClicked = {},
+                            onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                            onTogglePlayPause = {},
+                        ),
                         pinnedBarModifier = miniPlayerDragModifier,
                     )
                 }
@@ -674,15 +700,19 @@ class PodcastPlayerSheetTest {
                         AppRoute.Queue -> {
                             queueCompositions++
                             QueueScreen(
-                                queue = queue,
-                                nowPlayingTitle = queue.first().title,
-                                isPlaying = false,
-                                nonEInkMode = false,
-                                onSyncNow = {},
-                                onOpenSettings = {},
-                                onEpisodeClicked = {},
-                                onOpenNowPlaying = {},
-                                onTogglePlayPause = {},
+                                state = QueueScreenState(
+                                    queue = queue,
+                                    nowPlayingTitle = queue.first().title,
+                                    isPlaying = false,
+                                    nonEInkMode = false,
+                                ),
+                                actions = QueueScreenActions(
+                                    onSyncNow = {},
+                                    onOpenSettings = {},
+                                    onEpisodeClicked = {},
+                                    onOpenNowPlaying = {},
+                                    onTogglePlayPause = {},
+                                ),
                             )
                         }
                         is AppRoute.Chapters -> {
@@ -771,15 +801,19 @@ class PodcastPlayerSheetTest {
                     onCancelMarkPlayed = {},
                 ) { miniPlayerDragModifier ->
                     QueueScreen(
-                        queue = queue,
-                        nowPlayingTitle = queue.first().title,
-                        isPlaying = false,
-                        nonEInkMode = true,
-                        onSyncNow = {},
-                        onOpenSettings = {},
-                        onEpisodeClicked = {},
-                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
-                        onTogglePlayPause = {},
+                        state = QueueScreenState(
+                            queue = queue,
+                            nowPlayingTitle = queue.first().title,
+                            isPlaying = false,
+                            nonEInkMode = true,
+                        ),
+                        actions = QueueScreenActions(
+                            onSyncNow = {},
+                            onOpenSettings = {},
+                            onEpisodeClicked = {},
+                            onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                            onTogglePlayPause = {},
+                        ),
                         pinnedBarModifier = miniPlayerDragModifier,
                     )
                 }
@@ -851,15 +885,19 @@ class PodcastPlayerSheetTest {
                             BasicText("Mini Drag Target")
                         }
                         QueueScreen(
-                            queue = if (hasEp) queue else emptyList(),
-                            nowPlayingTitle = if (hasEp) queue.first().title else "",
-                            isPlaying = false,
-                            nonEInkMode = true,
-                            onSyncNow = {},
-                            onOpenSettings = {},
-                            onEpisodeClicked = {},
-                            onOpenNowPlaying = { route = AppRoute.NowPlaying },
-                            onTogglePlayPause = {},
+                            state = QueueScreenState(
+                                queue = if (hasEp) queue else emptyList(),
+                                nowPlayingTitle = if (hasEp) queue.first().title else "",
+                                isPlaying = false,
+                                nonEInkMode = true,
+                            ),
+                            actions = QueueScreenActions(
+                                onSyncNow = {},
+                                onOpenSettings = {},
+                                onEpisodeClicked = {},
+                                onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                                onTogglePlayPause = {},
+                            ),
                             pinnedBarModifier = miniPlayerDragModifier,
                             modifier = Modifier.weight(1f),
                         )
@@ -948,15 +986,19 @@ class PodcastPlayerSheetTest {
                     onCancelMarkPlayed = {},
                 ) { miniPlayerDragModifier ->
                     QueueScreen(
-                        queue = queue,
-                        nowPlayingTitle = queue.first().title,
-                        isPlaying = false,
-                        nonEInkMode = true,
-                        onSyncNow = {},
-                        onOpenSettings = {},
-                        onEpisodeClicked = {},
-                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
-                        onTogglePlayPause = {},
+                        state = QueueScreenState(
+                            queue = queue,
+                            nowPlayingTitle = queue.first().title,
+                            isPlaying = false,
+                            nonEInkMode = true,
+                        ),
+                        actions = QueueScreenActions(
+                            onSyncNow = {},
+                            onOpenSettings = {},
+                            onEpisodeClicked = {},
+                            onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                            onTogglePlayPause = {},
+                        ),
                         pinnedBarModifier = miniPlayerDragModifier,
                     )
                 }
@@ -1029,15 +1071,19 @@ class PodcastPlayerSheetTest {
                     onCancelMarkPlayed = {},
                 ) { miniPlayerDragModifier ->
                     QueueScreen(
-                        queue = queue,
-                        nowPlayingTitle = queue.first().title,
-                        isPlaying = false,
-                        nonEInkMode = true,
-                        onSyncNow = {},
-                        onOpenSettings = {},
-                        onEpisodeClicked = {},
-                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
-                        onTogglePlayPause = {},
+                        state = QueueScreenState(
+                            queue = queue,
+                            nowPlayingTitle = queue.first().title,
+                            isPlaying = false,
+                            nonEInkMode = true,
+                        ),
+                        actions = QueueScreenActions(
+                            onSyncNow = {},
+                            onOpenSettings = {},
+                            onEpisodeClicked = {},
+                            onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                            onTogglePlayPause = {},
+                        ),
                         pinnedBarModifier = miniPlayerDragModifier,
                     )
                 }
@@ -1100,15 +1146,19 @@ class PodcastPlayerSheetTest {
                     onCancelMarkPlayed = {},
                 ) { miniPlayerDragModifier ->
                     QueueScreen(
-                        queue = queue,
-                        nowPlayingTitle = "",
-                        isPlaying = false,
-                        nonEInkMode = true,
-                        onSyncNow = {},
-                        onOpenSettings = {},
-                        onEpisodeClicked = {},
-                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
-                        onTogglePlayPause = {},
+                        state = QueueScreenState(
+                            queue = queue,
+                            nowPlayingTitle = "",
+                            isPlaying = false,
+                            nonEInkMode = true,
+                        ),
+                        actions = QueueScreenActions(
+                            onSyncNow = {},
+                            onOpenSettings = {},
+                            onEpisodeClicked = {},
+                            onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                            onTogglePlayPause = {},
+                        ),
                         pinnedBarModifier = miniPlayerDragModifier,
                     )
                 }

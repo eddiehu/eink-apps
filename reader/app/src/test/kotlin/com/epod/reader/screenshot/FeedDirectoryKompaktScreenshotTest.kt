@@ -14,18 +14,18 @@ import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.FeedDestination
-import com.epod.reader.data.FeedDirectoryOrganizer
-import com.epod.reader.data.FeedFolderEntity
-import com.epod.reader.data.FeedFolderMembershipEntity
-import com.epod.reader.data.FeedSortOrder
-import com.epod.reader.data.FeedSubscriptionEntity
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.ui.ArticleFilter
-import com.epod.reader.ui.FeedFilter
-import com.epod.reader.ui.HomeTab
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.FeedDestination
+import com.epod.reader.data.db.FeedDirectoryOrganizer
+import com.epod.reader.data.db.FeedFolderEntity
+import com.epod.reader.data.db.FeedFolderMembershipEntity
+import com.epod.reader.data.db.FeedSortOrder
+import com.epod.reader.data.db.FeedSubscriptionEntity
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.ui.state.ArticleFilter
+import com.epod.reader.ui.state.FeedFilter
+import com.epod.reader.ui.state.HomeTab
 import com.epod.reader.ui.screens.HomeScreen
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Rule
@@ -34,6 +34,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.epod.reader.ui.screens.HomeBooksActions
+import com.epod.reader.ui.screens.HomeLaterActions
+import com.epod.reader.ui.screens.HomeMediaLoaders
+import com.epod.reader.ui.screens.HomeNavigationActions
+import com.epod.reader.ui.screens.HomeScreenState
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -187,45 +192,55 @@ class FeedDirectoryKompaktScreenshotTest {
         showSortSheet: Boolean = false,
     ) {
         HomeScreen(
-            selectedTab = HomeTab.FEED,
-            feedFilter = feedFilter,
-            articleFilter = ArticleFilter.LATER,
-            feedUnseenArticles = sampleDocs,
-            feedSeenArticles = sampleDocs.map { it.copy(isSeen = true) },
-            feedCapabilities = minifluxCaps,
-            feedDestination = destination,
-            feedDirectoryRows = directoryRows,
-            feedSortOrder = FeedSortOrder.OLDEST_FIRST,
-            feedAutoMarkRead = true,
-            feedHideReadFeeds = false,
-            feedFolders = folders,
-            activeFeedDestinationTitle = when (destination) {
-                FeedDestination.Directory -> "Feeds"
-                FeedDestination.All -> "All"
-                is FeedDestination.Folder -> "Engineering"
-                is FeedDestination.Feed -> "Daring Fireball"
-            },
-            showFeedSortSheet = showSortSheet,
-            laterArticles = emptyList(),
-            archiveArticles = emptyList(),
-            books = emptyList(),
-            laterPage = 0,
-            archivePage = 0,
-            booksPage = 0,
-            nonEInkMode = nonEInkMode,
-            activeDownloads = emptySet(),
-            accountSnapshot = accountSnapshot,
-            onSelectTab = {},
-            onSelectArticleFilter = {},
-            onLaterPageChange = {},
-            onArchivePageChange = {},
-            onBooksPageChange = {},
-            onResetPageToZero = {},
-            onSyncNow = {},
-            onOpenSettings = {},
-            onOpenDocument = {},
-            peekCachedCover = { null },
-            loadCoverBitmap = { null },
+            state = HomeScreenState(
+                selectedTab = HomeTab.FEED,
+                feedFilter = feedFilter,
+                articleFilter = ArticleFilter.LATER,
+                feedUnseenArticles = sampleDocs,
+                feedSeenArticles = sampleDocs.map { it.copy(isSeen = true) },
+                feedCapabilities = minifluxCaps,
+                feedDestination = destination,
+                feedDirectoryRows = directoryRows,
+                feedSortOrder = FeedSortOrder.OLDEST_FIRST,
+                feedAutoMarkRead = true,
+                feedHideReadFeeds = false,
+                feedFolders = folders,
+                activeFeedDestinationTitle = when (destination) {
+                    FeedDestination.Directory -> "Feeds"
+                    FeedDestination.All -> "All"
+                    is FeedDestination.Folder -> "Engineering"
+                    is FeedDestination.Feed -> "Daring Fireball"
+                },
+                showFeedSortSheet = showSortSheet,
+                laterArticles = emptyList(),
+                archiveArticles = emptyList(),
+                books = emptyList(),
+                laterPage = 0,
+                archivePage = 0,
+                booksPage = 0,
+                nonEInkMode = nonEInkMode,
+                activeDownloads = emptySet(),
+                accountSnapshot = accountSnapshot,
+            ),
+            navigationActions = HomeNavigationActions(
+                onSelectTab = {},
+                onResetPageToZero = {},
+                onSyncNow = {},
+                onOpenSettings = {},
+                onOpenDocument = {},
+            ),
+            laterActions = HomeLaterActions(
+                onSelectArticleFilter = {},
+                onLaterPageChange = {},
+                onArchivePageChange = {},
+            ),
+            booksActions = HomeBooksActions(
+                onBooksPageChange = {},
+            ),
+            mediaLoaders = HomeMediaLoaders(
+                peekCachedCover = { null },
+                loadCoverBitmap = { null },
+            ),
             nowMsProvider = { 1_796_385_600_000L },
         )
     }

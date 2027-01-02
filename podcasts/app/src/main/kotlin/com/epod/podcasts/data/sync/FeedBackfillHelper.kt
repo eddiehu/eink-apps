@@ -1,4 +1,4 @@
-package com.epod.podcasts.data
+package com.epod.podcasts.data.sync
 
 import com.epod.eink.system.NetworkMonitor
 import com.epod.podcasts.api.AuthStore
@@ -22,6 +22,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.MAX_PERSISTED_EPISODES_PER_SHOW
+import com.epod.podcasts.data.db.OutboxActionType
+import com.epod.podcasts.data.db.PODCAST_EPISODE_REVERSE_CHRONO_COMPARATOR
+import com.epod.podcasts.data.db.PodcastCatalogEntity
+import com.epod.podcasts.data.db.PodcastEpisodeEntity
+import com.epod.podcasts.data.db.PodcastLocalStore
+import com.epod.podcasts.data.db.SubscribedPodcastEntity
+import com.epod.podcasts.data.db.SyncOutboxEntity
+import com.epod.podcasts.data.db.parsePublishedEpochMs
 
 /**
  * SQLite-backed infinite Feed backfill coordinator.
@@ -250,6 +260,19 @@ internal class FeedBackfillHelper(
     ): Boolean = isResetGenerationCurrent(expectedResetGeneration) &&
         isSessionValid(expectedSessionEpoch, expectedSessionUuid)
 
+    private data class CatalogFetchPhaseResult(
+        val missingShowsCount: Int,
+        val failedCount: Int,
+    )
+
+    private data class SqlitePageScanResult(
+        val episodes: List<FeedEpisodeEntity>,
+        val foundMoreAfterPage: Boolean,
+        val nextCursorEpochMs: Long?,
+        val nextCursorUuid: String?,
+        val catalogsByUuid: Map<String, PodcastCatalogEntity>,
+    )
+
     private suspend fun runLoadMorePage(
         expectedGeneration: Long,
         expectedResetGeneration: Long,
@@ -257,318 +280,43 @@ internal class FeedBackfillHelper(
         expectedSessionUuid: String,
     ) {
         try {
-            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
-                return
-            }
+            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) return
 
-            // Step 1: Ensure subscribed podcasts list is loaded.
-            var podcasts = currentSubscribedPodcasts()
-            if (podcasts.isEmpty()) {
-                podcasts = localStore.getSubscribedPodcasts()
-            }
-            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
-                return
-            }
-            if (podcasts.isEmpty()) {
-                if (!networkMonitor.isOnline) {
-                    commitErrorIfCurrent(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
-                    return
-                }
-                val syncResult = syncSubscribedPodcastsIfEmpty()
-                if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
-                    return
-                }
-                podcasts = localStore.getSubscribedPodcasts()
-                if (podcasts.isEmpty() && syncResult.isFailure) {
-                    commitErrorIfCurrent(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
-                    return
-                }
-            }
-            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
-                return
-            }
-            if (podcasts.isEmpty()) {
-                commitPageIfCurrent(
-                    expectedGeneration = expectedGeneration,
-                    expectedSessionEpoch = expectedSessionEpoch,
-                    expectedSessionUuid = expectedSessionUuid,
-                    pageEpisodes = emptyList(),
-                    hasMore = false,
-                    nextCursorEpochMs = cursorEpochMs,
-                    nextCursorUuid = cursorUuid,
-                    patchVersionAtOverlay = synchronized(stateLock) { patchVersion },
-                )
-                return
-            }
-
-            // Step 2: Check which subscribed shows are NOT yet in podcast_catalogs in SQLite.
-            val subscribedByUuid = LinkedHashMap<String, SubscribedPodcastEntity>(podcasts.size * 2)
-            for (pod in podcasts) {
-                val clean = pod.uuid.trim()
-                if (clean.isNotEmpty() && clean !in subscribedByUuid) {
-                    subscribedByUuid[clean] = pod
-                }
-            }
-            val existingCatalogsByUuid = localStore.getAllPodcastCatalogs().associateBy { it.podcastUuid }
-            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
-                return
-            }
-
-            val previouslyAttempted = synchronized(stateLock) { HashSet(attemptedMissingShowUuids) }
-            val missingShows = subscribedByUuid.values.filter { pod ->
-                val clean = pod.uuid.trim()
-                clean !in existingCatalogsByUuid && clean !in previouslyAttempted
-            }
-            val hasSubscribedCatalogs = existingCatalogsByUuid.keys.any { it in subscribedByUuid }
-
-            // Offline with zero persisted subscribed catalogs -> fail fast so user gets retryable error.
-            if (!networkMonitor.isOnline && !hasSubscribedCatalogs) {
-                commitErrorIfCurrent(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
-                return
-            }
-
-            // Step 3: If online and there are uncached subscribed shows, fetch ONLY those missing shows from CDN.
-            val failedCount = AtomicInteger(0)
-            if (networkMonitor.isOnline && missingShows.isNotEmpty()) {
-                val succeededCount = AtomicInteger(0)
-                val succeededShowUuids = Collections.synchronizedSet(HashSet<String>())
-                val semaphore = Semaphore(concurrency.coerceAtLeast(1))
-                coroutineScope {
-                    for (pod in missingShows) {
-                        val podUuid = pod.uuid.trim()
-                        launch {
-                            semaphore.withPermit {
-                                if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
-                                    return@withPermit
-                                }
-                                val result = try {
-                                    api.fetchPodcastMetadataConditional(
-                                        podcastUuid = podUuid,
-                                        etag = null,
-                                        lastModified = null,
-                                    )
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (_: Exception) {
-                                    failedCount.incrementAndGet()
-                                    return@withPermit
-                                }
-                                if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
-                                    return@withPermit
-                                }
-                                val modified = result as? ConditionalFetchResult.Modified<PodcastCacheInfoDto>
-                                if (modified == null) {
-                                    failedCount.incrementAndGet()
-                                    return@withPermit
-                                }
-                                val (catalogEntity, episodeEntities) = buildPersistedCatalogEntities(
-                                    podcastUuid = podUuid,
-                                    meta = modified.value,
-                                    fallbackTitle = pod.title,
-                                    fallbackAuthor = pod.author,
-                                    fallbackArtUrl = pod.thumbnailUrl,
-                                    artworkUrlProvider = { api.podcastArtworkUrl(it) },
-                                    etag = modified.etag,
-                                    lastModified = modified.lastModified,
-                                    fetchedAtMs = clockMs(),
-                                )
-                                val persisted = persistCatalogFromBackfill(
-                                    catalogEntity,
-                                    episodeEntities,
-                                    expectedSessionEpoch,
-                                    expectedSessionUuid,
-                                )
-                                if (persisted) {
-                                    succeededCount.incrementAndGet()
-                                    succeededShowUuids.add(podUuid)
-                                }
-                            }
-                        }
-                    }
-                }
-                if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
-                    return
-                }
-                if (!hasSubscribedCatalogs && succeededCount.get() == 0 && failedCount.get() > 0) {
-                    commitErrorIfCurrent(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
-                    return
-                }
-                if (succeededShowUuids.isNotEmpty()) {
-                    synchronized(stateLock) {
-                        if (generation == expectedGeneration) {
-                            attemptedMissingShowUuids.addAll(succeededShowUuids)
-                        }
-                    }
-                }
-            }
-
-            // Step 4: Keyset-paginated SQLite query excluding feed_episodes and already-revealed UUIDs.
-            val feedUuids = HashSet<String>().apply {
-                for (ep in localStore.getFeed()) {
-                    val clean = ep.uuid.trim()
-                    if (clean.isNotEmpty()) add(clean)
-                }
-            }
-            val catalogsByUuid = localStore.getAllPodcastCatalogs().associateBy { it.podcastUuid }
-            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
-                return
-            }
-
-            val (initialRevealedUuids, initialCursorEpoch, initialCursorUuid) = synchronized(stateLock) {
-                Triple(HashSet(revealedUuids), cursorEpochMs, cursorUuid)
-            }
-            val seenUuids = initialRevealedUuids
-            var scanCursorEpoch = initialCursorEpoch
-            var scanCursorUuid = initialCursorUuid
-            val safePageSize = pageSize.coerceAtLeast(1)
-            val collected = ArrayList<FeedEpisodeEntity>(safePageSize)
-            var foundMoreAfterPage = false
-            var exhaustedDb = false
-
-            while (true) {
-                if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
-                    return
-                }
-                val chunkLimit = maxOf((safePageSize - collected.size) + 1, 64)
-                val chunk = localStore.getBackfillEpisodesPage(
-                    beforeEpochMs = scanCursorEpoch,
-                    beforeUuid = scanCursorUuid,
-                    limit = chunkLimit,
-                )
-                if (chunk.size < chunkLimit) {
-                    exhaustedDb = true
-                }
-                if (chunk.isEmpty()) {
-                    exhaustedDb = true
-                    break
-                }
-
-                for (row in chunk) {
-                    val epUuid = row.uuid.trim()
-                    val podUuid = row.podcastUuid.trim()
-                    val isEligible = epUuid.isNotEmpty() &&
-                        podUuid.isNotEmpty() &&
-                        podUuid in subscribedByUuid &&
-                        epUuid !in feedUuids &&
-                        epUuid !in seenUuids
-
-                    if (collected.size < safePageSize) {
-                        scanCursorEpoch = row.publishedEpochMs
-                        scanCursorUuid = row.uuid
-                        if (isEligible) {
-                            seenUuids.add(epUuid)
-                            val showTitle = subscribedByUuid[podUuid]?.title?.takeIf { it.isNotBlank() }
-                                ?: catalogsByUuid[podUuid]?.title.orEmpty()
-                            collected.add(
-                                FeedEpisodeEntity(
-                                    uuid = epUuid,
-                                    podcastUuid = podUuid,
-                                    podcastTitle = showTitle,
-                                    title = row.title,
-                                    enclosureUrl = row.enclosureUrl,
-                                    publishedIso = row.publishedIso,
-                                    publishedEpochMs = row.publishedEpochMs,
-                                    durationSec = row.durationSec,
-                                    playedUpToMs = row.playedUpToMs,
-                                    playingStatus = row.playingStatus,
-                                    isArchived = row.isArchived,
-                                    artworkUrl = api.podcastArtworkUrl(podUuid),
-                                ),
-                            )
-                        }
-                    } else {
-                        if (isEligible) {
-                            foundMoreAfterPage = true
-                            break
-                        } else {
-                            // Advance cursor past skipped rows so the next page doesn't rescan them.
-                            scanCursorEpoch = row.publishedEpochMs
-                            scanCursorUuid = row.uuid
-                        }
-                    }
-                }
-
-                if (collected.size >= safePageSize) {
-                    if (foundMoreAfterPage || exhaustedDb) break
-                } else if (exhaustedDb) {
-                    break
-                }
-            }
-
-            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
-                return
-            }
-
-            if (collected.isEmpty() && !foundMoreAfterPage && (failedCount.get() > 0 || (!networkMonitor.isOnline && missingShows.isNotEmpty()))) {
-                commitErrorIfCurrent(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
-                return
-            }
-
-            // Step 5: Render-priority lazy play-state hydration for ONLY unique shows in this slice.
-            val uniqueSliceShows = collected.mapNotNullTo(LinkedHashSet()) {
-                it.podcastUuid.trim().takeIf(String::isNotEmpty)
-            }
-            val nowMs = clockMs()
-            val neverHydratedShows = ArrayList<String>()
-            val staleShows = ArrayList<String>()
-            for (podUuid in uniqueSliceShows) {
-                val userStateFetchedAt = catalogsByUuid[podUuid]?.userStateFetchedAtMs ?: 0L
-                when {
-                    userStateFetchedAt <= 0L -> neverHydratedShows.add(podUuid)
-                    (nowMs - userStateFetchedAt) >= SyncCoordinator.DISK_USER_EPISODE_STATE_SWR_MS ->
-                        staleShows.add(podUuid)
-                    // Fresh shows (< 20m): zero network calls!
-                }
-            }
-
-            val patchVersionAtOverlay = synchronized(stateLock) { patchVersion }
-            val hydratedResponses = if (neverHydratedShows.isNotEmpty() && networkMonitor.isOnline) {
-                hydrateShowsUserState(
-                    podcastUuids = neverHydratedShows,
-                    expectedGeneration = expectedGeneration,
-                    expectedSessionEpoch = expectedSessionEpoch,
-                    expectedSessionUuid = expectedSessionUuid,
-                )
-            } else {
-                emptyMap()
-            }
-            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
-                return
-            }
-
-            val withHydratedUserState = if (hydratedResponses.isEmpty()) {
-                collected
-            } else {
-                collected.map { ep ->
-                    val byUuid = hydratedResponses[ep.podcastUuid]
-                    applyUserStateMapToFeedEpisode(ep, byUuid)
-                }
-            }
-            val overlaidSlice = applyLiveLocalPlaybackState(withHydratedUserState)
-            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
-                return
-            }
-
-            val committed = commitPageIfCurrent(
+            val subscribedByUuid = resolveSubscribedShowsForBackfill(
                 expectedGeneration = expectedGeneration,
                 expectedSessionEpoch = expectedSessionEpoch,
                 expectedSessionUuid = expectedSessionUuid,
-                pageEpisodes = overlaidSlice,
-                hasMore = foundMoreAfterPage,
-                nextCursorEpochMs = scanCursorEpoch,
-                nextCursorUuid = scanCursorUuid,
-                patchVersionAtOverlay = patchVersionAtOverlay,
-            )
+            ) ?: return
 
-            // Silent background SWR for stale shows (already revealed immediately from SQLite!).
-            if (committed && staleShows.isNotEmpty() && networkMonitor.isOnline) {
-                launchStaleShowsBackgroundSwr(
-                    staleShows = staleShows,
-                    expectedResetGeneration = expectedResetGeneration,
-                    expectedSessionEpoch = expectedSessionEpoch,
-                    expectedSessionUuid = expectedSessionUuid,
-                )
+            val fetchResult = fetchMissingPodcastCatalogs(
+                subscribedByUuid = subscribedByUuid,
+                expectedGeneration = expectedGeneration,
+                expectedSessionEpoch = expectedSessionEpoch,
+                expectedSessionUuid = expectedSessionUuid,
+            ) ?: return
+
+            val pageScan = loadNextSqlitePage(
+                subscribedByUuid = subscribedByUuid,
+                expectedGeneration = expectedGeneration,
+                expectedSessionEpoch = expectedSessionEpoch,
+                expectedSessionUuid = expectedSessionUuid,
+            ) ?: return
+
+            if (pageScan.episodes.isEmpty() &&
+                !pageScan.foundMoreAfterPage &&
+                (fetchResult.failedCount > 0 || (!networkMonitor.isOnline && fetchResult.missingShowsCount > 0))
+            ) {
+                commitErrorIfCurrent(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
+                return
             }
+
+            hydratePageUserStateAndCommit(
+                pageScan = pageScan,
+                expectedGeneration = expectedGeneration,
+                expectedResetGeneration = expectedResetGeneration,
+                expectedSessionEpoch = expectedSessionEpoch,
+                expectedSessionUuid = expectedSessionUuid,
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
@@ -585,6 +333,320 @@ internal class FeedBackfillHelper(
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun resolveSubscribedShowsForBackfill(
+        expectedGeneration: Long,
+        expectedSessionEpoch: Long,
+        expectedSessionUuid: String,
+    ): LinkedHashMap<String, SubscribedPodcastEntity>? {
+        var podcasts = currentSubscribedPodcasts()
+        if (podcasts.isEmpty()) {
+            podcasts = localStore.getSubscribedPodcasts()
+        }
+        if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) return null
+        if (podcasts.isEmpty()) {
+            if (!networkMonitor.isOnline) {
+                commitErrorIfCurrent(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
+                return null
+            }
+            val syncResult = syncSubscribedPodcastsIfEmpty()
+            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) return null
+            podcasts = localStore.getSubscribedPodcasts()
+            if (podcasts.isEmpty() && syncResult.isFailure) {
+                commitErrorIfCurrent(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
+                return null
+            }
+        }
+        if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) return null
+        if (podcasts.isEmpty()) {
+            commitPageIfCurrent(
+                expectedGeneration = expectedGeneration,
+                expectedSessionEpoch = expectedSessionEpoch,
+                expectedSessionUuid = expectedSessionUuid,
+                pageEpisodes = emptyList(),
+                hasMore = false,
+                nextCursorEpochMs = cursorEpochMs,
+                nextCursorUuid = cursorUuid,
+                patchVersionAtOverlay = synchronized(stateLock) { patchVersion },
+            )
+            return null
+        }
+        val subscribedByUuid = LinkedHashMap<String, SubscribedPodcastEntity>(podcasts.size * 2)
+        for (pod in podcasts) {
+            val clean = pod.uuid.trim()
+            if (clean.isNotEmpty() && clean !in subscribedByUuid) {
+                subscribedByUuid[clean] = pod
+            }
+        }
+        return subscribedByUuid
+    }
+
+    private suspend fun fetchMissingPodcastCatalogs(
+        subscribedByUuid: Map<String, SubscribedPodcastEntity>,
+        expectedGeneration: Long,
+        expectedSessionEpoch: Long,
+        expectedSessionUuid: String,
+    ): CatalogFetchPhaseResult? {
+        val existingCatalogsByUuid = localStore.getAllPodcastCatalogs().associateBy { it.podcastUuid }
+        if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) return null
+
+        val previouslyAttempted = synchronized(stateLock) { HashSet(attemptedMissingShowUuids) }
+        val missingShows = subscribedByUuid.values.filter { pod ->
+            val clean = pod.uuid.trim()
+            clean !in existingCatalogsByUuid && clean !in previouslyAttempted
+        }
+        val hasSubscribedCatalogs = existingCatalogsByUuid.keys.any { it in subscribedByUuid }
+
+        // Offline with zero persisted subscribed catalogs -> fail fast so user gets retryable error.
+        if (!networkMonitor.isOnline && !hasSubscribedCatalogs) {
+            commitErrorIfCurrent(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
+            return null
+        }
+
+        val failedCount = AtomicInteger(0)
+        if (networkMonitor.isOnline && missingShows.isNotEmpty()) {
+            val succeededCount = AtomicInteger(0)
+            val succeededShowUuids = Collections.synchronizedSet(HashSet<String>())
+            val semaphore = Semaphore(concurrency.coerceAtLeast(1))
+            coroutineScope {
+                for (pod in missingShows) {
+                    val podUuid = pod.uuid.trim()
+                    launch {
+                        semaphore.withPermit {
+                            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
+                                return@withPermit
+                            }
+                            val result = try {
+                                api.fetchPodcastMetadataConditional(
+                                    podcastUuid = podUuid,
+                                    etag = null,
+                                    lastModified = null,
+                                )
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                                failedCount.incrementAndGet()
+                                return@withPermit
+                            }
+                            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
+                                return@withPermit
+                            }
+                            val modified = result as? ConditionalFetchResult.Modified<PodcastCacheInfoDto>
+                            if (modified == null) {
+                                failedCount.incrementAndGet()
+                                return@withPermit
+                            }
+                            val (catalogEntity, episodeEntities) = buildPersistedCatalogEntities(
+                                podcastUuid = podUuid,
+                                meta = modified.value,
+                                fallbackTitle = pod.title,
+                                fallbackAuthor = pod.author,
+                                fallbackArtUrl = pod.thumbnailUrl,
+                                artworkUrlProvider = { api.podcastArtworkUrl(it) },
+                                etag = modified.etag,
+                                lastModified = modified.lastModified,
+                                fetchedAtMs = clockMs(),
+                            )
+                            val persisted = persistCatalogFromBackfill(
+                                catalogEntity,
+                                episodeEntities,
+                                expectedSessionEpoch,
+                                expectedSessionUuid,
+                            )
+                            if (persisted) {
+                                succeededCount.incrementAndGet()
+                                succeededShowUuids.add(podUuid)
+                            }
+                        }
+                    }
+                }
+            }
+            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) return null
+            if (!hasSubscribedCatalogs && succeededCount.get() == 0 && failedCount.get() > 0) {
+                commitErrorIfCurrent(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
+                return null
+            }
+            if (succeededShowUuids.isNotEmpty()) {
+                synchronized(stateLock) {
+                    if (generation == expectedGeneration) {
+                        attemptedMissingShowUuids.addAll(succeededShowUuids)
+                    }
+                }
+            }
+        }
+        return CatalogFetchPhaseResult(
+            missingShowsCount = missingShows.size,
+            failedCount = failedCount.get(),
+        )
+    }
+
+    private suspend fun loadNextSqlitePage(
+        subscribedByUuid: Map<String, SubscribedPodcastEntity>,
+        expectedGeneration: Long,
+        expectedSessionEpoch: Long,
+        expectedSessionUuid: String,
+    ): SqlitePageScanResult? {
+        val feedUuids = HashSet<String>().apply {
+            for (ep in localStore.getFeed()) {
+                val clean = ep.uuid.trim()
+                if (clean.isNotEmpty()) add(clean)
+            }
+        }
+        val catalogsByUuid = localStore.getAllPodcastCatalogs().associateBy { it.podcastUuid }
+        if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) return null
+
+        val (initialRevealedUuids, initialCursorEpoch, initialCursorUuid) = synchronized(stateLock) {
+            Triple(HashSet(revealedUuids), cursorEpochMs, cursorUuid)
+        }
+        val seenUuids = initialRevealedUuids
+        var scanCursorEpoch = initialCursorEpoch
+        var scanCursorUuid = initialCursorUuid
+        val safePageSize = pageSize.coerceAtLeast(1)
+        val collected = ArrayList<FeedEpisodeEntity>(safePageSize)
+        var foundMoreAfterPage = false
+        var exhaustedDb = false
+
+        while (true) {
+            if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) return null
+            val chunkLimit = maxOf((safePageSize - collected.size) + 1, 64)
+            val chunk = localStore.getBackfillEpisodesPage(
+                beforeEpochMs = scanCursorEpoch,
+                beforeUuid = scanCursorUuid,
+                limit = chunkLimit,
+            )
+            if (chunk.size < chunkLimit) exhaustedDb = true
+            if (chunk.isEmpty()) {
+                exhaustedDb = true
+                break
+            }
+
+            for (row in chunk) {
+                val epUuid = row.uuid.trim()
+                val podUuid = row.podcastUuid.trim()
+                val isEligible = epUuid.isNotEmpty() &&
+                    podUuid.isNotEmpty() &&
+                    podUuid in subscribedByUuid &&
+                    epUuid !in feedUuids &&
+                    epUuid !in seenUuids
+
+                if (collected.size < safePageSize) {
+                    scanCursorEpoch = row.publishedEpochMs
+                    scanCursorUuid = row.uuid
+                    if (isEligible) {
+                        seenUuids.add(epUuid)
+                        val showTitle = subscribedByUuid[podUuid]?.title?.takeIf { it.isNotBlank() }
+                            ?: catalogsByUuid[podUuid]?.title.orEmpty()
+                        collected.add(
+                            FeedEpisodeEntity(
+                                uuid = epUuid,
+                                podcastUuid = podUuid,
+                                podcastTitle = showTitle,
+                                title = row.title,
+                                enclosureUrl = row.enclosureUrl,
+                                publishedIso = row.publishedIso,
+                                publishedEpochMs = row.publishedEpochMs,
+                                durationSec = row.durationSec,
+                                playedUpToMs = row.playedUpToMs,
+                                playingStatus = row.playingStatus,
+                                isArchived = row.isArchived,
+                                artworkUrl = api.podcastArtworkUrl(podUuid),
+                            ),
+                        )
+                    }
+                } else if (isEligible) {
+                    foundMoreAfterPage = true
+                    break
+                } else {
+                    // Advance cursor past skipped rows so the next page doesn't rescan them.
+                    scanCursorEpoch = row.publishedEpochMs
+                    scanCursorUuid = row.uuid
+                }
+            }
+
+            if (collected.size >= safePageSize) {
+                if (foundMoreAfterPage || exhaustedDb) break
+            } else if (exhaustedDb) {
+                break
+            }
+        }
+
+        if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) return null
+        return SqlitePageScanResult(
+            episodes = collected,
+            foundMoreAfterPage = foundMoreAfterPage,
+            nextCursorEpochMs = scanCursorEpoch,
+            nextCursorUuid = scanCursorUuid,
+            catalogsByUuid = catalogsByUuid,
+        )
+    }
+
+    private suspend fun hydratePageUserStateAndCommit(
+        pageScan: SqlitePageScanResult,
+        expectedGeneration: Long,
+        expectedResetGeneration: Long,
+        expectedSessionEpoch: Long,
+        expectedSessionUuid: String,
+    ) {
+        val uniqueSliceShows = pageScan.episodes.mapNotNullTo(LinkedHashSet()) {
+            it.podcastUuid.trim().takeIf(String::isNotEmpty)
+        }
+        val nowMs = clockMs()
+        val neverHydratedShows = ArrayList<String>()
+        val staleShows = ArrayList<String>()
+        for (podUuid in uniqueSliceShows) {
+            val userStateFetchedAt = pageScan.catalogsByUuid[podUuid]?.userStateFetchedAtMs ?: 0L
+            when {
+                userStateFetchedAt <= 0L -> neverHydratedShows.add(podUuid)
+                (nowMs - userStateFetchedAt) >= SyncCoordinator.DISK_USER_EPISODE_STATE_SWR_MS ->
+                    staleShows.add(podUuid)
+                // Fresh shows (< 20m): zero network calls!
+            }
+        }
+
+        val patchVersionAtOverlay = synchronized(stateLock) { patchVersion }
+        val hydratedResponses = if (neverHydratedShows.isNotEmpty() && networkMonitor.isOnline) {
+            hydrateShowsUserState(
+                podcastUuids = neverHydratedShows,
+                expectedGeneration = expectedGeneration,
+                expectedSessionEpoch = expectedSessionEpoch,
+                expectedSessionUuid = expectedSessionUuid,
+            )
+        } else {
+            emptyMap()
+        }
+        if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) return
+
+        val withHydratedUserState = if (hydratedResponses.isEmpty()) {
+            pageScan.episodes
+        } else {
+            pageScan.episodes.map { ep ->
+                applyUserStateMapToFeedEpisode(ep, hydratedResponses[ep.podcastUuid])
+            }
+        }
+        val overlaidSlice = applyLiveLocalPlaybackState(withHydratedUserState)
+        if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) return
+
+        val committed = commitPageIfCurrent(
+            expectedGeneration = expectedGeneration,
+            expectedSessionEpoch = expectedSessionEpoch,
+            expectedSessionUuid = expectedSessionUuid,
+            pageEpisodes = overlaidSlice,
+            hasMore = pageScan.foundMoreAfterPage,
+            nextCursorEpochMs = pageScan.nextCursorEpochMs,
+            nextCursorUuid = pageScan.nextCursorUuid,
+            patchVersionAtOverlay = patchVersionAtOverlay,
+        )
+
+        // Silent background SWR for stale shows (already revealed immediately from SQLite!).
+        if (committed && staleShows.isNotEmpty() && networkMonitor.isOnline) {
+            launchStaleShowsBackgroundSwr(
+                staleShows = staleShows,
+                expectedResetGeneration = expectedResetGeneration,
+                expectedSessionEpoch = expectedSessionEpoch,
+                expectedSessionUuid = expectedSessionUuid,
+            )
         }
     }
 

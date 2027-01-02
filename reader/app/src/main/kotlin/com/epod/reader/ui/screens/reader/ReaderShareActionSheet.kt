@@ -34,7 +34,7 @@ import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.ui.ReaderShareSheetState
+import com.epod.reader.ui.state.ReaderShareSheetState
 
 @Composable
 internal fun ReaderShareActionSheet(

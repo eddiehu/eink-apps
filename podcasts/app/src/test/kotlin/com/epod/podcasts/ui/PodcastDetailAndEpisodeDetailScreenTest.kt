@@ -21,15 +21,6 @@ import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.PodcastEpisodesSortOrder
-import com.epod.podcasts.data.ChapterEntity
-import com.epod.podcasts.data.ChapterSource
-import com.epod.podcasts.data.DownloadStatus
-import com.epod.podcasts.data.ParsedShowNotes
-import com.epod.podcasts.data.PodcastDetailData
-import com.epod.podcasts.data.PodcastDetailEpisode
-import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.data.ShowNotesBlock
-import com.epod.podcasts.data.TimestampSpan
 import com.epod.podcasts.ui.screens.EpisodeDetailScreen
 import com.epod.podcasts.ui.screens.PodcastDetailScreen
 import com.epod.podcasts.ui.screens.computePodcastDetailTopBarTitleAlpha
@@ -40,6 +31,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.epod.podcasts.data.db.ChapterEntity
+import com.epod.podcasts.data.db.ChapterSource
+import com.epod.podcasts.data.db.DownloadStatus
+import com.epod.podcasts.data.db.PodcastDetailData
+import com.epod.podcasts.data.db.PodcastDetailEpisode
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.media.ParsedShowNotes
+import com.epod.podcasts.data.media.ShowNotesBlock
+import com.epod.podcasts.data.media.TimestampSpan
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)

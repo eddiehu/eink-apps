@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.db
 
 import java.util.Locale
 

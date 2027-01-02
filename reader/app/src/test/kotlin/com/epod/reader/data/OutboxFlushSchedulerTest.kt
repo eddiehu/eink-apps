@@ -21,6 +21,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.MutationTypes
+import com.epod.reader.data.db.OutboxMutationEntity
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.sync.OutboxFlushJobService
+import com.epod.reader.data.sync.OutboxFlushScheduler
+import com.epod.reader.data.sync.OutboxJobSchedulerOps
+import com.epod.reader.data.sync.PendingOutboxJobSpec
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class OutboxFlushSchedulerTest {
@@ -53,7 +63,7 @@ class OutboxFlushSchedulerTest {
 
     @Test
     fun schedule_deduplicatesEquivalentOrSoonerLatencyAndReplacesSlowerLatency() {
-        val component = "com.epod.reader/com.epod.reader.data.OutboxFlushJobService"
+        val component = "com.epod.reader/com.epod.reader.data.sync.OutboxFlushJobService"
         val ops = FakeOutboxJobSchedulerOps()
 
         // 1. Schedule with safety latency
@@ -216,7 +226,7 @@ class OutboxFlushSchedulerTest {
         val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
         val booksBackend = FakeBooksBackend(failUpdateProgressException = IOException("Transient error"))
         val ops = FakeOutboxJobSchedulerOps()
-        val component = "com.epod.reader/com.epod.reader.data.OutboxFlushJobService"
+        val component = "com.epod.reader/com.epod.reader.data.sync.OutboxFlushJobService"
 
         val harness = TestSyncHarness(
             tempDir = tempDir,

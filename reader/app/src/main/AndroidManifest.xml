@@ -158,17 +158,17 @@
         </activity-alias>
 
         <service
-            android:name=".data.FeedSyncJobService"
+            android:name=".data.sync.FeedSyncJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <service
-            android:name=".data.OutboxFlushJobService"
+            android:name=".data.sync.OutboxFlushJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <service
-            android:name=".data.XRayIndexJobService"
+            android:name=".data.xray.XRayIndexJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 

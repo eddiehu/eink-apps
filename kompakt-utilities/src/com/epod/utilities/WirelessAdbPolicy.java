@@ -8,7 +8,52 @@ import java.util.Locale;
  * Pure Java 11 policy for Wireless ADB host verification, Tailscale/LAN IP selection, and endpoint formatting.
  */
 public final class WirelessAdbPolicy {
+    public static final long RESOLVE_WATCHDOG_TIMEOUT_MS = 10_000L;
+
     private WirelessAdbPolicy() {}
+
+    /**
+     * Pure Java 11 state tracker for Android 12's single-slot NSD resolve lifecycle and watchdog
+     * timeout. Prevents concurrent resolves, ignores stale callbacks/timeouts, and allows a
+     * watchdog timeout to unwedge a dropped platform callback without overlapping a newer resolve.
+     */
+    public static final class ResolveSlotState {
+        private long nextTokenSeq = 0L;
+        private long inFlightToken = 0L;
+
+        public boolean isIdle() {
+            return inFlightToken == 0L;
+        }
+
+        public long inFlightToken() {
+            return inFlightToken;
+        }
+
+        public long beginResolve() {
+            if (inFlightToken != 0L) {
+                throw new IllegalStateException("Resolve already in flight: " + inFlightToken);
+            }
+            long token = ++nextTokenSeq;
+            inFlightToken = token;
+            return token;
+        }
+
+        public boolean completeResolve(long token) {
+            if (token == 0L || token != inFlightToken) {
+                return false;
+            }
+            inFlightToken = 0L;
+            return true;
+        }
+
+        public boolean onWatchdogTimeout(long token) {
+            if (token == 0L || token != inFlightToken) {
+                return false;
+            }
+            inFlightToken = 0L;
+            return true;
+        }
+    }
 
     public static final class InterfaceAddressInfo {
         public final String ifaceName;

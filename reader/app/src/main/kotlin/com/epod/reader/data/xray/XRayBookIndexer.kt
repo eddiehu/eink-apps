@@ -1,12 +1,12 @@
-package com.epod.reader.data
+package com.epod.reader.data.xray
 
 import com.epod.eink.system.NetworkMonitor
-import com.epod.reader.engine.ParsedDocument
-import com.epod.reader.engine.XRayBookIndexStatus
-import com.epod.reader.engine.XRayChunkedBook
-import com.epod.reader.engine.XRayChunker
-import com.epod.reader.engine.XRayEntityCard
-import com.epod.reader.engine.XRayLocalSearch
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.xray.XRayBookIndexStatus
+import com.epod.reader.engine.xray.XRayChunkedBook
+import com.epod.reader.engine.xray.XRayChunker
+import com.epod.reader.engine.xray.XRayEntityCard
+import com.epod.reader.engine.xray.XRayLocalSearch
 import java.io.FileNotFoundException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -20,6 +20,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.epod.reader.data.db.ReaderDocumentDao
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.db.XRayAliasMergeRow
+import com.epod.reader.data.db.XRayBlockEntity
+import com.epod.reader.data.db.XRayBookStateEntity
+import com.epod.reader.data.db.XRayDao
+import com.epod.reader.data.db.XRayEntityAliasRow
+import com.epod.reader.data.db.XRayEntityDeltaRow
+import com.epod.reader.data.db.XRayEntityRow
+import com.epod.reader.data.prefs.AppPreferences
 
 /**
  * Runs causal 1 -> N book X-Ray indexing with per-book cancellation isolation, per-block API key

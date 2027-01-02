@@ -3,11 +3,11 @@ package com.epod.reader.data
 import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.reader.backends.api.StrictTransportGuardInterceptor
 import com.epod.reader.backends.common.SharedJson
-import com.epod.reader.engine.XRayBlockSummary
-import com.epod.reader.engine.XRayBookIndexStatus
-import com.epod.reader.engine.XRayBookStateRecord
-import com.epod.reader.engine.XRayEntityCategory
-import com.epod.reader.engine.XRayLocalSearch
+import com.epod.reader.engine.xray.XRayBlockSummary
+import com.epod.reader.engine.xray.XRayBookIndexStatus
+import com.epod.reader.engine.xray.XRayBookStateRecord
+import com.epod.reader.engine.xray.XRayEntityCategory
+import com.epod.reader.engine.xray.XRayLocalSearch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -31,6 +31,17 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.BeforeClass
 import org.junit.Test
+import com.epod.reader.data.xray.GeminiXRayLlmClient
+import com.epod.reader.data.xray.XRayError
+import com.epod.reader.data.xray.XRayLlmActiveEntitySeed
+import com.epod.reader.data.xray.XRayLlmAliasMerge
+import com.epod.reader.data.xray.XRayLlmCompactEntitySeed
+import com.epod.reader.data.xray.XRayModelCatalog
+import com.epod.reader.data.xray.XRayRetryExecutor
+import com.epod.reader.data.xray.XRayThinkingLevel
+import com.epod.reader.data.xray.redactApiKey
+import com.epod.reader.data.xray.validateGeminiApiKey
+import com.epod.reader.data.xray.validateGeminiModelId
 
 class GeminiXRayLlmClientTest {
 

@@ -1,7 +1,17 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.table
 
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+import com.epod.reader.engine.model.BlockAlignment
+import com.epod.reader.engine.model.BlockTextStyle
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.InlineStyle
+import com.epod.reader.engine.model.MeasuredParagraph
+import com.epod.reader.engine.model.ParagraphMeasurer
+import com.epod.reader.engine.model.RelativeRectPx
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TableColumnAlign
+import com.epod.reader.engine.model.TableRenderMode
 
 internal data class MeasuredTableRowData(
     val sourceRowIndex: Int,

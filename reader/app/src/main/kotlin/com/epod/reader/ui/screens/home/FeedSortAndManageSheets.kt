@@ -59,10 +59,10 @@ import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.reader.backends.model.BackendCapabilities
-import com.epod.reader.data.FeedFolderEntity
-import com.epod.reader.data.FeedSortOrder
-import com.epod.reader.ui.FeedManageSheetState
-import com.epod.reader.ui.FeedMarkReadConfirmTarget
+import com.epod.reader.data.db.FeedFolderEntity
+import com.epod.reader.data.db.FeedSortOrder
+import com.epod.reader.ui.state.FeedManageSheetState
+import com.epod.reader.ui.state.FeedMarkReadConfirmTarget
 import kotlinx.coroutines.flow.drop
 
 @Composable

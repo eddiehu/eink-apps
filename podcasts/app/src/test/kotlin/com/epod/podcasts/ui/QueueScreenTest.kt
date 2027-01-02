@@ -33,13 +33,9 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.EInkTheme
-import com.epod.podcasts.data.DownloadStatus
-import com.epod.podcasts.data.FeedEpisodeEntity
-import com.epod.podcasts.data.PodcastsLayoutMode
-import com.epod.podcasts.data.PodcastsSortOrder
-import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.data.SubscribedPodcastEntity
 import com.epod.podcasts.ui.screens.QueueScreen
+import com.epod.podcasts.ui.screens.QueueScreenActions
+import com.epod.podcasts.ui.screens.QueueScreenState
 import com.epod.podcasts.ui.screens.shouldUseSideBySideBottomPills
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.junit.Assert.assertEquals
@@ -50,6 +46,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.epod.podcasts.data.db.DownloadStatus
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.PodcastsLayoutMode
+import com.epod.podcasts.data.db.PodcastsSortOrder
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.db.SubscribedPodcastEntity
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
@@ -108,22 +110,26 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 QueueScreen(
-                    queue = queue,
-                    nowPlayingTitle = queue.first().title,
-                    isPlaying = false,
-                    selectedTab = selectedTab,
-                    feedEpisodes = feed,
-                    nonEInkMode = true,
-                    onSelectTab = { selectedTab = it },
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onPlayQueueEpisodeNow = { playedNow += it.uuid },
-                    onPlayUpNextNext = { upNextNext += it.uuid },
-                    onRemoveFromUpNext = { removed += it.uuid },
-                    onPlayFeedNext = { feedNext += it.uuid },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = queue,
+                        nowPlayingTitle = queue.first().title,
+                        isPlaying = false,
+                        selectedTab = selectedTab,
+                        feedEpisodes = feed,
+                        nonEInkMode = true,
+                    ),
+                    actions = QueueScreenActions(
+                        onSelectTab = { selectedTab = it },
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onPlayQueueEpisodeNow = { playedNow += it.uuid },
+                        onPlayUpNextNext = { upNextNext += it.uuid },
+                        onRemoveFromUpNext = { removed += it.uuid },
+                        onPlayFeedNext = { feedNext += it.uuid },
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -173,20 +179,24 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false) {
                 QueueScreen(
-                    queue = queue,
-                    nowPlayingTitle = queue.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    state = QueueScreenState(
+                        queue = queue,
+                        nowPlayingTitle = queue.first().title,
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.UP_NEXT,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onRemoveFromUpNext = { ep ->
+                            removedUuid = ep.uuid
+                            toastFlow.tryEmit("Removed from Up Next")
+                        },
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                     actionToastEvents = toastFlow,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onRemoveFromUpNext = { ep ->
-                        removedUuid = ep.uuid
-                        toastFlow.tryEmit("Removed from Up Next")
-                    },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
                 )
             }
         }
@@ -213,17 +223,21 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false) {
                 QueueScreen(
-                    queue = queue,
-                    nowPlayingTitle = queue.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.FEED,
-                    feedEpisodes = emptyList(),
-                    isFeedLoading = isFeedLoading,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = queue,
+                        nowPlayingTitle = queue.first().title,
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.FEED,
+                        feedEpisodes = emptyList(),
+                        isFeedLoading = isFeedLoading,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -246,32 +260,36 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false) {
                 QueueScreen(
-                    queue = queueState,
-                    nowPlayingTitle = queueState.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    state = QueueScreenState(
+                        queue = queueState,
+                        nowPlayingTitle = queueState.first().title,
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.UP_NEXT,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = { clickedUuid = it.uuid },
+                        onPlayQueueEpisodeNow = { playNowUuid = it.uuid },
+                        onPlayUpNextLast = {
+                            playLastUuid = it.uuid
+                            toastFlow.tryEmit("Moved to Play Last")
+                        },
+                        onMoveUpNextEpisodeBy = { ep, delta ->
+                            val head = queueState.first()
+                            val tail = queueState.drop(1).toMutableList()
+                            val idx = tail.indexOfFirst { it.uuid == ep.uuid }
+                            if (idx >= 0) {
+                                val target = (idx + delta).coerceIn(0, tail.lastIndex)
+                                val moved = tail.removeAt(idx)
+                                tail.add(target, moved)
+                                queueState = (listOf(head) + tail).mapIndexed { i, q -> q.copy(queuePosition = i) }
+                            }
+                        },
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                     actionToastEvents = toastFlow,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = { clickedUuid = it.uuid },
-                    onPlayQueueEpisodeNow = { playNowUuid = it.uuid },
-                    onPlayUpNextLast = {
-                        playLastUuid = it.uuid
-                        toastFlow.tryEmit("Moved to Play Last")
-                    },
-                    onMoveUpNextEpisodeBy = { ep, delta ->
-                        val head = queueState.first()
-                        val tail = queueState.drop(1).toMutableList()
-                        val idx = tail.indexOfFirst { it.uuid == ep.uuid }
-                        if (idx >= 0) {
-                            val target = (idx + delta).coerceIn(0, tail.lastIndex)
-                            val moved = tail.removeAt(idx)
-                            tail.add(target, moved)
-                            queueState = (listOf(head) + tail).mapIndexed { i, q -> q.copy(queuePosition = i) }
-                        }
-                    },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
                 )
             }
         }
@@ -332,18 +350,22 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false) {
                 QueueScreen(
-                    queue = queue,
-                    nowPlayingTitle = queue.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.FEED,
-                    feedEpisodes = feed,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onFeedEpisodeClicked = { clickedUuid = it.uuid },
-                    onPlayFeedEpisodeNow = { playNowUuid = it.uuid },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = queue,
+                        nowPlayingTitle = queue.first().title,
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.FEED,
+                        feedEpisodes = feed,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onFeedEpisodeClicked = { clickedUuid = it.uuid },
+                        onPlayFeedEpisodeNow = { playNowUuid = it.uuid },
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -377,23 +399,27 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 QueueScreen(
-                    queue = queue,
-                    nowPlayingTitle = queue.first().title,
-                    isPlaying = isPlaying,
-                    selectedTab = PodcastsHomeTab.UP_NEXT,
-                    nonEInkMode = true,
-                    artworkBitmap = artwork,
-                    nowPlayingPodcastTitle = queue.first().podcastTitle,
-                    playbackPositionMs = 12 * 60_000L,
-                    playbackDurationMs = 30 * 60_000L,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = { expandCalls++ },
-                    onTogglePlayPause = {
-                        toggleCalls++
-                        isPlaying = !isPlaying
-                    },
+                    state = QueueScreenState(
+                        queue = queue,
+                        nowPlayingTitle = queue.first().title,
+                        isPlaying = isPlaying,
+                        selectedTab = PodcastsHomeTab.UP_NEXT,
+                        nonEInkMode = true,
+                        artworkBitmap = artwork,
+                        nowPlayingPodcastTitle = queue.first().podcastTitle,
+                        playbackPositionMs = 12 * 60_000L,
+                        playbackDurationMs = 30 * 60_000L,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = { expandCalls++ },
+                        onTogglePlayPause = {
+                            toggleCalls++
+                            isPlaying = !isPlaying
+                        },
+                    ),
                 )
             }
         }
@@ -431,23 +457,27 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 QueueScreen(
-                    queue = queue,
-                    nowPlayingTitle = queue.first().title,
-                    isPlaying = isPlaying,
-                    selectedTab = selectedTab,
-                    nonEInkMode = true,
-                    nowPlayingPodcastTitle = queue.first().podcastTitle,
-                    playbackPositionMs = 5 * 60_000L,
-                    playbackDurationMs = 30 * 60_000L,
-                    onSelectTab = { selectedTab = it },
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = { expandCalls++ },
-                    onTogglePlayPause = {
-                        toggleCalls++
-                        isPlaying = !isPlaying
-                    },
+                    state = QueueScreenState(
+                        queue = queue,
+                        nowPlayingTitle = queue.first().title,
+                        isPlaying = isPlaying,
+                        selectedTab = selectedTab,
+                        nonEInkMode = true,
+                        nowPlayingPodcastTitle = queue.first().podcastTitle,
+                        playbackPositionMs = 5 * 60_000L,
+                        playbackDurationMs = 30 * 60_000L,
+                    ),
+                    actions = QueueScreenActions(
+                        onSelectTab = { selectedTab = it },
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = { expandCalls++ },
+                        onTogglePlayPause = {
+                            toggleCalls++
+                            isPlaying = !isPlaying
+                        },
+                    ),
                 )
             }
         }
@@ -497,18 +527,22 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 QueueScreen(
-                    queue = emptyList(),
-                    nowPlayingTitle = "",
-                    isPlaying = false,
-                    selectedTab = selectedTab,
-                    feedEpisodes = feed,
-                    nonEInkMode = true,
-                    onSelectTab = { selectedTab = it },
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = emptyList(),
+                        nowPlayingTitle = "",
+                        isPlaying = false,
+                        selectedTab = selectedTab,
+                        feedEpisodes = feed,
+                        nonEInkMode = true,
+                    ),
+                    actions = QueueScreenActions(
+                        onSelectTab = { selectedTab = it },
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -542,23 +576,27 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 QueueScreen(
-                    queue = queue,
-                    nowPlayingTitle = queue.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.UP_NEXT,
-                    nonEInkMode = true,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = { tappedCount++ },
-                    onPlayQueueEpisodeNow = { longPressedCount++ },
-                    onPlayUpNextNext = { swipedCount++ },
-                    onRemoveFromUpNext = { swipedCount++ },
-                    onReorderUpNext = { order, head ->
-                        committedOrder = order
-                        committedHead = head
-                    },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = queue,
+                        nowPlayingTitle = queue.first().title,
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.UP_NEXT,
+                        nonEInkMode = true,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = { tappedCount++ },
+                        onPlayQueueEpisodeNow = { longPressedCount++ },
+                        onPlayUpNextNext = { swipedCount++ },
+                        onRemoveFromUpNext = { swipedCount++ },
+                        onReorderUpNext = { order, head ->
+                            committedOrder = order
+                            committedHead = head
+                        },
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -595,22 +633,26 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, uiFontScalePercent = 140) {
                 QueueScreen(
-                    queue = emptyList(),
-                    nowPlayingTitle = "",
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.PODCASTS,
-                    subscribedPodcasts = podcasts,
-                    podcastsLayoutMode = layoutMode,
-                    podcastsSortOrder = sortOrder,
-                    podcastsShowTitles = showTitles,
-                    onSetPodcastsLayoutMode = { layoutMode = it },
-                    onSetPodcastsSortOrder = { sortOrder = it },
-                    onSetPodcastsShowTitles = { showTitles = it },
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = emptyList(),
+                        nowPlayingTitle = "",
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.PODCASTS,
+                        subscribedPodcasts = podcasts,
+                        podcastsLayoutMode = layoutMode,
+                        podcastsSortOrder = sortOrder,
+                        podcastsShowTitles = showTitles,
+                    ),
+                    actions = QueueScreenActions(
+                        onSetPodcastsLayoutMode = { layoutMode = it },
+                        onSetPodcastsSortOrder = { sortOrder = it },
+                        onSetPodcastsShowTitles = { showTitles = it },
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -657,16 +699,20 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, uiFontScalePercent = 125) {
                 QueueScreen(
-                    queue = emptyList(),
-                    nowPlayingTitle = "",
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.PODCASTS,
-                    subscribedPodcasts = podcasts,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = emptyList(),
+                        nowPlayingTitle = "",
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.PODCASTS,
+                        subscribedPodcasts = podcasts,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -698,17 +744,21 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 QueueScreen(
-                    queue = queueState,
-                    nowPlayingTitle = queueState.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.UP_NEXT,
-                    nonEInkMode = true,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onReorderUpNext = { _, _ -> reorderCalls++ },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = queueState,
+                        nowPlayingTitle = queueState.first().title,
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.UP_NEXT,
+                        nonEInkMode = true,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onReorderUpNext = { _, _ -> reorderCalls++ },
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -745,17 +795,21 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = nonEInkMode) {
                 QueueScreen(
-                    queue = queueState,
-                    nowPlayingTitle = queueState.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.UP_NEXT,
-                    nonEInkMode = nonEInkMode,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onReorderUpNext = { order, _ -> committedOrders += order },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = queueState,
+                        nowPlayingTitle = queueState.first().title,
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.UP_NEXT,
+                        nonEInkMode = nonEInkMode,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onReorderUpNext = { order, _ -> committedOrders += order },
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -812,15 +866,19 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false) {
                 QueueScreen(
-                    queue = queue,
-                    nowPlayingTitle = queue.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.UP_NEXT,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = queue,
+                        nowPlayingTitle = queue.first().title,
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.UP_NEXT,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -856,20 +914,24 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false) {
                 QueueScreen(
-                    queue = emptyList(),
-                    nowPlayingTitle = "",
-                    isPlaying = false,
-                    selectedTab = selectedTab,
-                    subscribedPodcasts = podcasts,
-                    isPodcastsSyncing = isPodcastsSyncing,
-                    podcastsLayoutMode = layoutMode,
-                    onSelectTab = { selectedTab = it },
-                    onPodcastClicked = { clickedPodcasts += it.uuid },
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = emptyList(),
+                        nowPlayingTitle = "",
+                        isPlaying = false,
+                        selectedTab = selectedTab,
+                        subscribedPodcasts = podcasts,
+                        isPodcastsSyncing = isPodcastsSyncing,
+                        podcastsLayoutMode = layoutMode,
+                    ),
+                    actions = QueueScreenActions(
+                        onSelectTab = { selectedTab = it },
+                        onPodcastClicked = { clickedPodcasts += it.uuid },
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -921,18 +983,22 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = nonEInkMode) {
                 QueueScreen(
-                    queue = emptyList(),
-                    nowPlayingTitle = "",
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.FEED,
-                    feedEpisodes = feed,
-                    nonEInkMode = nonEInkMode,
-                    cachedThumbnailLookup = { uuid -> if (uuid == "pod-f-1") thumbBmp else null },
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = emptyList(),
+                        nowPlayingTitle = "",
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.FEED,
+                        feedEpisodes = feed,
+                        nonEInkMode = nonEInkMode,
+                    ),
+                    actions = QueueScreenActions(
+                        cachedThumbnailLookup = { uuid -> if (uuid == "pod-f-1") thumbBmp else null },
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -973,17 +1039,21 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = nonEInkMode) {
                 QueueScreen(
-                    queue = emptyList(),
-                    nowPlayingTitle = "",
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.FEED,
-                    feedEpisodes = feed,
-                    nonEInkMode = nonEInkMode,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = emptyList(),
+                        nowPlayingTitle = "",
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.FEED,
+                        feedEpisodes = feed,
+                        nonEInkMode = nonEInkMode,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -1006,17 +1076,21 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = false) {
                 QueueScreen(
-                    queue = emptyList(),
-                    nowPlayingTitle = "",
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.FEED,
-                    feedEpisodes = feed,
-                    nonEInkMode = false,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = emptyList(),
+                        nowPlayingTitle = "",
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.FEED,
+                        feedEpisodes = feed,
+                        nonEInkMode = false,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -1044,19 +1118,23 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = false) {
                 QueueScreen(
-                    queue = emptyList(),
-                    nowPlayingTitle = "",
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.FEED,
-                    feedEpisodes = feed,
-                    canLoadMoreFeed = true,
-                    nonEInkMode = false,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onLoadMoreFeed = { loadMoreCalls++ },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = emptyList(),
+                        nowPlayingTitle = "",
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.FEED,
+                        feedEpisodes = feed,
+                        canLoadMoreFeed = true,
+                        nonEInkMode = false,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onLoadMoreFeed = { loadMoreCalls++ },
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -1087,21 +1165,25 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 QueueScreen(
-                    queue = emptyList(),
-                    nowPlayingTitle = "",
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.FEED,
-                    feedEpisodes = feed,
-                    isFeedLoadingMore = isLoadingMore,
-                    canLoadMoreFeed = true,
-                    feedBackfillError = errorMessage,
-                    nonEInkMode = true,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onRetryLoadMoreFeed = { retryCalls++ },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = emptyList(),
+                        nowPlayingTitle = "",
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.FEED,
+                        feedEpisodes = feed,
+                        isFeedLoadingMore = isLoadingMore,
+                        canLoadMoreFeed = true,
+                        feedBackfillError = errorMessage,
+                        nonEInkMode = true,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onRetryLoadMoreFeed = { retryCalls++ },
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -1128,19 +1210,23 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = false) {
                 QueueScreen(
-                    queue = emptyList(),
-                    nowPlayingTitle = "",
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.FEED,
-                    feedEpisodes = feed,
-                    canLoadMoreFeed = true,
-                    nonEInkMode = false,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onLoadMoreFeed = { loadMoreCalls++ },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = emptyList(),
+                        nowPlayingTitle = "",
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.FEED,
+                        feedEpisodes = feed,
+                        canLoadMoreFeed = true,
+                        nonEInkMode = false,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onLoadMoreFeed = { loadMoreCalls++ },
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -1167,22 +1253,26 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = false) {
                 QueueScreen(
-                    queue = emptyList(),
-                    nowPlayingTitle = "",
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.FEED,
-                    feedEpisodes = feed,
-                    isFeedLoadingMore = isLoadingMore,
-                    canLoadMoreFeed = true,
-                    feedBackfillError = errorMessage,
-                    nonEInkMode = false,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onLoadMoreFeed = { loadMoreCalls++ },
-                    onRetryLoadMoreFeed = { retryCalls++ },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = emptyList(),
+                        nowPlayingTitle = "",
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.FEED,
+                        feedEpisodes = feed,
+                        isFeedLoadingMore = isLoadingMore,
+                        canLoadMoreFeed = true,
+                        feedBackfillError = errorMessage,
+                        nonEInkMode = false,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onLoadMoreFeed = { loadMoreCalls++ },
+                        onRetryLoadMoreFeed = { retryCalls++ },
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -1218,17 +1308,21 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 QueueScreen(
-                    queue = queue,
-                    nowPlayingTitle = queue.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.UP_NEXT,
-                    nonEInkMode = true,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onMoveUpNextEpisodeBy = { ep, delta -> moveCalls += ep.uuid to delta },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    state = QueueScreenState(
+                        queue = queue,
+                        nowPlayingTitle = queue.first().title,
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.UP_NEXT,
+                        nonEInkMode = true,
+                    ),
+                    actions = QueueScreenActions(
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onMoveUpNextEpisodeBy = { ep, delta -> moveCalls += ep.uuid to delta },
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }
@@ -1269,25 +1363,29 @@ class QueueScreenTest {
         composeRule.setContent {
             EInkTheme(nightMode = false) {
                 QueueScreen(
-                    queue = emptyList(),
-                    nowPlayingTitle = "",
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.PODCASTS,
-                    subscribedPodcasts = listOf(
-                        SubscribedPodcastEntity(uuid = "pod-art-v", title = "Art Show", author = "Host"),
+                    state = QueueScreenState(
+                        queue = emptyList(),
+                        nowPlayingTitle = "",
+                        isPlaying = false,
+                        selectedTab = PodcastsHomeTab.PODCASTS,
+                        subscribedPodcasts = listOf(
+                            SubscribedPodcastEntity(uuid = "pod-art-v", title = "Art Show", author = "Host"),
+                        ),
+                        podcastsLayoutMode = PodcastsLayoutMode.GRID_3,
+                        artworkVersion = artworkVersion,
                     ),
-                    podcastsLayoutMode = PodcastsLayoutMode.GRID_3,
-                    cachedThumbnailLookup = { uuid -> if (uuid == "pod-art-v") currentCached else null },
-                    thumbnailLoader = { uuid, _ ->
-                        loaderCalls++
-                        if (uuid == "pod-art-v") bmpV2 else null
-                    },
-                    artworkVersion = artworkVersion,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
+                    actions = QueueScreenActions(
+                        cachedThumbnailLookup = { uuid -> if (uuid == "pod-art-v") currentCached else null },
+                        thumbnailLoader = { uuid, _ ->
+                            loaderCalls++
+                            if (uuid == "pod-art-v") bmpV2 else null
+                        },
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = {},
+                        onTogglePlayPause = {},
+                    ),
                 )
             }
         }

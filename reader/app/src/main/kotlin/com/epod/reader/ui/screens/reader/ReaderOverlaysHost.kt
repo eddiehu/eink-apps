@@ -1,7 +1,6 @@
 package com.epod.reader.ui.screens
 
 import android.content.Context
-import android.graphics.Bitmap
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
@@ -24,21 +23,9 @@ import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkAnimatedFullScreenModal
 import com.epod.eink.ui.components.EInkToastHost
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
-import com.epod.eink.ui.font.EInkFontFamily
-import com.epod.eink.ui.font.EInkFontSelection
-import com.epod.reader.data.ViewerHighResImage
-import com.epod.reader.engine.DisplayCutoutInsets
-import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.FootnoteDefinition
-import com.epod.reader.engine.ImageAltText
-import com.epod.reader.engine.ParsedDocument
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.ui.PendingExternalShareEvent
-import com.epod.reader.ui.ReaderImageLoadContext
-import com.epod.reader.ui.ReaderReturnAnchor
-import com.epod.reader.ui.ReaderShareSheetState
-import com.epod.reader.ui.RemoteProgressSyncSheetState
-import com.epod.reader.ui.WordLookupSheetState
+import com.epod.reader.engine.model.DisplayCutoutInsets
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.ImageAltText
 import com.epod.reader.ui.components.tryOpenExternalUrl
 import com.epod.reader.ui.components.tryShareArticleUrl
 
@@ -46,92 +33,26 @@ import com.epod.reader.ui.components.tryShareArticleUrl
 internal fun BoxScope.ReaderOverlaysHost(
     context: Context,
     density: Density,
-    parsedDocument: ParsedDocument?,
-    nonEInkMode: Boolean,
-    formatting: ReaderFormatting,
-    readingFontSelection: EInkFontSelection,
-    userFonts: List<EInkFontFamily>,
+    docInputs: ReaderDocumentInputs,
+    formattingInputs: ReaderFormattingInputs,
+    overlayInputs: ReaderOverlayInputs,
+    mediaInputs: ReaderMediaAndChromeInputs,
+    callbacks: ReaderActionCallbacks,
+    mountedState: ReaderOverlaysMountedState,
     canOpenExternalUrls: Boolean,
     symHorizontalCutoutDp: Dp,
     effectiveCutoutInsets: DisplayCutoutInsets,
     isFinalPageActionBarVisible: Boolean,
-    footnoteReturnAnchor: ReaderReturnAnchor?,
-    activeFootnote: FootnoteDefinition?,
-    activeFootnotePage: Int,
     effectiveActiveImageAlt: ImageAltText?,
-    activeTableBlockIndex: Int?,
-    activeTableColPage: Int,
-    activeTableRowPage: Int,
-    activeTablePinFirstColumn: Boolean,
-    activeTableTitle: String?,
-    activeImageBlockIndex: Int? = null,
-    activeImageColPage: Int = 0,
-    activeImageRowPage: Int = 0,
-    activeImageTitle: String? = null,
-    selectedLinkUrl: String?,
-    shareSheetState: ReaderShareSheetState? = null,
-    pendingExternalShare: PendingExternalShareEvent? = null,
-    wordLookupSheet: WordLookupSheetState? = null,
-    remoteProgressSyncSheet: RemoteProgressSyncSheetState? = null,
-    toastMessage: String?,
-    showFormattingSheet: Boolean,
-    isFormattingSheetMounted: Boolean,
-    isFootnoteSheetMounted: Boolean,
-    isTableModalMounted: Boolean,
-    isImageModalMounted: Boolean = false,
-    isWordLookupSheetMounted: Boolean = false,
-    isShareSheetMounted: Boolean = false,
-    isRemoteProgressSyncSheetMounted: Boolean = false,
-    onFootnoteSheetMountedChanged: (Boolean) -> Unit,
-    onTableModalMountedChanged: (Boolean) -> Unit,
-    onImageModalMountedChanged: (Boolean) -> Unit = {},
-    onWordLookupSheetMountedChanged: (Boolean) -> Unit = {},
-    onShareSheetMountedChanged: (Boolean) -> Unit = {},
-    onRemoteProgressSyncSheetMountedChanged: (Boolean) -> Unit = {},
-    onReturnFromFootnoteJump: () -> Unit,
-    onDismissFootnoteReturnAnchor: () -> Unit,
-    onSetFootnotePage: (Int) -> Unit,
-    onSetFootnoteTotalPages: (Int) -> Unit,
-    onJumpToActiveFootnote: () -> Unit,
-    onOpenLinkActionSheet: (String) -> Unit,
-    onDismissLinkActionSheet: () -> Unit,
-    onSaveLinkToLater: (String) -> Unit,
-    onDismissShareSheet: () -> Unit = {},
-    onShareActiveOriginalLink: () -> Unit = {},
-    onShareActivePublicLink: () -> Unit = {},
-    onRevokeActivePublicLink: () -> Unit = {},
-    onPublicShareLinkCopied: () -> Unit = {},
-    onConsumePendingExternalShare: (Long, Boolean) -> Unit = { _, _ -> },
-    onOpenFootnote: (String) -> Unit,
-    onDismissFootnote: () -> Unit,
-    onJumpToBacklink: (Int, Int) -> Unit,
-    onSetTableColPage: (Int) -> Unit,
-    onSetTableRowPage: (Int) -> Unit,
-    onToggleTablePinFirstColumn: () -> Unit,
-    onSetTableViewerPageBounds: (Int, Int) -> Unit,
-    onDismissTableViewer: () -> Unit,
-    onSetImageColPage: (Int) -> Unit = {},
-    onSetImageRowPage: (Int) -> Unit = {},
-    onSetImageViewerPageBounds: (Int, Int) -> Unit = { _, _ -> },
-    onDismissImageViewer: () -> Unit = {},
-    peekInlineImageBitmap: (String) -> Bitmap? = { null },
-    loadInlineImageBitmap: suspend (String) -> Bitmap? = { null },
-    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
-    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
-    peekViewerImageBitmap: (String) -> Bitmap? = peekInlineImageBitmap,
-    loadViewerImageBitmap: suspend (String) -> Bitmap? = loadInlineImageBitmap,
-    loadViewerHighResImage: suspend (DocBlock.ImageBlock) -> ViewerHighResImage? = { null },
     onDismissImageAlt: () -> Unit,
-    onExplainWordOnline: () -> Unit = {},
-    onDismissWordLookup: () -> Unit = {},
-    onJumpToRemoteProgress: () -> Unit = {},
-    onDismissRemoteProgressSyncSheet: () -> Unit = {},
-    onDismissToast: () -> Unit,
-    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
 ) {
-    val latestOnConsumePendingExternalShare by rememberUpdatedState(onConsumePendingExternalShare)
-    LaunchedEffect(pendingExternalShare?.seq) {
-        val event = pendingExternalShare ?: return@LaunchedEffect
+    val nonEInkMode = formattingInputs.nonEInkMode
+    val formatting = formattingInputs.formatting
+    val readingFontSelection = formattingInputs.readingFontSelection
+    val userFonts = formattingInputs.userFonts
+    val latestOnConsumePendingExternalShare by rememberUpdatedState(callbacks.onConsumePendingExternalShare)
+    LaunchedEffect(overlayInputs.pendingExternalShare?.seq) {
+        val event = overlayInputs.pendingExternalShare ?: return@LaunchedEffect
         val launched = tryShareArticleUrl(
             context = context,
             title = event.title,
@@ -140,33 +61,33 @@ internal fun BoxScope.ReaderOverlaysHost(
         latestOnConsumePendingExternalShare(event.seq, launched)
     }
 
-    if (footnoteReturnAnchor != null &&
-        activeFootnote == null &&
-        !isFootnoteSheetMounted &&
-        activeTableBlockIndex == null &&
-        !isTableModalMounted &&
-        activeImageBlockIndex == null &&
-        !isImageModalMounted &&
-        selectedLinkUrl == null &&
-        shareSheetState == null &&
-        !isShareSheetMounted &&
+    if (overlayInputs.footnoteReturnAnchor != null &&
+        overlayInputs.activeFootnote == null &&
+        !mountedState.isFootnoteSheetMounted &&
+        overlayInputs.activeTableBlockIndex == null &&
+        !mountedState.isTableModalMounted &&
+        overlayInputs.activeImageBlockIndex == null &&
+        !mountedState.isImageModalMounted &&
+        overlayInputs.selectedLinkUrl == null &&
+        overlayInputs.shareSheetState == null &&
+        !mountedState.isShareSheetMounted &&
         effectiveActiveImageAlt == null &&
-        wordLookupSheet == null &&
-        !isWordLookupSheetMounted &&
-        remoteProgressSyncSheet == null &&
-        !isRemoteProgressSyncSheetMounted &&
-        !showFormattingSheet &&
-        !isFormattingSheetMounted
+        overlayInputs.wordLookupSheet == null &&
+        !mountedState.isWordLookupSheetMounted &&
+        overlayInputs.remoteProgressSyncSheet == null &&
+        !mountedState.isRemoteProgressSyncSheetMounted &&
+        !overlayInputs.showFormattingSheet &&
+        !mountedState.isFormattingSheetMounted
     ) {
         val returnPillBottomPad = when {
-            !toastMessage.isNullOrBlank() -> if (isFinalPageActionBarVisible) 136.dp else 90.dp
+            !mediaInputs.toastMessage.isNullOrBlank() -> if (isFinalPageActionBarVisible) 136.dp else 90.dp
             isFinalPageActionBarVisible -> 96.dp
             else -> 44.dp
         }
         ReaderFootnoteReturnPill(
-            returnAnchor = footnoteReturnAnchor,
-            onReturnToText = onReturnFromFootnoteJump,
-            onDismissReturn = onDismissFootnoteReturnAnchor,
+            returnAnchor = overlayInputs.footnoteReturnAnchor,
+            onReturnToText = callbacks.onReturnFromFootnoteJump,
+            onDismissReturn = callbacks.onDismissFootnoteReturnAnchor,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(
@@ -178,29 +99,29 @@ internal fun BoxScope.ReaderOverlaysHost(
     }
 
     EInkAnimatedBottomSheet(
-        value = activeFootnote,
-        onDismiss = onDismissFootnote,
-        onMountedChanged = onFootnoteSheetMountedChanged,
+        value = overlayInputs.activeFootnote,
+        onDismiss = callbacks.onDismissFootnote,
+        onMountedChanged = mountedState.onFootnoteSheetMountedChanged,
     ) { footnote ->
         ReaderFootnoteBox(
             footnote = footnote,
-            currentPage = activeFootnotePage,
+            currentPage = overlayInputs.activeFootnotePage,
             nonEInkMode = nonEInkMode,
             formatting = formatting,
             readingFontSelection = readingFontSelection,
             userFonts = userFonts,
             horizontalCutoutInset = symHorizontalCutoutDp,
-            onPageChange = onSetFootnotePage,
-            onTotalPagesChanged = onSetFootnoteTotalPages,
-            onJumpToNote = onJumpToActiveFootnote,
+            onPageChange = callbacks.onSetFootnotePage,
+            onTotalPagesChanged = callbacks.onSetFootnoteTotalPages,
+            onJumpToNote = callbacks.onJumpToActiveFootnote,
             onClickExternalUrl = { url ->
                 if (!nonEInkMode) {
-                    onOpenLinkActionSheet(url)
+                    callbacks.onOpenLinkActionSheet(url)
                 } else {
                     tryOpenExternalUrl(context, url)
                 }
             },
-            onDismiss = onDismissFootnote,
+            onDismiss = callbacks.onDismissFootnote,
             hostedInSheet = true,
         )
     }
@@ -217,9 +138,9 @@ internal fun BoxScope.ReaderOverlaysHost(
         )
     }
 
-    val activeTableIdx = activeTableBlockIndex
+    val activeTableIdx = overlayInputs.activeTableBlockIndex
     val activeTableBlock = activeTableIdx?.let { idx ->
-        parsedDocument?.blocks?.getOrNull(idx) as? DocBlock.TableBlock
+        docInputs.parsedDocument?.blocks?.getOrNull(idx) as? DocBlock.TableBlock
     }
     val activeTableModalPayload = activeTableBlock?.let { tableBlock ->
         (activeTableIdx ?: 0) to tableBlock
@@ -236,15 +157,15 @@ internal fun BoxScope.ReaderOverlaysHost(
     )
     EInkAnimatedFullScreenModal(
         value = activeTableModalPayload,
-        onDismiss = onDismissTableViewer,
-        onMountedChanged = onTableModalMountedChanged,
+        onDismiss = callbacks.onDismissTableViewer,
+        onMountedChanged = mountedState.onTableModalMountedChanged,
     ) { (_, tableBlock) ->
         ReaderTableViewerSheet(
             table = tableBlock,
-            titleLabel = activeTableTitle,
-            colPage = activeTableColPage,
-            rowPage = activeTableRowPage,
-            pinFirstColumn = activeTablePinFirstColumn,
+            titleLabel = overlayInputs.activeTableTitle,
+            colPage = overlayInputs.activeTableColPage,
+            rowPage = overlayInputs.activeTableRowPage,
+            pinFirstColumn = overlayInputs.activeTablePinFirstColumn,
             nonEInkMode = nonEInkMode,
             formatting = formatting,
             userFonts = userFonts,
@@ -253,128 +174,129 @@ internal fun BoxScope.ReaderOverlaysHost(
             bottomCutoutInset = with(density) { effectiveCutoutInsets.bottomPx.toDp() },
             canOpenExternalUrls = canOpenExternalUrls,
             allowLinkActionSheetWithoutBrowser = !nonEInkMode,
-            onColPageChange = onSetTableColPage,
-            onRowPageChange = onSetTableRowPage,
-            onTogglePinFirstColumn = onToggleTablePinFirstColumn,
-            onReportPageBounds = onSetTableViewerPageBounds,
-            onOpenFootnote = onOpenFootnote,
-            onJumpToBacklink = onJumpToBacklink,
+            onColPageChange = callbacks.onSetTableColPage,
+            onRowPageChange = callbacks.onSetTableRowPage,
+            onTogglePinFirstColumn = callbacks.onToggleTablePinFirstColumn,
+            onReportPageBounds = callbacks.onSetTableViewerPageBounds,
+            onOpenFootnote = callbacks.onOpenFootnote,
+            onJumpToBacklink = callbacks.onJumpToBacklink,
             onOpenLink = { url ->
                 if (!nonEInkMode) {
-                    onOpenLinkActionSheet(url)
+                    callbacks.onOpenLinkActionSheet(url)
                 } else {
                     tryOpenExternalUrl(context, url)
                 }
             },
-            onDismiss = onDismissTableViewer,
+            onDismiss = callbacks.onDismissTableViewer,
             hostedInModal = true,
         )
     }
 
-    val activeImageIdx = activeImageBlockIndex
+    val activeImageIdx = overlayInputs.activeImageBlockIndex
     val activeImageBlock = activeImageIdx?.let { idx ->
-        parsedDocument?.blocks?.getOrNull(idx) as? DocBlock.ImageBlock
+        docInputs.parsedDocument?.blocks?.getOrNull(idx) as? DocBlock.ImageBlock
     }
     val activeImageModalPayload = activeImageBlock?.let { imageBlock ->
         (activeImageIdx ?: 0) to imageBlock
     }
     EInkAnimatedFullScreenModal(
         value = activeImageModalPayload,
-        onDismiss = onDismissImageViewer,
-        onMountedChanged = onImageModalMountedChanged,
+        onDismiss = callbacks.onDismissImageViewer,
+        onMountedChanged = mountedState.onImageModalMountedChanged,
     ) { (_, imageBlock) ->
         ReaderImageViewerSheet(
             image = imageBlock,
-            titleLabel = activeImageTitle,
-            colPage = activeImageColPage,
-            rowPage = activeImageRowPage,
+            titleLabel = overlayInputs.activeImageTitle,
+            colPage = overlayInputs.activeImageColPage,
+            rowPage = overlayInputs.activeImageRowPage,
             nonEInkMode = nonEInkMode,
             horizontalCutoutInset = symHorizontalCutoutDp,
             topCutoutInset = tableTopInsetDp,
             bottomCutoutInset = with(density) { effectiveCutoutInsets.bottomPx.toDp() },
-            onColPageChange = onSetImageColPage,
-            onRowPageChange = onSetImageRowPage,
-            onReportPageBounds = onSetImageViewerPageBounds,
-            peekInlineImageBitmap = peekInlineImageBitmap,
-            loadInlineImageBitmap = loadInlineImageBitmap,
-            peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
-            loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
-            peekViewerImageBitmap = peekViewerImageBitmap,
-            loadViewerImageBitmap = loadViewerImageBitmap,
-            loadViewerHighResImage = loadViewerHighResImage,
-            onDismiss = onDismissImageViewer,
+            onColPageChange = callbacks.onSetImageColPage,
+            onRowPageChange = callbacks.onSetImageRowPage,
+            onReportPageBounds = callbacks.onSetImageViewerPageBounds,
+            peekInlineImageBitmap = mediaInputs.peekInlineImageBitmap,
+            loadInlineImageBitmap = mediaInputs.loadInlineImageBitmap,
+            peekInlineImageRegionBitmap = mediaInputs.peekInlineImageRegionBitmap,
+            loadInlineImageRegionBitmap = mediaInputs.loadInlineImageRegionBitmap,
+            peekViewerImageBitmap = mediaInputs.peekViewerImageBitmap,
+            loadViewerImageBitmap = mediaInputs.loadViewerImageBitmap,
+            loadViewerHighResImage = mediaInputs.loadViewerHighResImage,
+            onDismiss = callbacks.onDismissImageViewer,
             hostedInModal = true,
             formatting = formatting,
             readingFontSelection = readingFontSelection,
             userFonts = userFonts,
-            imageLoadContext = imageLoadContext,
+            imageLoadContext = mediaInputs.imageLoadContext,
         )
     }
 
     EInkAnimatedBottomSheet(
-        value = wordLookupSheet,
-        onDismiss = onDismissWordLookup,
-        onMountedChanged = onWordLookupSheetMountedChanged,
+        value = overlayInputs.wordLookupSheet,
+        onDismiss = callbacks.onDismissWordLookup,
+        onMountedChanged = mountedState.onWordLookupSheetMountedChanged,
     ) { lookup ->
         WordLookupSheet(
             state = lookup,
-            onExplainOnline = onExplainWordOnline,
-            onDismiss = onDismissWordLookup,
+            onExplainOnline = callbacks.onExplainWordOnline,
+            onDismiss = callbacks.onDismissWordLookup,
             horizontalCutoutInset = symHorizontalCutoutDp,
             hostedInSheet = true,
             nonEInkMode = nonEInkMode,
         )
     }
 
+    val selectedLinkUrl = overlayInputs.selectedLinkUrl
     if (!nonEInkMode && selectedLinkUrl != null) {
         var linkBrowserError by remember(selectedLinkUrl) { mutableStateOf<String?>(null) }
         ReaderLinkActionSheet(
             url = selectedLinkUrl,
             horizontalCutoutInset = symHorizontalCutoutDp,
             browserErrorMessage = linkBrowserError,
-            onSaveToLater = { onSaveLinkToLater(selectedLinkUrl) },
+            onSaveToLater = { callbacks.onSaveLinkToLater(selectedLinkUrl) },
             onOpenInBrowser = {
                 if (tryOpenExternalUrl(context, selectedLinkUrl)) {
-                    onDismissLinkActionSheet()
+                    callbacks.onDismissLinkActionSheet()
                 } else {
                     linkBrowserError = "No browser app found on this device."
                 }
             },
-            onDismiss = onDismissLinkActionSheet,
+            onDismiss = callbacks.onDismissLinkActionSheet,
         )
     }
 
     val clipboardManager = LocalClipboardManager.current
     EInkAnimatedBottomSheet(
-        value = shareSheetState,
-        onDismiss = onDismissShareSheet,
-        onMountedChanged = onShareSheetMountedChanged,
+        value = overlayInputs.shareSheetState,
+        onDismiss = callbacks.onDismissShareSheet,
+        onMountedChanged = mountedState.onShareSheetMountedChanged,
     ) { sheet ->
         ReaderShareActionSheet(
             state = sheet,
             horizontalCutoutInset = symHorizontalCutoutDp,
-            onShareOriginal = onShareActiveOriginalLink,
-            onSharePublicLink = onShareActivePublicLink,
+            onShareOriginal = callbacks.onShareActiveOriginalLink,
+            onSharePublicLink = callbacks.onShareActivePublicLink,
             onCopyPublicLink = { url ->
                 clipboardManager.setText(AnnotatedString(url))
-                onPublicShareLinkCopied()
+                callbacks.onPublicShareLinkCopied()
             },
-            onRevokePublicLink = onRevokeActivePublicLink,
-            onDismiss = onDismissShareSheet,
+            onRevokePublicLink = callbacks.onRevokeActivePublicLink,
+            onDismiss = callbacks.onDismissShareSheet,
             hostedInSheet = true,
         )
     }
 
     EInkAnimatedBottomSheet(
-        value = remoteProgressSyncSheet,
-        onDismiss = onDismissRemoteProgressSyncSheet,
-        onMountedChanged = onRemoteProgressSyncSheetMountedChanged,
+        value = overlayInputs.remoteProgressSyncSheet,
+        onDismiss = callbacks.onDismissRemoteProgressSyncSheet,
+        onMountedChanged = mountedState.onRemoteProgressSyncSheetMountedChanged,
     ) { sheet ->
         RemoteProgressSyncSheet(
             state = sheet,
             horizontalCutoutInset = symHorizontalCutoutDp,
-            onJumpToRemoteProgress = onJumpToRemoteProgress,
-            onDismiss = onDismissRemoteProgressSyncSheet,
+            onJumpToRemoteProgress = callbacks.onJumpToRemoteProgress,
+            onDismiss = callbacks.onDismissRemoteProgressSyncSheet,
             hostedInSheet = true,
         )
     }
@@ -385,9 +307,9 @@ internal fun BoxScope.ReaderOverlaysHost(
         44.dp
     }
     EInkToastHost(
-        message = toastMessage,
+        message = mediaInputs.toastMessage,
         maxLines = 2,
-        onClick = onDismissToast,
+        onClick = callbacks.onDismissToast,
         clickContentDescription = "Dismiss notification",
         modifier = Modifier
             .align(Alignment.BottomCenter)

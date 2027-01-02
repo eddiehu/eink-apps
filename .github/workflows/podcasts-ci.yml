@@ -8,12 +8,14 @@ on:
       - 'podcasts/**'
       - 'core-eink/**'
       - 'core-common/**'
+      - 'gradle/**'
       - '.github/workflows/podcasts-ci.yml'
   pull_request:
     paths:
       - 'podcasts/**'
       - 'core-eink/**'
       - 'core-common/**'
+      - 'gradle/**'
       - '.github/workflows/podcasts-ci.yml'
 
 concurrency:

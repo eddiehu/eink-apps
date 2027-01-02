@@ -63,8 +63,8 @@ import com.epod.eink.ui.font.rememberResolvedComposeFontFamily
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.engine.PublisherStyleOptions
-import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.model.PublisherStyleOptions
+import com.epod.reader.engine.model.ReaderFormatting
 import com.epod.reader.ui.components.AlignJustifyGlyph
 import com.epod.reader.ui.components.AlignLeftGlyph
 import com.epod.reader.ui.components.DualColumnGlyph

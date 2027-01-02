@@ -1,8 +1,14 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.xray
 
 import android.text.Spanned
 import android.text.StaticLayout
 import java.util.Locale
+import com.epod.reader.engine.layout.FootnotePillSpan
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.InlineFootnoteSpan
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.RenderedPage
 
 data class PageWordHit(
     val tappedWord: String,

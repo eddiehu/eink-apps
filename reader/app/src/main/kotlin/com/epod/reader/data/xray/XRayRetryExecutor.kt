@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.xray
 
 import com.epod.reader.backends.common.IsoTimestamps
 import java.io.IOException

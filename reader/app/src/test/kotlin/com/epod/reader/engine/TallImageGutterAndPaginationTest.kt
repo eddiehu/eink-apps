@@ -1,5 +1,6 @@
 package com.epod.reader.engine
 
+import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.epod.reader.testutil.DeterministicTestMeasurer
@@ -21,6 +22,20 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.epod.reader.engine.layout.AndroidImageGutterResolver
+import com.epod.reader.engine.layout.ImageGutterResolver
+import com.epod.reader.engine.layout.IMAGE_CAPTION_GAP_EM
+import com.epod.reader.engine.layout.PageLayoutEngine
+import com.epod.reader.engine.layout.TallImageGutterDetector
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.MarginPreset
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.ReaderFontFamily
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TALL_IMAGE_CHAR_SPAN
+import com.epod.reader.engine.model.charLength
 
 class TallImageGutterAndPaginationTest {
 
@@ -539,7 +554,7 @@ class TallImageGutterAndPaginationTest {
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34])
+@Config(sdk = [34], application = Application::class)
 class AndroidImageGutterResolverRobolectricTest {
 
     @get:Rule

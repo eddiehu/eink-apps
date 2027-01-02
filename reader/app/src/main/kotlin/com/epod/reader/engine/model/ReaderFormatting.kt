@@ -1,4 +1,4 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.model
 
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontCategory

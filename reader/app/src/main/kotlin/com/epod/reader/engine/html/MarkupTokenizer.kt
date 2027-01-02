@@ -1,4 +1,4 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.html
 
 import com.epod.common.HtmlEntities
 

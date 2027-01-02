@@ -1,7 +1,6 @@
 package com.epod.reader.ui.screens
 
 import android.content.Context
-import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -41,23 +40,15 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.engine.FootnoteDefinition
-import com.epod.reader.engine.ImageAltText
-import com.epod.reader.engine.PageWordHit
-import com.epod.reader.engine.PaginatedDocument
-import com.epod.reader.engine.ParsedDocument
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.XRayWordHitTester
-import com.epod.reader.ui.ReaderImageLoadContext
-import com.epod.reader.ui.WordLookupSheetState
+import com.epod.reader.engine.model.ImageAltText
+import com.epod.reader.engine.model.PaginatedDocument
+import com.epod.reader.engine.xray.XRayWordHitTester
 import com.epod.reader.ui.components.PageTapHit
 import com.epod.reader.ui.components.ReaderPageView
 import com.epod.reader.ui.components.findPageImageAltAt
 import com.epod.reader.ui.components.findPageTapHit
 import com.epod.reader.ui.components.rememberReaderDrawPaints
 import com.epod.reader.ui.components.tryOpenExternalUrl
-import java.io.File
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
@@ -68,61 +59,31 @@ internal fun ReaderContinuousViewport(
     listState: LazyListState,
     continuousPageMetrics: List<ContinuousScrollPageMetrics>,
     continuousPageIndexOffset: Int,
+    docInputs: ReaderDocumentInputs,
+    formattingInputs: ReaderFormattingInputs,
+    overlayInputs: ReaderOverlayInputs,
+    mediaInputs: ReaderMediaAndChromeInputs,
+    callbacks: ReaderActionCallbacks,
+    hitSlop: ReaderHitSlopPx,
     isPaginated: Boolean,
-    currentPage: Int,
-    readerJumpSeq: Long,
-    doc: ReaderDocumentEntity?,
-    parsedDocument: ParsedDocument?,
-    formatting: ReaderFormatting,
-    nonEInkMode: Boolean,
     shouldPlayAnimation: Boolean,
     canOpenExternalUrls: Boolean,
-    showOverlay: Boolean,
-    showFormattingSheet: Boolean,
-    selectedLinkUrl: String?,
-    activeFootnote: FootnoteDefinition?,
-    activeTableBlockIndex: Int?,
-    activeImageBlockIndex: Int? = null,
     effectiveActiveImageAlt: ImageAltText?,
-    wordLookupSheet: WordLookupSheetState?,
-    hasRemoteProgressSyncSheet: Boolean = false,
     isTopHeaderDocked: Boolean,
     lockOverlayExpanded: Boolean,
     showIncompletePrevChapterButton: Boolean,
     showIncompleteNextChapterButton: Boolean,
     showFinalFetchFullArticle: Boolean,
-    isFetchingFullArticle: Boolean,
-    linkHorizontalSlopPx: Float,
-    linkVerticalSlopPx: Float,
-    footnoteHorizontalSlopPx: Float,
-    footnoteVerticalSlopPx: Float,
     chromePadding: PaddingValues,
     symHorizontalCutoutDp: Dp,
-    onScrollPageChanged: (Int) -> Unit,
-    onToggleOverlay: () -> Unit,
-    onOpenLinkActionSheet: (String) -> Unit,
-    onOpenFootnote: (String) -> Unit,
-    onJumpToBacklink: (Int, Int) -> Unit,
-    onOpenTableViewer: (Int) -> Unit,
-    onOpenImageViewer: (Int) -> Unit = {},
     onOpenImageAlt: (ImageAltText) -> Unit,
     onDismissImageAlt: () -> Unit,
-    onBookWordLongPressed: (PageWordHit) -> Unit,
-    onDismissWordLookup: () -> Unit,
-    onPrevChapter: () -> Unit,
-    onNextChapter: () -> Unit,
-    onConfirmPendingAction: () -> Unit,
-    onMarkFeedUnseen: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onFetchFullArticle: () -> Unit,
-    peekInlineImageBitmap: (String) -> Bitmap?,
-    loadInlineImageBitmap: suspend (String) -> Bitmap?,
-    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
-    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
-    loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
-    imageLoadContext: ReaderImageLoadContext = ReaderImageLoadContext(),
 ) {
     val colors = EInkTheme.colors
+    val doc = docInputs.doc
+    val currentPage = docInputs.currentPage
+    val readerJumpSeq = docInputs.readerJumpSeq
+    val nonEInkMode = formattingInputs.nonEInkMode
     var activeScrollAnchor by remember(
         activePaginated.docId,
         activePaginated.contentStamp,
@@ -159,42 +120,42 @@ internal fun ReaderContinuousViewport(
         mutableLongStateOf(readerJumpSeq)
     }
     val latestCurrentPage by rememberUpdatedState(currentPage)
-    val latestParsedDocument by rememberUpdatedState(parsedDocument)
+    val latestParsedDocument by rememberUpdatedState(docInputs.parsedDocument)
     val latestContinuousPageMetrics by rememberUpdatedState(continuousPageMetrics)
     val latestReaderJumpSeq by rememberUpdatedState(readerJumpSeq)
-    val latestOnScrollPageChanged by rememberUpdatedState(onScrollPageChanged)
-    val latestShowOverlay by rememberUpdatedState(showOverlay)
-    val latestShowFormattingSheet by rememberUpdatedState(showFormattingSheet)
-    val latestSelectedLinkUrl by rememberUpdatedState(selectedLinkUrl)
-    val latestActiveFootnote by rememberUpdatedState(activeFootnote)
-    val latestActiveTableBlockIndex by rememberUpdatedState(activeTableBlockIndex)
-    val latestActiveImageBlockIndex by rememberUpdatedState(activeImageBlockIndex)
+    val latestOnScrollPageChanged by rememberUpdatedState(callbacks.onScrollPageChanged)
+    val latestShowOverlay by rememberUpdatedState(overlayInputs.showOverlay)
+    val latestShowFormattingSheet by rememberUpdatedState(overlayInputs.showFormattingSheet)
+    val latestSelectedLinkUrl by rememberUpdatedState(overlayInputs.selectedLinkUrl)
+    val latestActiveFootnote by rememberUpdatedState(overlayInputs.activeFootnote)
+    val latestActiveTableBlockIndex by rememberUpdatedState(overlayInputs.activeTableBlockIndex)
+    val latestActiveImageBlockIndex by rememberUpdatedState(overlayInputs.activeImageBlockIndex)
     val latestActiveImageAlt by rememberUpdatedState(effectiveActiveImageAlt)
     val latestIsTopHeaderDocked by rememberUpdatedState(isTopHeaderDocked)
     val latestLockOverlayExpanded by rememberUpdatedState(lockOverlayExpanded)
     val latestNonEInkMode by rememberUpdatedState(nonEInkMode)
     val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
-    val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
+    val latestOnToggleOverlay by rememberUpdatedState(callbacks.onToggleOverlay)
     val toggleOverlayUnlessDockedCollapsed = {
         if (!latestIsTopHeaderDocked || latestShowOverlay || latestLockOverlayExpanded) {
             latestOnToggleOverlay()
         }
     }
-    val latestOnOpenLinkActionSheet by rememberUpdatedState(onOpenLinkActionSheet)
-    val latestOnOpenFootnote by rememberUpdatedState(onOpenFootnote)
-    val latestOnJumpToBacklink by rememberUpdatedState(onJumpToBacklink)
-    val latestOnOpenTableViewer by rememberUpdatedState(onOpenTableViewer)
-    val latestOnOpenImageViewer by rememberUpdatedState(onOpenImageViewer)
+    val latestOnOpenLinkActionSheet by rememberUpdatedState(callbacks.onOpenLinkActionSheet)
+    val latestOnOpenFootnote by rememberUpdatedState(callbacks.onOpenFootnote)
+    val latestOnJumpToBacklink by rememberUpdatedState(callbacks.onJumpToBacklink)
+    val latestOnOpenTableViewer by rememberUpdatedState(callbacks.onOpenTableViewer)
+    val latestOnOpenImageViewer by rememberUpdatedState(callbacks.onOpenImageViewer)
     val latestOnOpenImageAlt by rememberUpdatedState(onOpenImageAlt)
     val latestOnDismissImageAlt by rememberUpdatedState(onDismissImageAlt)
     val latestIsBook by rememberUpdatedState(doc?.isBook == true)
-    val latestWordLookupSheet by rememberUpdatedState(wordLookupSheet)
-    val latestHasRemoteProgressSyncSheet by rememberUpdatedState(hasRemoteProgressSyncSheet)
-    val latestOnBookWordLongPressed by rememberUpdatedState(onBookWordLongPressed)
-    val latestOnDismissWordLookup by rememberUpdatedState(onDismissWordLookup)
-    val canDoubleTapFetchFullArticle = showFinalFetchFullArticle && !isFetchingFullArticle
+    val latestWordLookupSheet by rememberUpdatedState(overlayInputs.wordLookupSheet)
+    val latestHasRemoteProgressSyncSheet by rememberUpdatedState(overlayInputs.remoteProgressSyncSheet != null)
+    val latestOnBookWordLongPressed by rememberUpdatedState(callbacks.onBookWordLongPressed)
+    val latestOnDismissWordLookup by rememberUpdatedState(callbacks.onDismissWordLookup)
+    val canDoubleTapFetchFullArticle = showFinalFetchFullArticle && !docInputs.isFetchingFullArticle
     val latestCanDoubleTapFetchFullArticle by rememberUpdatedState(canDoubleTapFetchFullArticle)
-    val latestOnFetchFullArticle by rememberUpdatedState(onFetchFullArticle)
+    val latestOnFetchFullArticle by rememberUpdatedState(callbacks.onFetchFullArticle)
     fun hasBlockingOverlay(): Boolean =
         latestShowOverlay ||
             latestShowFormattingSheet ||
@@ -215,7 +176,7 @@ internal fun ReaderContinuousViewport(
         inkArgb = colors.ink.toArgb(),
         secondaryInkArgb = colors.inkSecondary.toArgb(),
         accentArgb = colors.accent.toArgb(),
-        formatting = formatting,
+        formatting = formattingInputs.formatting,
     )
     val scrollBottomPadDp = maxOf(
         16.dp,
@@ -402,7 +363,7 @@ internal fun ReaderContinuousViewport(
                         EInkButton(
                             text = "Previous chapter",
                             contentDescription = "Previous chapter",
-                            onClick = onPrevChapter,
+                            onClick = callbacks.onPrevChapter,
                             filled = false,
                             minHeight = 40.dp,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -438,14 +399,7 @@ internal fun ReaderContinuousViewport(
                                 .fillMaxWidth()
                                 .height(with(density) { pageContentHeightPx.toDp() })
                                 .clipToBounds()
-                                .pointerInput(
-                                    page,
-                                    trimTopPx,
-                                    linkHorizontalSlopPx,
-                                    linkVerticalSlopPx,
-                                    footnoteHorizontalSlopPx,
-                                    footnoteVerticalSlopPx,
-                                ) {
+                                .pointerInput(page, trimTopPx, hitSlop) {
                                     detectReaderTapGestures(
                                         onLongPress = { offset ->
                                             if (!hasBlockingOverlay()) {
@@ -476,10 +430,10 @@ internal fun ReaderContinuousViewport(
                                                     page = page,
                                                     tapX = offset.x,
                                                     tapY = offset.y + trimTopPx,
-                                                    horizontalSlopPx = linkHorizontalSlopPx,
-                                                    verticalSlopPx = linkVerticalSlopPx,
-                                                    footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
-                                                    footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+                                                    horizontalSlopPx = hitSlop.linkHorizontalPx,
+                                                    verticalSlopPx = hitSlop.linkVerticalPx,
+                                                    footnoteHorizontalSlopPx = hitSlop.footnoteHorizontalPx,
+                                                    footnoteVerticalSlopPx = hitSlop.footnoteVerticalPx,
                                                     includeExternalLinks = latestCanOpenExternalUrls || !latestNonEInkMode,
                                                     includeImageViewer = true,
                                                     density = density.density,
@@ -500,10 +454,10 @@ internal fun ReaderContinuousViewport(
                                                     page = page,
                                                     tapX = offset.x,
                                                     tapY = offset.y + trimTopPx,
-                                                    horizontalSlopPx = linkHorizontalSlopPx,
-                                                    verticalSlopPx = linkVerticalSlopPx,
-                                                    footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
-                                                    footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+                                                    horizontalSlopPx = hitSlop.linkHorizontalPx,
+                                                    verticalSlopPx = hitSlop.linkVerticalPx,
+                                                    footnoteHorizontalSlopPx = hitSlop.footnoteHorizontalPx,
+                                                    footnoteVerticalSlopPx = hitSlop.footnoteVerticalPx,
                                                     includeExternalLinks = latestCanOpenExternalUrls || !latestNonEInkMode,
                                                     includeImageViewer = true,
                                                     density = density.density,
@@ -548,16 +502,16 @@ internal fun ReaderContinuousViewport(
                             ReaderPageView(
                                 page = page,
                                 trimTopPx = trimTopPx,
-                                nonEInkMode = formattingInputsNonEInk(nonEInkMode),
+                                nonEInkMode = nonEInkMode,
                                 shouldPlayAnimation = shouldPlayAnimation,
                                 canOpenExternalUrls = canOpenExternalUrls,
                                 paints = paints,
-                                peekInlineImageBitmap = peekInlineImageBitmap,
-                                loadInlineImageBitmap = loadInlineImageBitmap,
-                                peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
-                                loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
-                                loadAnimatedMediaFile = loadAnimatedMediaFile,
-                                imageLoadContext = imageLoadContext,
+                                peekInlineImageBitmap = mediaInputs.peekInlineImageBitmap,
+                                loadInlineImageBitmap = mediaInputs.loadInlineImageBitmap,
+                                peekInlineImageRegionBitmap = mediaInputs.peekInlineImageRegionBitmap,
+                                loadInlineImageRegionBitmap = mediaInputs.loadInlineImageRegionBitmap,
+                                loadAnimatedMediaFile = mediaInputs.loadAnimatedMediaFile,
+                                imageLoadContext = mediaInputs.imageLoadContext,
                                 modifier = Modifier.fillMaxSize(),
                                 isScrollableMode = true,
                                 wideTableScrollOffsets = wideTableScrollOffsets,
@@ -583,12 +537,12 @@ internal fun ReaderContinuousViewport(
                 item(key = "final_action_bar") {
                     FinalPageInlineActionBar(
                         doc = doc,
-                        onCompleteAction = onConfirmPendingAction,
-                        onMarkFeedUnseen = onMarkFeedUnseen,
-                        onToggleFavorite = onToggleFavorite,
+                        onCompleteAction = callbacks.onConfirmPendingAction,
+                        onMarkFeedUnseen = callbacks.onMarkFeedUnseen,
+                        onToggleFavorite = callbacks.onToggleFavorite,
                         showFetchFullArticle = showFinalFetchFullArticle,
-                        isFetchingFullArticle = isFetchingFullArticle,
-                        onFetchFullArticle = onFetchFullArticle,
+                        isFetchingFullArticle = docInputs.isFetchingFullArticle,
+                        onFetchFullArticle = callbacks.onFetchFullArticle,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(
@@ -615,7 +569,7 @@ internal fun ReaderContinuousViewport(
                         EInkButton(
                             text = "Next chapter",
                             contentDescription = "Next chapter",
-                            onClick = onNextChapter,
+                            onClick = callbacks.onNextChapter,
                             filled = false,
                             minHeight = 40.dp,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -638,5 +592,3 @@ internal fun ReaderContinuousViewport(
         }
     }
 }
-
-private fun formattingInputsNonEInk(nonEInkMode: Boolean): Boolean = nonEInkMode

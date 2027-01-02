@@ -1,6 +1,7 @@
-package com.epod.reader.data
+package com.epod.reader.data.sync
 
 import java.util.PriorityQueue
+import com.epod.reader.data.db.RssFeedBackfillRow
 
 internal class RssUnseenHtmlSlotTracker(
     private val maxHtmlDocs: Int,

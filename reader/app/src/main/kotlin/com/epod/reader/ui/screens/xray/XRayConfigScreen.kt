@@ -69,12 +69,12 @@ import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.data.XRayAvailableModel
-import com.epod.reader.data.XRayCacheStats
-import com.epod.reader.data.XRayModelCatalog
-import com.epod.reader.data.XRayModelPresetKind
-import com.epod.reader.data.XRayThinkingLevel
-import com.epod.reader.ui.XRayConfigTestStatus
+import com.epod.reader.data.xray.XRayAvailableModel
+import com.epod.reader.data.xray.XRayCacheStats
+import com.epod.reader.data.xray.XRayModelCatalog
+import com.epod.reader.data.xray.XRayModelPresetKind
+import com.epod.reader.data.xray.XRayThinkingLevel
+import com.epod.reader.ui.state.XRayConfigTestStatus
 import com.epod.reader.ui.components.EInkFormatters
 import kotlinx.coroutines.flow.drop
 

@@ -9,6 +9,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.data.sync.FeedSyncJobService
+import com.epod.reader.data.sync.FeedSyncScheduler
+import com.epod.reader.data.sync.JobSchedulerOps
+import com.epod.reader.data.sync.PendingFeedJobSpec
+import com.epod.reader.data.sync.runFeedSyncJob
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FeedSyncSchedulerTest {
@@ -38,7 +43,7 @@ class FeedSyncSchedulerTest {
 
     @Test
     fun ensureScheduled_schedulesPeriodicUnmeteredBatteryNotLowPersistedJobAndIsIdempotent() {
-        val component = "com.epod.reader/com.epod.reader.data.FeedSyncJobService"
+        val component = "com.epod.reader/com.epod.reader.data.sync.FeedSyncJobService"
         val ops = FakeJobSchedulerOps()
 
         FeedSyncScheduler.ensureScheduled(component, ops)
@@ -60,7 +65,7 @@ class FeedSyncSchedulerTest {
 
     @Test
     fun ensureScheduled_reschedulesWhenExistingJobConstraintsOrIntervalDiffer() {
-        val component = "com.epod.reader/com.epod.reader.data.FeedSyncJobService"
+        val component = "com.epod.reader/com.epod.reader.data.sync.FeedSyncJobService"
         val mismatches = listOf(
             PendingFeedJobSpec(
                 jobId = FeedSyncScheduler.JOB_ID,
@@ -124,7 +129,7 @@ class FeedSyncSchedulerTest {
         val ops = FakeJobSchedulerOps(
             pendingJob = PendingFeedJobSpec(
                 jobId = FeedSyncScheduler.JOB_ID,
-                serviceComponent = "com.epod.reader/com.epod.reader.data.FeedSyncJobService",
+                serviceComponent = "com.epod.reader/com.epod.reader.data.sync.FeedSyncJobService",
                 isPeriodic = true,
                 intervalMillis = FeedSyncScheduler.INTERVAL_MS,
                 requiresUnmeteredNetwork = true,

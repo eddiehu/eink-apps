@@ -1,30 +1,20 @@
 package com.epod.reader.ui.components
 
-import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.graphics.drawable.AnimatedImageDrawable
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
-import android.view.View
-import android.widget.ImageView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
@@ -49,27 +39,22 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.eink.ui.theme.EInkTheme
-import com.epod.reader.data.ContentDownloadManager
-import com.epod.reader.engine.AndroidStaticLayoutMeasurer
-import com.epod.reader.engine.EmbedCardMetrics
-import com.epod.reader.engine.ImageAltText
-import com.epod.reader.engine.PageSlice
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.RenderedPage
-import com.epod.reader.engine.TableRenderMode
-import com.epod.reader.engine.TextSliceRole
-import com.epod.reader.engine.computePageQuoteBarRuns
-import com.epod.reader.engine.resolveImageAltDisplay
-import com.epod.reader.ui.ReaderImageLoadContext
+import com.epod.reader.engine.layout.AndroidStaticLayoutMeasurer
+import com.epod.reader.engine.layout.computePageQuoteBarRuns
+import com.epod.reader.engine.model.EmbedCardMetrics
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RenderedPage
+import com.epod.reader.engine.model.TableRenderMode
+import com.epod.reader.engine.model.TextSliceRole
+import com.epod.reader.engine.model.resolveImageAltDisplay
+import com.epod.reader.ui.state.ReaderImageLoadContext
 import com.epod.reader.ui.screens.DecodedBitmapState
 import com.epod.reader.ui.screens.resolveImagePlaceholderText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import kotlin.math.roundToInt
 
 internal data class ReaderDrawPaints(
     val inkArgb: Int,
@@ -278,284 +263,6 @@ internal fun resolveTextSliceColorArgb(
     TextSliceRole.CODE_BLOCK,
     -> inkArgb
 }
-
-internal data class PageLinkHit(
-    val url: String,
-    val isArticleTitleLink: Boolean = false,
-)
-
-internal sealed interface PageTapHit {
-    data class ExternalLink(
-        val url: String,
-        val isArticleTitleLink: Boolean = false,
-    ) : PageTapHit
-
-    data class Footnote(
-        val footnoteId: String,
-    ) : PageTapHit
-
-    data class Backlink(
-        val targetBlockIndex: Int,
-        val targetCharOffset: Int,
-    ) : PageTapHit
-
-    data class TableViewer(
-        val blockIndex: Int,
-    ) : PageTapHit
-
-    data class ImageViewer(
-        val blockIndex: Int,
-    ) : PageTapHit
-}
-
-internal fun findPageLinkOrEmbedHit(
-    page: RenderedPage,
-    tapX: Float,
-    tapY: Float,
-    horizontalSlopPx: Float = 0f,
-    verticalSlopPx: Float = 0f,
-): PageLinkHit? {
-    val hit = findPageTapHit(
-        page = page,
-        tapX = tapX,
-        tapY = tapY,
-        horizontalSlopPx = horizontalSlopPx,
-        verticalSlopPx = verticalSlopPx,
-        includeFootnotesAndBacklinks = false,
-        includeExternalLinks = true,
-        includeTableViewer = false,
-    ) as? PageTapHit.ExternalLink ?: return null
-    return PageLinkHit(url = hit.url, isArticleTitleLink = hit.isArticleTitleLink)
-}
-
-internal fun findPageTapHit(
-    page: RenderedPage,
-    tapX: Float,
-    tapY: Float,
-    horizontalSlopPx: Float = 0f,
-    verticalSlopPx: Float = 0f,
-    footnoteHorizontalSlopPx: Float = horizontalSlopPx,
-    footnoteVerticalSlopPx: Float = verticalSlopPx,
-    includeFootnotesAndBacklinks: Boolean = true,
-    includeExternalLinks: Boolean = true,
-    includeTableViewer: Boolean = true,
-    includeImageViewer: Boolean = false,
-    density: Float = 1.5f,
-): PageTapHit? {
-    if (includeExternalLinks) {
-        val embedHit = page.items
-            .filterIsInstance<PageSlice.EmbedSlice>()
-            .firstOrNull { slice ->
-                tapX >= slice.xPx &&
-                    tapX <= slice.xPx + slice.widthPx &&
-                    tapY >= slice.yPx &&
-                    tapY <= slice.yPx + slice.heightPx
-            }
-        if (embedHit != null) {
-            if (embedHit.measuredBody != null && embedHit.bodyLinks.isNotEmpty() && embedHit.bodyHeightPx > 0) {
-                val innerW = (embedHit.widthPx - embedHit.paddingPx * 2).coerceAtLeast(24)
-                val bodyMatch = AndroidStaticLayoutMeasurer.findLinkMatchAt(
-                    measuredParagraph = embedHit.measuredBody,
-                    firstLine = embedHit.bodyFirstLine,
-                    lastLine = embedHit.bodyLastLine,
-                    xPx = embedEmbedX(embedHit),
-                    yPx = embedHit.yPx + embedHit.bodyTopOffsetPx,
-                    widthPx = innerW,
-                    heightPx = embedHit.bodyHeightPx,
-                    links = embedHit.bodyLinks,
-                    blockLinkUrl = null,
-                    tapX = tapX,
-                    tapY = tapY,
-                    horizontalSlopPx = 1f,
-                    verticalSlopPx = 0f,
-                )
-                if (bodyMatch != null) {
-                    return PageTapHit.ExternalLink(url = bodyMatch.url, isArticleTitleLink = false)
-                }
-            }
-            return PageTapHit.ExternalLink(url = embedHit.url, isArticleTitleLink = false)
-        }
-        val imageHit = page.items
-            .filterIsInstance<PageSlice.ImageSlice>()
-            .firstOrNull { slice ->
-                slice.linkUrl != null &&
-                    tapX >= slice.xPx &&
-                    tapX <= slice.xPx + slice.widthPx &&
-                    tapY >= slice.yPx &&
-                    tapY <= slice.yPx + slice.heightPx
-            }
-        val imageUrl = imageHit?.linkUrl
-        if (imageUrl != null) {
-            return PageTapHit.ExternalLink(url = imageUrl, isArticleTitleLink = false)
-        }
-    }
-
-    val tableSlices = page.items.filterIsInstance<PageSlice.TableSlice>()
-    if (includeTableViewer && tableSlices.isNotEmpty()) {
-        for (slice in tableSlices) {
-            val viewerHit = findTableSliceTapHit(
-                slice = slice,
-                tapX = tapX,
-                tapY = tapY,
-                includeFootnotesAndBacklinks = false,
-                includeExternalLinks = false,
-                includeTableViewer = true,
-                density = density,
-            )
-            if (viewerHit is PageTapHit.TableViewer) {
-                return viewerHit
-            }
-        }
-    }
-
-    val textSlices = page.items.filterIsInstance<PageSlice.TextSlice>()
-    if (textSlices.isNotEmpty() || tableSlices.isNotEmpty()) {
-        fun bestTextOrTableHit(
-            fnHSlop: Float,
-            fnVSlop: Float,
-            linkHSlop: Float,
-            linkVSlop: Float,
-        ): PageTapHit? {
-            var bestHit: PageTapHit? = null
-            var bestDist = Float.POSITIVE_INFINITY
-            var bestPriority = Int.MAX_VALUE // 0 = footnote, 1 = backlink, 2 = link
-
-            fun consider(hit: PageTapHit, distSq: Float, priority: Int) {
-                if (distSq < bestDist || (distSq == bestDist && priority < bestPriority)) {
-                    bestDist = distSq
-                    bestHit = hit
-                    bestPriority = priority
-                }
-            }
-
-            if (includeFootnotesAndBacklinks) {
-                for (slice in textSlices) {
-                    AndroidStaticLayoutMeasurer.findFootnoteMatchAt(
-                        slice = slice,
-                        tapX = tapX,
-                        tapY = tapY,
-                        horizontalSlopPx = fnHSlop,
-                        verticalSlopPx = fnVSlop,
-                    )?.let { consider(PageTapHit.Footnote(it.footnoteId), it.distanceSq, 0) }
-                    AndroidStaticLayoutMeasurer.findBacklinkMatchAt(
-                        slice = slice,
-                        tapX = tapX,
-                        tapY = tapY,
-                        horizontalSlopPx = fnHSlop,
-                        verticalSlopPx = fnVSlop,
-                    )?.let {
-                        consider(
-                            PageTapHit.Backlink(it.targetBlockIndex, it.targetCharOffset),
-                            it.distanceSq,
-                            1,
-                        )
-                    }
-                }
-            }
-            if (includeExternalLinks) {
-                for (slice in textSlices) {
-                    AndroidStaticLayoutMeasurer.findLinkMatchAt(
-                        slice = slice,
-                        tapX = tapX,
-                        tapY = tapY,
-                        horizontalSlopPx = linkHSlop,
-                        verticalSlopPx = linkVSlop,
-                    )?.let {
-                        consider(
-                            PageTapHit.ExternalLink(it.url, it.isBlockLink),
-                            it.distanceSq,
-                            2,
-                        )
-                    }
-                }
-            }
-            for (slice in tableSlices) {
-                findTableSliceTapHit(
-                    slice = slice,
-                    tapX = tapX,
-                    tapY = tapY,
-                    horizontalSlopPx = linkHSlop,
-                    verticalSlopPx = linkVSlop,
-                    footnoteHorizontalSlopPx = fnHSlop,
-                    footnoteVerticalSlopPx = fnVSlop,
-                    includeFootnotesAndBacklinks = includeFootnotesAndBacklinks,
-                    includeExternalLinks = includeExternalLinks,
-                    includeTableViewer = false,
-                    density = density,
-                )?.let { tableHit ->
-                    val prio = when (tableHit) {
-                        is PageTapHit.Footnote -> 0
-                        is PageTapHit.Backlink -> 1
-                        is PageTapHit.ExternalLink -> 2
-                        is PageTapHit.TableViewer,
-                        is PageTapHit.ImageViewer,
-                        -> -1
-                    }
-                    if (bestHit == null || prio < bestPriority) {
-                        bestHit = tableHit
-                        bestPriority = prio
-                    }
-                }
-            }
-            return bestHit
-        }
-
-        bestTextOrTableHit(fnHSlop = 1f, fnVSlop = 0f, linkHSlop = 1f, linkVSlop = 0f)?.let { return it }
-
-        val hasSlop = horizontalSlopPx > 1f ||
-            verticalSlopPx > 0f ||
-            footnoteHorizontalSlopPx > 1f ||
-            footnoteVerticalSlopPx > 0f
-        if (hasSlop) {
-            bestTextOrTableHit(
-                fnHSlop = maxOf(1f, footnoteHorizontalSlopPx),
-                fnVSlop = maxOf(0f, footnoteVerticalSlopPx),
-                linkHSlop = maxOf(1f, horizontalSlopPx),
-                linkVSlop = maxOf(0f, verticalSlopPx),
-            )?.let { return it }
-        }
-    }
-
-    if (includeImageViewer) {
-        val viewerImage = page.items
-            .filterIsInstance<PageSlice.ImageSlice>()
-            .firstOrNull { slice ->
-                slice.linkUrl == null &&
-                    slice.widthPx >= 48 &&
-                    slice.heightPx >= 48 &&
-                    (!slice.localPath.isNullOrBlank() || slice.intrinsicWidthPx >= 48) &&
-                    tapX >= slice.xPx &&
-                    tapX <= slice.xPx + slice.widthPx &&
-                    tapY >= slice.yPx &&
-                    tapY <= slice.yPx + slice.heightPx
-            }
-        if (viewerImage != null) {
-            return PageTapHit.ImageViewer(blockIndex = viewerImage.blockIndex)
-        }
-    }
-    return null
-}
-
-internal fun findPageImageAltAt(
-    page: RenderedPage,
-    tapX: Float,
-    tapY: Float,
-): ImageAltText? {
-    if (!tapX.isFinite() || !tapY.isFinite()) return null
-    for (slice in page.items) {
-        if (slice !is PageSlice.ImageSlice) continue
-        if (tapX >= slice.xPx &&
-            tapX <= slice.xPx + slice.widthPx &&
-            tapY >= slice.yPx &&
-            tapY <= slice.yPx + slice.heightPx
-        ) {
-            resolveImageAltDisplay(slice.alt, slice.title)?.let { return it }
-        }
-    }
-    return null
-}
-
-private fun embedEmbedX(slice: PageSlice.EmbedSlice): Int = slice.xPx + slice.paddingPx
 
 private data class ImageDecodeRequest(
     val path: String,
@@ -1131,117 +838,6 @@ internal fun ReaderPageView(
     }
 }
 
-@Composable
-private fun AnimatedGifSliceOverlay(
-    slice: PageSlice.ImageSlice,
-    yOffsetPx: Int = 0,
-    shouldPlay: Boolean,
-    badgeTextPaint: Paint,
-    loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
-) {
-    val density = LocalDensity.current
-    var loadAttempt by remember(slice.src, slice.localPath, slice.linkUrl) { mutableIntStateOf(0) }
-    var lastLoadReturnedNull by remember(slice.src, slice.localPath, slice.linkUrl) { mutableStateOf(false) }
-    LaunchedEffect(shouldPlay) {
-        if (shouldPlay && lastLoadReturnedNull) {
-            lastLoadReturnedNull = false
-            loadAttempt++
-        }
-    }
-    val drawable by produceState<AnimatedImageDrawable?>(
-        initialValue = null,
-        slice.src,
-        slice.localPath,
-        slice.linkUrl,
-        slice.widthPx,
-        slice.heightPx,
-        loadAttempt,
-    ) {
-        val loaded = withContext(Dispatchers.IO) {
-            val file = loadAnimatedMediaFile(slice.src, slice.localPath, slice.linkUrl)
-                ?: return@withContext null
-            decodeAnimatedImageDrawable(
-                file = file,
-                maxWidthPx = slice.widthPx.coerceAtLeast(1),
-                maxHeightPx = slice.heightPx.coerceAtLeast(1),
-            )
-        }
-        lastLoadReturnedNull = loaded == null
-        value = loaded
-    }
-
-    val viewController = remember { AnimatedImageViewController() }
-
-    DisposableEffect(viewController, drawable) {
-        onDispose {
-            drawable?.stop()
-        }
-    }
-
-    DisposableEffect(viewController, drawable, shouldPlay) {
-        val current = drawable
-        viewController.shouldPlay = shouldPlay
-        if (current != null) {
-            viewController.syncCurrentPlayback()
-        }
-        onDispose {
-            current?.stop()
-        }
-    }
-
-    val colors = EInkTheme.colors
-    val bgArgb = colors.background.toArgb()
-    val activeDrawable = drawable
-    if (activeDrawable != null) {
-        val showOverlayAltBadge = slice.showAltBadge && slice.widthPx >= 64 && slice.heightPx >= 40
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(slice.xPx, slice.yPx + yOffsetPx) }
-                .size(
-                    width = with(density) { slice.widthPx.toDp() },
-                    height = with(density) { slice.heightPx.toDp() },
-                ),
-        ) {
-            AndroidView(
-                factory = { ctx ->
-                    ImageView(ctx).apply {
-                        setBackgroundColor(bgArgb)
-                        isClickable = false
-                        isLongClickable = false
-                        isFocusable = false
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                        scaleType = ImageView.ScaleType.FIT_XY
-                        viewController.bind(this, activeDrawable, shouldPlay)
-                    }
-                },
-                update = { view ->
-                    view.setBackgroundColor(bgArgb)
-                    viewController.bind(view, activeDrawable, shouldPlay)
-                },
-                onRelease = {
-                    viewController.release()
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-            if (showOverlayAltBadge) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawImageCornerBadge(
-                        label = "ALT",
-                        sliceX = 0f,
-                        sliceY = 0f,
-                        sliceWidth = size.width,
-                        sliceHeight = size.height,
-                        alignRight = false,
-                        surfaceColor = colors.surfaceSubtle,
-                        borderColor = colors.border,
-                        textPaint = badgeTextPaint,
-                    )
-                }
-            }
-        }
-    }
-}
-
 private const val CORNER_BADGE_INSET_DP = 6
 private const val CORNER_BADGE_H_PAD_DP = 5
 private const val CORNER_BADGE_V_PAD_DP = 3
@@ -1287,7 +883,7 @@ internal fun canFitAltBadgeAlongsideGifBadge(
     textPaint = textPaint,
 )
 
-private fun DrawScope.drawImageCornerBadge(
+internal fun DrawScope.drawImageCornerBadge(
     label: String,
     sliceX: Float,
     sliceY: Float,
@@ -1328,109 +924,6 @@ private fun DrawScope.drawImageCornerBadge(
     val textX = left + (badgeW - textWidth) * 0.5f
     val textY = top + (badgeH - textHeight) * 0.5f - fm.ascent
     drawContext.canvas.nativeCanvas.drawText(label, textX, textY, textPaint)
-}
-
-private fun decodeAnimatedImageDrawable(
-    file: File,
-    maxWidthPx: Int,
-    maxHeightPx: Int,
-): AnimatedImageDrawable? {
-    val resized = runCatching {
-        val source = ImageDecoder.createSource(file)
-        ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
-            val srcW = info.size.width
-            val srcH = info.size.height
-            if (!MonochromeLuminanceConverter.isWithinSourcePixelLimits(
-                    widthPx = srcW,
-                    heightPx = srcH,
-                    maxDimPx = ContentDownloadManager.MAX_ANIMATED_SOURCE_DIM_PX,
-                    maxPixels = ContentDownloadManager.MAX_ANIMATED_SOURCE_PIXELS,
-                )
-            ) {
-                throw IllegalArgumentException("Animated image dimensions exceed limit: ${srcW}x${srcH}")
-            }
-            val scaled = computeAspectPreservingGifTargetSize(
-                srcWidth = srcW,
-                srcHeight = srcH,
-                maxWidth = maxWidthPx,
-                maxHeight = maxHeightPx,
-            )
-            if (scaled != null) {
-                decoder.setTargetSize(scaled.first, scaled.second)
-            }
-        } as? AnimatedImageDrawable
-    }.getOrNull()
-    return resized?.apply {
-        repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-    }
-}
-
-private class AnimatedImageViewController : View.OnAttachStateChangeListener {
-    var activeDrawable: AnimatedImageDrawable? = null
-    var shouldPlay: Boolean = false
-    private var attachedView: ImageView? = null
-
-    fun bind(view: ImageView, drawable: AnimatedImageDrawable, play: Boolean) {
-        if (attachedView !== view) {
-            attachedView?.removeOnAttachStateChangeListener(this)
-            attachedView = view
-            view.addOnAttachStateChangeListener(this)
-        }
-        val prev = activeDrawable
-        if (prev !== drawable) {
-            prev?.stop()
-            activeDrawable = drawable
-        }
-        shouldPlay = play
-        if (view.drawable !== drawable) {
-            view.setImageDrawable(drawable)
-        }
-        syncPlaybackOnView(view)
-    }
-
-    fun syncCurrentPlayback() {
-        val view = attachedView
-        if (view != null) {
-            syncPlaybackOnView(view)
-        } else {
-            activeDrawable?.stop()
-        }
-    }
-
-    private fun syncPlaybackOnView(view: ImageView) {
-        val drawable = activeDrawable ?: return
-        if (shouldPlay && view.isAttachedToWindow) {
-            if (!drawable.isRunning) {
-                drawable.start()
-            }
-            view.post {
-                if (shouldPlay && activeDrawable === drawable && view.isAttachedToWindow && !drawable.isRunning) {
-                    drawable.start()
-                }
-            }
-        } else {
-            drawable.stop()
-        }
-    }
-
-    fun release() {
-        shouldPlay = false
-        val view = attachedView
-        attachedView = null
-        view?.removeOnAttachStateChangeListener(this)
-        activeDrawable?.stop()
-        activeDrawable = null
-        view?.setImageDrawable(null)
-    }
-
-    override fun onViewAttachedToWindow(v: View) {
-        val view = v as? ImageView ?: return
-        syncPlaybackOnView(view)
-    }
-
-    override fun onViewDetachedFromWindow(v: View) {
-        activeDrawable?.stop()
-    }
 }
 
 private fun DrawScope.drawTonalCodeBlockBackground(
@@ -1535,23 +1028,4 @@ private fun DrawScope.drawTonalCodeBlockBackground(
         drawPath(path = fillPath, color = surfaceColor)
         drawPath(path = strokePath, color = strokeColor, style = Stroke(width = strokePx))
     }
-}
-
-internal fun computeAspectPreservingGifTargetSize(
-    srcWidth: Int,
-    srcHeight: Int,
-    maxWidth: Int,
-    maxHeight: Int,
-): Pair<Int, Int>? {
-    val safeMaxW = maxWidth.coerceAtLeast(1)
-    val safeMaxH = maxHeight.coerceAtLeast(1)
-    if (srcWidth <= 0 || srcHeight <= 0) return null
-    if (srcWidth <= safeMaxW && srcHeight <= safeMaxH) return null
-    val scale = minOf(
-        safeMaxW.toFloat() / srcWidth.toFloat(),
-        safeMaxH.toFloat() / srcHeight.toFloat(),
-    )
-    val scaledW = (srcWidth * scale).roundToInt().coerceAtLeast(1)
-    val scaledH = (srcHeight * scale).roundToInt().coerceAtLeast(1)
-    return scaledW to scaledH
 }

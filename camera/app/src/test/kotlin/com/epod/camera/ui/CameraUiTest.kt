@@ -3,6 +3,7 @@ package com.epod.camera.ui
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.view.Surface
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
@@ -25,6 +26,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import com.epod.camera.camera.CameraConfigResolver
 import com.epod.camera.model.EvBias
 import com.epod.camera.model.FilmStock
 import com.epod.camera.model.FlashMode
@@ -42,6 +44,7 @@ import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -599,5 +602,22 @@ class CameraUiTest {
         assertEquals(0, rawCount)
         assertEquals(0L, rawTotalBytes)
         composeRule.onNodeWithText("Clear Raw Captures").performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test
+    fun `computePreviewTransform handles rotations 0 90 180 270 and zero-size guard`() {
+        assertTrue(CameraConfigResolver.computePreviewTransform(0, 480, 640, 480, Surface.ROTATION_0).isIdentity)
+        assertTrue(CameraConfigResolver.computePreviewTransform(320, 0, 640, 480, Surface.ROTATION_90).isIdentity)
+        assertTrue(CameraConfigResolver.computePreviewTransform(320, 426, 0, 480, Surface.ROTATION_0).isIdentity)
+
+        for (rot in listOf(Surface.ROTATION_0, Surface.ROTATION_90, Surface.ROTATION_180, Surface.ROTATION_270)) {
+            val matrix = CameraConfigResolver.computePreviewTransform(320, 426, 640, 480, rot)
+            val values = FloatArray(9)
+            matrix.getValues(values)
+            assertTrue("Non-finite matrix values for rotation=$rot", values.all { it.isFinite() })
+            if (rot == Surface.ROTATION_180) {
+                assertTrue("Expected negative scale on ROTATION_180", values[android.graphics.Matrix.MSCALE_X] < 0f)
+            }
+        }
     }
 }

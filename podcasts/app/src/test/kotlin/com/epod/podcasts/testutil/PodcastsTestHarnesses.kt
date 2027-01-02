@@ -5,18 +5,6 @@ import com.epod.eink.system.NetworkState
 import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.eink.ui.font.CustomFontStore
 import com.epod.podcasts.api.AuthSession
-import com.epod.podcasts.data.AppPreferences
-import com.epod.podcasts.data.ChapterExtractor
-import com.epod.podcasts.data.EpisodeDownloadController
-import com.epod.podcasts.data.FeedEpisodeEntity
-import com.epod.podcasts.data.MonochromeArtworkRepository
-import com.epod.podcasts.data.PlaybackSyncBridge
-import com.epod.podcasts.data.PodcastCatalogEntity
-import com.epod.podcasts.data.PodcastLocalStore
-import com.epod.podcasts.data.QueueCandidate
-import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.data.StorageStats
-import com.epod.podcasts.data.SyncCoordinator
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.playback.PlayerController
 import com.epod.podcasts.ui.PodcastsViewModel
@@ -29,6 +17,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.TestScope
+import com.epod.podcasts.data.db.AppPreferences
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.PodcastCatalogEntity
+import com.epod.podcasts.data.db.PodcastLocalStore
+import com.epod.podcasts.data.db.QueueCandidate
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.media.ChapterExtractor
+import com.epod.podcasts.data.media.EpisodeDownloadController
+import com.epod.podcasts.data.media.MonochromeArtworkRepository
+import com.epod.podcasts.data.media.StorageStats
+import com.epod.podcasts.data.sync.PlaybackSyncBridge
+import com.epod.podcasts.data.sync.SyncCoordinator
 
 /**
  * Shared test harness for [SyncCoordinator] and downstream playback/feed tests.

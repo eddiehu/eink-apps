@@ -23,7 +23,7 @@ import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.TabSyncStatus
+import com.epod.reader.data.sync.TabSyncStatus
 import com.epod.reader.testutil.testMinifluxDescriptor
 import com.epod.reader.ui.screens.AccountsScreen
 import com.epod.reader.ui.screens.ConnectSourceScreen
@@ -34,6 +34,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.epod.reader.ui.state.ConnectSourceUiState
+import com.epod.reader.ui.state.ReadwiseTokenMismatchPrompt
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)

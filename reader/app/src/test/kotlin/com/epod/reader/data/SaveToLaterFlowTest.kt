@@ -24,7 +24,7 @@ import com.epod.reader.testutil.TEST_READWISE_FEED_CAPS
 import com.epod.reader.testutil.TEST_READWISE_LATER_CAPS
 import com.epod.reader.testutil.testGReaderAccount
 import com.epod.reader.testutil.testNormalizedDocument
-import com.epod.reader.ui.HomeTab
+import com.epod.reader.ui.state.HomeTab
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.createReaderViewModel
 import com.epod.reader.testutil.InMemoryAccountStore
@@ -32,7 +32,7 @@ import com.epod.reader.testutil.InMemoryAppPreferences
 import com.epod.reader.testutil.InMemoryOutboxDao
 import com.epod.reader.testutil.InMemoryReaderDocumentDao
 import com.epod.reader.testutil.TestSyncHarness
-import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.layout.PageLayoutEngine
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.backends.readwise.maskReadwiseToken
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +54,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.ReaderDocumentEntity
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SaveToLaterFlowTest {
@@ -140,8 +143,8 @@ class SaveToLaterFlowTest {
         advanceUntilIdle()
 
         // Unconfigured Later toast via Save Active Feed Article
-        vm.toggleReaderOverlay()
-        vm.saveActiveFeedArticleToLater()
+        vm.readerActions.toggleReaderOverlay()
+        vm.readerActions.saveActiveFeedArticleToLater()
         var state = vm.uiState.value
         assertEquals(ReaderViewModel.UNCONFIGURED_LATER_TOAST, state.readerToastMessage)
         assertFalse(state.showOverlay)
@@ -153,15 +156,15 @@ class SaveToLaterFlowTest {
 
         // Unconfigured Later toast via Link Action Sheet
         vm.dismissReaderToast()
-        vm.openLinkActionSheet("https://example.org/linked")
-        vm.saveLinkUrlToLater("https://example.org/linked")
+        vm.readerActions.openLinkActionSheet("https://example.org/linked")
+        vm.readerActions.saveLinkUrlToLater("https://example.org/linked")
         state = vm.uiState.value
         assertEquals(ReaderViewModel.UNCONFIGURED_LATER_TOAST, state.readerToastMessage)
         assertNull(state.selectedLinkUrl)
         assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
 
         // Unconfigured tab hardware volume keys must no-op immediately and return false
-        vm.closeReaderToHome()
+        vm.readerActions.closeReaderToHome()
         vm.selectHomeTab(HomeTab.LATER)
         advanceUntilIdle()
         assertFalse(vm.onVolumeUpPressed())
@@ -290,8 +293,8 @@ class SaveToLaterFlowTest {
         advanceUntilIdle()
 
         // Cross-backend Save Active Feed Article keeps activeDoc on FEED and saves URL to Readwise LATER
-        vm.toggleReaderOverlay()
-        vm.saveActiveFeedArticleToLater()
+        vm.readerActions.toggleReaderOverlay()
+        vm.readerActions.saveActiveFeedArticleToLater()
         advanceUntilIdle()
 
         val activeAfterSave = vm.uiState.value.activeDoc!!
@@ -305,7 +308,7 @@ class SaveToLaterFlowTest {
         assertTrue(laterBackend.movedToLaterCalls.isEmpty())
 
         // Closing Reader and reopening from DB preserves isSavedToLater == true
-        vm.closeReaderToHome()
+        vm.readerActions.closeReaderToHome()
         advanceUntilIdle()
         vm.openDocument(docDao.getById(feedDocId)!!)
         advanceUntilIdle()
@@ -319,7 +322,7 @@ class SaveToLaterFlowTest {
         // Offline check & transient failure check before successful full-article fetch
         val initialHtmlCopy = htmlFile.readText()
         harness.networkMonitor.setState(isConnected = false)
-        vm.fetchFullArticleForActiveDoc()
+        vm.readerActions.fetchFullArticleForActiveDoc()
         advanceTimeBy(100L)
         runCurrent()
         assertEquals("Offline — showing saved feed excerpt", vm.uiState.value.readerToastMessage)
@@ -330,7 +333,7 @@ class SaveToLaterFlowTest {
 
         harness.networkMonitor.setState(isConnected = true)
         feedBackend.failFetchIds.add("rss_1")
-        vm.fetchFullArticleForActiveDoc()
+        vm.readerActions.fetchFullArticleForActiveDoc()
         advanceTimeBy(100L)
         runCurrent()
         assertEquals("Full article unavailable — keeping feed copy", vm.uiState.value.readerToastMessage)
@@ -340,8 +343,8 @@ class SaveToLaterFlowTest {
         feedBackend.failFetchIds.remove("rss_1")
 
         // Manual Fetch Full Article replaces active Reader content & resets to start
-        vm.goToReaderPage(0)
-        vm.fetchFullArticleForActiveDoc()
+        vm.readerActions.goToReaderPage(0)
+        vm.readerActions.fetchFullArticleForActiveDoc()
         advanceTimeBy(100L)
         runCurrent()
         val afterFullText = docDao.getById(feedDocId)!!
@@ -470,8 +473,8 @@ class SaveToLaterFlowTest {
         vm.openDocument(feedEntity)
         advanceUntilIdle()
 
-        vm.toggleReaderOverlay()
-        vm.saveActiveFeedArticleToLater()
+        vm.readerActions.toggleReaderOverlay()
+        vm.readerActions.saveActiveFeedArticleToLater()
         advanceUntilIdle()
 
         // Even with same Feedbin account bound to FEED & LATER, canMoveFromFeedInPlace=false keeps Feed article in FEED
@@ -670,7 +673,7 @@ class SaveToLaterFlowTest {
         crossVm.openDocument(crossHarness.documentDao.getById(grUnseen.id)!!)
         advanceUntilIdle()
         assertTrue(crossVm.uiState.value.activeDoc!!.isSavedToLater)
-        crossVm.closeReaderToHome()
+        crossVm.readerActions.closeReaderToHome()
         advanceUntilIdle()
 
         crossFeedBackend.bulkSetSeenCalls.clear()
@@ -886,7 +889,7 @@ class SaveToLaterFlowTest {
         // 2. Full text fetched + valid local HTML via ReaderDocumentOpenHelper: forwards metadata + html + shouldCleanHtml=true
         vm.openDocument(fullEntity)
         advanceUntilIdle()
-        vm.saveActiveFeedArticleToLater()
+        vm.readerActions.saveActiveFeedArticleToLater()
         advanceUntilIdle()
         val fullCall = laterBackend.saveUrlCalls.last()
         assertEquals("https://example.com/full", fullCall.url)
@@ -903,13 +906,13 @@ class SaveToLaterFlowTest {
         )
 
         // 3. Inline link save while viewing full-text article: metadata MUST be null (no parent cross-contamination)
-        vm.openLinkActionSheet("https://external.example.com/inline-link")
-        vm.saveLinkUrlToLater("https://external.example.com/inline-link")
+        vm.readerActions.openLinkActionSheet("https://external.example.com/inline-link")
+        vm.readerActions.saveLinkUrlToLater("https://external.example.com/inline-link")
         advanceUntilIdle()
         val inlineCall = laterBackend.saveUrlCalls.last()
         assertEquals("https://external.example.com/inline-link", inlineCall.url)
         assertNull(inlineCall.metadata)
-        vm.closeReaderToHome()
+        vm.readerActions.closeReaderToHome()
         advanceUntilIdle()
 
         // 4. Full text flag true but missing local file on disk: gracefully falls back to metadata-only

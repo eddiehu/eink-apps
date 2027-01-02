@@ -32,32 +32,32 @@ import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
-import com.epod.reader.data.AppPreferences
-import com.epod.reader.data.BookLibraryItem
-import com.epod.reader.data.BookShelfFilter
-import com.epod.reader.data.BookSortOption
-import com.epod.reader.data.BookStatus
-import com.epod.reader.data.BookViewMode
-import com.epod.reader.data.CompletedBookSession
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.HomeTabKey
-import com.epod.reader.data.MutationTypes
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.ReadingPaceTracker
-import com.epod.reader.data.ReadingSessionTracker
-import com.epod.reader.data.SessionCheckpointStore
-import com.epod.reader.data.SharedPrefsAppPreferences
-import com.epod.reader.data.SyncCoordinator
-import com.epod.reader.engine.DisplayConfigBucket
-import com.epod.reader.engine.DisplayCutoutInsets
-import com.epod.reader.engine.PageLayoutEngine
-import com.epod.reader.engine.PaginatedDocument
-import com.epod.reader.engine.PublisherStyleOptions
-import com.epod.reader.engine.ReaderFontFamily
-import com.epod.reader.engine.ReaderFooterMetricMode
-import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.TocEntry
+import com.epod.reader.data.prefs.AppPreferences
+import com.epod.reader.data.db.BookLibraryItem
+import com.epod.reader.data.db.BookShelfFilter
+import com.epod.reader.data.db.BookSortOption
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.BookViewMode
+import com.epod.reader.data.prefs.CompletedBookSession
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.prefs.HomeTabKey
+import com.epod.reader.data.db.MutationTypes
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.prefs.ReadingPaceTracker
+import com.epod.reader.data.prefs.ReadingSessionTracker
+import com.epod.reader.data.prefs.SessionCheckpointStore
+import com.epod.reader.data.prefs.SharedPrefsAppPreferences
+import com.epod.reader.data.sync.SyncCoordinator
+import com.epod.reader.engine.model.DisplayConfigBucket
+import com.epod.reader.engine.model.DisplayCutoutInsets
+import com.epod.reader.engine.layout.PageLayoutEngine
+import com.epod.reader.engine.model.PaginatedDocument
+import com.epod.reader.engine.model.PublisherStyleOptions
+import com.epod.reader.engine.model.ReaderFontFamily
+import com.epod.reader.engine.model.ReaderFooterMetricMode
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.TocEntry
 import com.epod.reader.ui.screens.READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP
 import com.epod.reader.ui.screens.READER_SETTINGS_GAP_COUNT
 import com.epod.reader.ui.screens.TabConnectOption
@@ -127,6 +127,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.epod.reader.ui.state.AppRoute
+import com.epod.reader.ui.state.ConfirmAction
 
 
 
@@ -160,28 +162,28 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
 
         // 1. Start in COMPACT_PORTRAIT (Kompakt 480x720 @ 1.5x = 320x480dp)
-        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertEquals(DisplayConfigBucket.COMPACT_PORTRAIT, harness.viewModel.uiState.value.activeConfigBucket)
         assertFalse(harness.viewModel.uiState.value.isEffectiveDualPane)
 
         // Customize COMPACT_PORTRAIT font size and global font family
-        harness.viewModel.setFontSizeSp(20)
-        harness.viewModel.setFontFamily(ReaderFontFamily.SANS)
+        harness.viewModel.appearanceActions.setFontSizeSp(20)
+        harness.viewModel.appearanceActions.setFontFamily(ReaderFontFamily.SANS)
         advanceUntilIdle()
         assertEquals(20, prefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT).fontSizeSp)
         assertEquals(17, prefs.formattingFor(DisplayConfigBucket.EXPANDED_LANDSCAPE).fontSizeSp)
         assertEquals(ReaderFontFamily.SANS, prefs.formattingFor(DisplayConfigBucket.EXPANDED_LANDSCAPE).fontFamily)
 
         // Advance to page 3 and record its exact startCharOffset
-        harness.viewModel.goToReaderPage(3)
+        harness.viewModel.readerActions.goToReaderPage(3)
         advanceUntilIdle()
         val compactPaginated = harness.viewModel.uiState.value.paginatedDocument!!
         val anchoredChar = compactPaginated.pages[3].startCharOffset
         assertTrue(anchoredChar > 0)
 
         // 2. Unfold into EXPANDED_LANDSCAPE (1680x1340 @ 2.0x = 840x670dp) -> dual pane active
-        harness.viewModel.paginateReaderViewport(
+        harness.viewModel.readerActions.paginateReaderViewport(
             viewportWidthPx = 1680,
             viewportHeightPx = 1340,
             density = 2f,
@@ -211,30 +213,30 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         // 3. Dual-pane stepping moves by 2 pages and snaps to even spread starts
         val beforeNext = expandedState.currentReaderPage
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         val afterNext = harness.viewModel.uiState.value.currentReaderPage
         if (expandedPaginated.pageCount > beforeNext + 2) {
             assertEquals(beforeNext + 2, afterNext)
         }
-        harness.viewModel.prevReaderPage()
+        harness.viewModel.readerActions.prevReaderPage()
         advanceUntilIdle()
         assertEquals(beforeNext, harness.viewModel.uiState.value.currentReaderPage)
 
         // 4. Jump to final spread: even if final page is on the right pane, progress reaches 1.0f
         val lastSpreadStart = ((expandedPaginated.pageCount - 1) / 2) * 2
-        harness.viewModel.goToReaderPage(expandedPaginated.pageCount - 1)
+        harness.viewModel.readerActions.goToReaderPage(expandedPaginated.pageCount - 1)
         advanceUntilIdle()
         assertEquals(lastSpreadStart, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(1f, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
 
         // Stepping past last spread is a no-op
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertEquals(lastSpreadStart, harness.viewModel.uiState.value.currentReaderPage)
 
         // 5. Turning off dualPane in EXPANDED_LANDSCAPE disables isEffectiveDualPane
-        harness.viewModel.setDualPane(false)
+        harness.viewModel.appearanceActions.setDualPane(false)
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.isEffectiveDualPane)
         assertFalse(prefs.formattingFor(DisplayConfigBucket.EXPANDED_LANDSCAPE).dualPane)
@@ -266,14 +268,14 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
+        harness.viewModel.readerActions.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
         advanceUntilIdle()
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 2)
 
         // openLinkActionSheet normalizes URL and clears overlay/formatting/confirm states
-        harness.viewModel.toggleFormattingSheet()
-        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
-        harness.viewModel.openLinkActionSheet("  https://example.com/sub post  ")
+        harness.viewModel.readerActions.toggleFormattingSheet()
+        harness.viewModel.readerActions.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        harness.viewModel.readerActions.openLinkActionSheet("  https://example.com/sub post  ")
         val openedState = harness.viewModel.uiState.value
         assertEquals("https://example.com/sub%20post", openedState.selectedLinkUrl)
         assertFalse(openedState.showOverlay)
@@ -281,12 +283,12 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         assertEquals(ConfirmAction.NONE, openedState.confirmAction)
 
         // Unsafe URLs are ignored
-        harness.viewModel.dismissLinkActionSheet()
-        harness.viewModel.openLinkActionSheet("javascript:alert(1)")
+        harness.viewModel.readerActions.dismissLinkActionSheet()
+        harness.viewModel.readerActions.openLinkActionSheet("javascript:alert(1)")
         assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
 
         // navigateBack dismisses selectedLinkUrl without closing the reader
-        harness.viewModel.openLinkActionSheet("https://example.com/back-dismiss")
+        harness.viewModel.readerActions.openLinkActionSheet("https://example.com/back-dismiss")
         assertEquals("https://example.com/back-dismiss", harness.viewModel.uiState.value.selectedLinkUrl)
         harness.viewModel.navigateBack()
         assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
@@ -294,7 +296,7 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         // Volume Down / Volume Up dismiss selectedLinkUrl instead of flipping pages
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
-        harness.viewModel.openLinkActionSheet("https://example.com/vol-down")
+        harness.viewModel.readerActions.openLinkActionSheet("https://example.com/vol-down")
         assertTrue(harness.viewModel.onVolumeDownPressed())
         assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
@@ -302,24 +304,24 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         // Flip to page 1 normally, then verify Volume Up dismisses sheet without stepping back to page 0
         assertTrue(harness.viewModel.onVolumeDownPressed())
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
-        harness.viewModel.openLinkActionSheet("https://example.com/vol-up")
+        harness.viewModel.readerActions.openLinkActionSheet("https://example.com/vol-up")
         assertTrue(harness.viewModel.onVolumeUpPressed())
         assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
 
         // setNonEInkMode(true) clears selectedLinkUrl
-        harness.viewModel.openLinkActionSheet("https://example.com/noneink-clear")
+        harness.viewModel.readerActions.openLinkActionSheet("https://example.com/noneink-clear")
         assertEquals("https://example.com/noneink-clear", harness.viewModel.uiState.value.selectedLinkUrl)
-        harness.viewModel.setNonEInkMode(true)
+        harness.viewModel.appearanceActions.setNonEInkMode(true)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.nonEInkMode)
         assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
-        harness.viewModel.setNonEInkMode(false)
+        harness.viewModel.appearanceActions.setNonEInkMode(false)
         advanceUntilIdle()
 
         // saveLinkUrlToLater clears selectedLinkUrl and flushes saveDocumentUrl(..., "later") via sync_outbox
-        harness.viewModel.openLinkActionSheet("https://example.com/saved-target")
-        harness.viewModel.saveLinkUrlToLater("https://example.com/saved-target")
+        harness.viewModel.readerActions.openLinkActionSheet("https://example.com/saved-target")
+        harness.viewModel.readerActions.saveLinkUrlToLater("https://example.com/saved-target")
         assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
         advanceUntilIdle()
         assertTrue(laterBackend.savedUrls.contains("https://example.com/saved-target"))
@@ -358,20 +360,20 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
+        harness.viewModel.readerActions.paginateReaderViewport(320, 480, 1.5f, 1.5f, 64)
         advanceUntilIdle()
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 4)
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
 
         // 1. Short sheet pause via openLinkActionSheet -> saveLinkUrlToLater excludes sheet-open dwell from activeMs
         clockMs += 1_000L
-        harness.viewModel.openLinkActionSheet("https://example.com/pause-short")
+        harness.viewModel.readerActions.openLinkActionSheet("https://example.com/pause-short")
         assertEquals("https://example.com/pause-short", harness.viewModel.uiState.value.selectedLinkUrl)
         clockMs += 60_000L
-        harness.viewModel.saveLinkUrlToLater("https://example.com/pause-short")
+        harness.viewModel.readerActions.saveLinkUrlToLater("https://example.com/pause-short")
         assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
         clockMs += 1_000L // total activeMs = 2_000L (< MIN_DWELL_MS 2_500L), despite 62s wall clock
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
@@ -379,12 +381,12 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         // 2. Long sheet pause (> MAX_DWELL_MS) invalidates current page even when active dwell before/after is >= 2.5s
         clockMs += 5_000L
-        harness.viewModel.openLinkActionSheet("https://example.com/pause-long")
+        harness.viewModel.readerActions.openLinkActionSheet("https://example.com/pause-long")
         clockMs += ReadingPaceTracker.MAX_DWELL_MS + 10_000L
-        harness.viewModel.dismissLinkActionSheet()
+        harness.viewModel.readerActions.dismissLinkActionSheet()
         assertNull(harness.viewModel.uiState.value.selectedLinkUrl)
         clockMs += 5_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
@@ -392,7 +394,7 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         // 3. Normal reading dwell on page 2 after dismissal resumes pace tracking cleanly
         clockMs += 45_000L
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertEquals(3, harness.viewModel.uiState.value.currentReaderPage)
         val updatedCpm = harness.viewModel.uiState.value.readingCharsPerMinute
@@ -637,26 +639,26 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
 
         // Setting false when already false is a clean no-op
-        harness.viewModel.setReaderOverlayVisible(false)
+        harness.viewModel.readerActions.setReaderOverlayVisible(false)
         assertFalse(harness.viewModel.uiState.value.showOverlay)
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
 
         // Setting true reveals overlay and status bar idempotently
-        harness.viewModel.setReaderOverlayVisible(true)
+        harness.viewModel.readerActions.setReaderOverlayVisible(true)
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
         assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
 
-        harness.viewModel.toggleFormattingSheet()
+        harness.viewModel.readerActions.toggleFormattingSheet()
         assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
-        harness.viewModel.setReaderOverlayVisible(true)
+        harness.viewModel.readerActions.setReaderOverlayVisible(true)
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
 
         // Setting false hides overlay, status bar, and clears formatting sheet / confirm action
-        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        harness.viewModel.readerActions.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
         assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.setReaderOverlayVisible(false)
+        harness.viewModel.readerActions.setReaderOverlayVisible(false)
         assertFalse(harness.viewModel.uiState.value.showOverlay)
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
         assertFalse(harness.viewModel.uiState.value.showFormattingSheet)
@@ -708,7 +710,7 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         // Open Book A -> default all ON, no per-book override
         harness.viewModel.openDocument(bookA)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertEquals(PublisherStyleOptions.DEFAULT, harness.viewModel.uiState.value.formatting.publisherStyles)
         assertFalse(harness.viewModel.uiState.value.hasActiveBookStyleOverride)
@@ -716,16 +718,16 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         // Override Book A -> live repagination + flag set
         val overrideA = PublisherStyleOptions(firstLineIndent = false, textSizing = false, imageSizing = false)
-        harness.viewModel.setActiveBookPublisherStyles(overrideA)
+        harness.viewModel.appearanceActions.setActiveBookPublisherStyles(overrideA)
         advanceUntilIdle()
         assertEquals(overrideA, harness.viewModel.uiState.value.formatting.publisherStyles)
         assertTrue(harness.viewModel.uiState.value.hasActiveBookStyleOverride)
         assertFalse(harness.viewModel.uiState.value.paginatedDocument === initialPaginatedA)
 
         // Changing size, justification, and reading font preserves Book A's override
-        harness.viewModel.setFontSizeSp(22)
-        harness.viewModel.setJustified(true)
-        harness.viewModel.setReadingFontSelection(
+        harness.viewModel.appearanceActions.setFontSizeSp(22)
+        harness.viewModel.appearanceActions.setJustified(true)
+        harness.viewModel.appearanceActions.setReadingFontSelection(
             EInkFontSelection(EInkFontCatalog.DEFAULT_READING_SANS_ID, EInkFontWeight.MEDIUM),
         )
         advanceUntilIdle()
@@ -738,7 +740,7 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         // Open Book B -> isolated at default
         harness.viewModel.openDocument(bookB)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertEquals(PublisherStyleOptions.DEFAULT, harness.viewModel.uiState.value.formatting.publisherStyles)
         assertFalse(harness.viewModel.uiState.value.hasActiveBookStyleOverride)
@@ -746,14 +748,14 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         // Re-open Book A -> override persisted and restored
         harness.viewModel.openDocument(bookA)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertEquals(overrideA, harness.viewModel.uiState.value.formatting.publisherStyles)
         assertFalse(harness.viewModel.uiState.value.formatting.publisherStyles.imageSizing)
         assertTrue(harness.viewModel.uiState.value.hasActiveBookStyleOverride)
 
         // Reset Book A -> restores default
-        harness.viewModel.resetActiveBookPublisherStyles()
+        harness.viewModel.appearanceActions.resetActiveBookPublisherStyles()
         advanceUntilIdle()
         assertEquals(PublisherStyleOptions.DEFAULT, harness.viewModel.uiState.value.formatting.publisherStyles)
         assertTrue(harness.viewModel.uiState.value.formatting.publisherStyles.imageSizing)
@@ -762,11 +764,11 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         // Open Article C -> ALL_OFF and mutators are ignored
         harness.viewModel.openDocument(articleC)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 800, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertEquals(PublisherStyleOptions.ALL_OFF, harness.viewModel.uiState.value.formatting.publisherStyles)
         assertFalse(harness.viewModel.uiState.value.formatting.publisherStyles.imageSizing)
-        harness.viewModel.setActiveBookPublisherStyles(PublisherStyleOptions.DEFAULT)
+        harness.viewModel.appearanceActions.setActiveBookPublisherStyles(PublisherStyleOptions.DEFAULT)
         advanceUntilIdle()
         assertEquals(PublisherStyleOptions.ALL_OFF, harness.viewModel.uiState.value.formatting.publisherStyles)
         assertFalse(harness.viewModel.uiState.value.formatting.publisherStyles.imageSizing)
@@ -804,7 +806,7 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
         advanceUntilIdle()
 
         val initialState = harness.viewModel.uiState.value
@@ -816,29 +818,29 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         // 1. Open footnote pauses reading pace tracker and Volume keys step multi-page footnotes
         clockMs += 1_000L
-        harness.viewModel.openFootnote("fn1")
+        harness.viewModel.readerActions.openFootnote("fn1")
         assertEquals("fn1", harness.viewModel.uiState.value.activeFootnote?.id)
-        harness.viewModel.setActiveFootnoteTotalPages(2)
+        harness.viewModel.readerActions.setActiveFootnoteTotalPages(2)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         assertEquals(1, harness.viewModel.uiState.value.activeFootnotePage)
         assertTrue(harness.viewModel.onVolumeUpPressed())
         assertEquals(0, harness.viewModel.uiState.value.activeFootnotePage)
 
         clockMs += 60_000L // Paused while footnote box is visible
-        harness.viewModel.setActiveFootnoteTotalPages(1)
+        harness.viewModel.readerActions.setActiveFootnoteTotalPages(1)
         assertTrue(harness.viewModel.onVolumeDownPressed()) // Single-page footnote dismisses on Volume press
         assertNull(harness.viewModel.uiState.value.activeFootnoteId)
 
         clockMs += 1_000L // Total active dwell = 2s < MIN_DWELL_MS (2.5s), pace unchanged
-        harness.viewModel.nextReaderPage()
+        harness.viewModel.readerActions.nextReaderPage()
         advanceUntilIdle()
         assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
-        harness.viewModel.prevReaderPage()
+        harness.viewModel.readerActions.prevReaderPage()
         advanceUntilIdle()
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
 
         // 2. Back button dismisses active footnote first without leaving Reader
-        harness.viewModel.openFootnote("fn1")
+        harness.viewModel.readerActions.openFootnote("fn1")
         assertNotNull(harness.viewModel.uiState.value.activeFootnoteId)
         harness.viewModel.navigateBack()
         assertNull(harness.viewModel.uiState.value.activeFootnoteId)
@@ -846,8 +848,8 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         // 3. Go to note jumps to target page, preserves progress, sets return anchor, and Back returns to origin
         val preJumpProgress = harness.viewModel.uiState.value.anchoredProgress
-        harness.viewModel.openFootnote("fn1")
-        harness.viewModel.jumpToActiveFootnote()
+        harness.viewModel.readerActions.openFootnote("fn1")
+        harness.viewModel.readerActions.jumpToActiveFootnote()
         advanceUntilIdle()
         val jumpedState = harness.viewModel.uiState.value
         assertNull(jumpedState.activeFootnoteId)
@@ -858,7 +860,7 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         // Page navigation while return anchor is active still preserves pre-jump reading progress
         if (jumpedState.currentReaderPage > 1) {
-            harness.viewModel.prevReaderPage()
+            harness.viewModel.readerActions.prevReaderPage()
             advanceUntilIdle()
             assertEquals(preJumpProgress, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
         }
@@ -938,46 +940,46 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(book)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
         advanceUntilIdle()
 
         val fnId = "oebps/xhtml/notes.xhtml#n1"
         val noteBlockIdx = harness.viewModel.uiState.value.parsedDocument!!.footnotes.getValue(fnId).targetBlockIndex!!
-        val noteBlock = harness.viewModel.uiState.value.parsedDocument!!.blocks[noteBlockIdx] as com.epod.reader.engine.DocBlock.ListItem
+        val noteBlock = harness.viewModel.uiState.value.parsedDocument!!.blocks[noteBlockIdx] as com.epod.reader.engine.model.DocBlock.ListItem
         val backlink = noteBlock.text.backlinks.single()
 
         // Jump to note on WTR book suppresses automatic WTR -> Reading promotion
-        harness.viewModel.openFootnote(fnId)
-        harness.viewModel.jumpToActiveFootnote()
+        harness.viewModel.readerActions.openFootnote(fnId)
+        harness.viewModel.readerActions.jumpToActiveFootnote()
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.currentReaderPage > 0)
         assertEquals(BookStatus.WANT_TO_READ, harness.viewModel.uiState.value.activeDoc?.resolvedBookStatus)
         assertNotNull(harness.viewModel.uiState.value.footnoteReturnAnchor)
 
         // Tapping Stay (dismissFootnoteReturnAnchor) commits current page progress
-        harness.viewModel.dismissFootnoteReturnAnchor()
+        harness.viewModel.readerActions.dismissFootnoteReturnAnchor()
         assertNull(harness.viewModel.uiState.value.footnoteReturnAnchor)
         assertTrue(harness.viewModel.uiState.value.anchoredProgress > 0f)
 
         // Backlink jump returns to chapter 1
-        harness.viewModel.jumpToBacklink(backlink.targetBlockIndex, backlink.targetCharOffset)
+        harness.viewModel.readerActions.jumpToBacklink(backlink.targetBlockIndex, backlink.targetCharOffset)
         advanceUntilIdle()
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
         assertNull(harness.viewModel.uiState.value.footnoteReturnAnchor)
 
         // Opening link action sheet while footnote is open clears activeFootnoteId
-        harness.viewModel.openFootnote(fnId)
-        harness.viewModel.openLinkActionSheet("https://example.com/book")
+        harness.viewModel.readerActions.openFootnote(fnId)
+        harness.viewModel.readerActions.openLinkActionSheet("https://example.com/book")
         assertNull(harness.viewModel.uiState.value.activeFootnoteId)
         assertEquals("https://example.com/book", harness.viewModel.uiState.value.selectedLinkUrl)
-        harness.viewModel.dismissLinkActionSheet()
+        harness.viewModel.readerActions.dismissLinkActionSheet()
 
         // Continuous scroll mode sets sourcePageNumber = null on Footnote Return Anchor ("Back to text")
-        harness.viewModel.setNonEInkMode(true)
-        harness.viewModel.setReaderPaginationEnabled(false)
+        harness.viewModel.appearanceActions.setNonEInkMode(true)
+        harness.viewModel.appearanceActions.setReaderPaginationEnabled(false)
         advanceUntilIdle()
-        harness.viewModel.openFootnote(fnId)
-        harness.viewModel.jumpToActiveFootnote()
+        harness.viewModel.readerActions.openFootnote(fnId)
+        harness.viewModel.readerActions.jumpToActiveFootnote()
         advanceUntilIdle()
         val continuousAnchor = harness.viewModel.uiState.value.footnoteReturnAnchor
         assertNotNull(continuousAnchor)
@@ -1048,7 +1050,7 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         harness.viewModel.openDocument(laterDoc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         val singlePageCount = harness.viewModel.uiState.value.paginatedDocument!!.pageCount
         assertTrue("Expected >= 6 pages in 480x720 viewport, got $singlePageCount", singlePageCount >= 6)
@@ -1059,7 +1061,7 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
 
         // 1. Long pause with overlay visible (> MAX_DWELL_MS): Volume Down advances page, minimizes overlay, and invalidates stale dwell
         clockMs += 5_000L
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
         clockMs += ReadingPaceTracker.MAX_DWELL_MS + 10_000L
@@ -1083,7 +1085,7 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         )
 
         // 3. Volume Up while overlay visible retreats page and minimizes overlay
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.onVolumeUpPressed())
         advanceUntilIdle()
@@ -1092,7 +1094,7 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
 
         // 4. Volume Down while FormattingSheet or ConfirmAction is open consumes event without turning page or clearing sheet
-        harness.viewModel.toggleFormattingSheet()
+        harness.viewModel.readerActions.toggleFormattingSheet()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
         assertTrue(harness.viewModel.onVolumeDownPressed())
@@ -1100,15 +1102,15 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
-        harness.viewModel.toggleFormattingSheet()
+        harness.viewModel.readerActions.toggleFormattingSheet()
 
-        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        harness.viewModel.readerActions.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
         assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         advanceUntilIdle()
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
-        harness.viewModel.cancelConfirmAction()
+        harness.viewModel.readerActions.cancelConfirmAction()
 
         // Once sheet/confirm are dismissed, Volume Down resumes turning page and minimizing overlay chrome
         assertTrue(harness.viewModel.onVolumeDownPressed())
@@ -1118,8 +1120,8 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
 
         // 5. Boundary Volume presses with overlay visible minimize overlay without navigating past ends
-        harness.viewModel.goToReaderPage(0)
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.goToReaderPage(0)
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.onVolumeUpPressed())
         advanceUntilIdle()
@@ -1127,8 +1129,8 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.showOverlay)
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
 
-        harness.viewModel.goToReaderPage(singlePageCount - 1)
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.goToReaderPage(singlePageCount - 1)
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         advanceUntilIdle()
@@ -1137,7 +1139,7 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
 
         // 6. Dual-pane spread mode advances/retreats spreads and minimizes overlay (including boundary presses)
-        harness.viewModel.paginateReaderViewport(
+        harness.viewModel.readerActions.paginateReaderViewport(
             viewportWidthPx = 1680,
             viewportHeightPx = 1340,
             density = 2f,
@@ -1149,8 +1151,8 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         assertTrue(harness.viewModel.uiState.value.isEffectiveDualPane)
         assertTrue("Expected >= 4 pages for dual-pane spread test, got ${dualPaginated.pageCount}", dualPaginated.pageCount >= 4)
 
-        harness.viewModel.goToReaderPage(0)
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.goToReaderPage(0)
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         advanceUntilIdle()
@@ -1158,49 +1160,49 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.showOverlay)
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
 
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.onVolumeUpPressed())
         advanceUntilIdle()
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
         assertFalse(harness.viewModel.uiState.value.showOverlay)
 
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.onVolumeUpPressed())
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
         assertFalse(harness.viewModel.uiState.value.showOverlay)
 
         val lastSpreadStart = ((dualPaginated.pageCount - 1) / 2) * 2
-        harness.viewModel.goToReaderPage(lastSpreadStart)
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.goToReaderPage(lastSpreadStart)
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.onVolumeDownPressed())
         assertEquals(lastSpreadStart, harness.viewModel.uiState.value.currentReaderPage)
         assertFalse(harness.viewModel.uiState.value.showOverlay)
 
         // 7. Continuous-scroll page visibility tracking must keep showOverlay visible when scrolling
-        harness.viewModel.setNonEInkMode(true)
-        harness.viewModel.setReaderPaginationEnabled(false)
-        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        harness.viewModel.appearanceActions.setNonEInkMode(true)
+        harness.viewModel.appearanceActions.setReaderPaginationEnabled(false)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
         advanceUntilIdle()
-        harness.viewModel.goToReaderPage(0)
-        harness.viewModel.setReaderOverlayVisible(true)
+        harness.viewModel.readerActions.goToReaderPage(0)
+        harness.viewModel.readerActions.setReaderOverlayVisible(true)
         assertTrue(harness.viewModel.uiState.value.showOverlay)
-        harness.viewModel.onScrollReaderPageVisible(1)
+        harness.viewModel.readerActions.onScrollReaderPageVisible(1)
         advanceUntilIdle()
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
 
         // 8. WTR book boundary Volume Up at page 0 minimizes overlay without auto-promoting WANT_TO_READ -> READING
-        harness.viewModel.setNonEInkMode(false)
+        harness.viewModel.appearanceActions.setNonEInkMode(false)
         harness.viewModel.openDocument(wtrBook)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 2)
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(BookStatus.WANT_TO_READ, harness.documentDao.getById(wtrBook.id)!!.resolvedBookStatus)
 
-        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.readerActions.toggleReaderOverlay()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.onVolumeUpPressed())
         advanceUntilIdle()
@@ -1210,8 +1212,8 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         assertEquals(BookStatus.WANT_TO_READ, harness.documentDao.getById(wtrBook.id)!!.resolvedBookStatus)
 
         // 9. Non-E-Ink AppRoute.Toc returns false for hardware volume keys so system volume works normally
-        harness.viewModel.setNonEInkMode(true)
-        harness.viewModel.openToc()
+        harness.viewModel.appearanceActions.setNonEInkMode(true)
+        harness.viewModel.readerActions.openToc()
         advanceUntilIdle()
         assertEquals(AppRoute.Toc(wtrBook.id), harness.viewModel.uiState.value.route)
         val tocPageBefore = harness.viewModel.uiState.value.tocPage
@@ -1243,47 +1245,47 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        harness.viewModel.readerActions.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 2)
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
 
-        val altText = com.epod.reader.engine.ImageAltText(
+        val altText = com.epod.reader.engine.model.ImageAltText(
             primary = "Hover title",
             secondary = "Visual alt description",
         )
 
         // 1. Volume Down dismisses activeImageAlt without advancing page
-        harness.viewModel.openImageAlt(altText)
+        harness.viewModel.readerActions.openImageAlt(altText)
         assertEquals(altText, harness.viewModel.uiState.value.activeImageAlt)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         assertNull(harness.viewModel.uiState.value.activeImageAlt)
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
 
         // 2. Volume Up dismisses activeImageAlt without retreating page
-        harness.viewModel.goToReaderPage(1)
+        harness.viewModel.readerActions.goToReaderPage(1)
         advanceUntilIdle()
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
-        harness.viewModel.openImageAlt(altText)
+        harness.viewModel.readerActions.openImageAlt(altText)
         assertEquals(altText, harness.viewModel.uiState.value.activeImageAlt)
         assertTrue(harness.viewModel.onVolumeUpPressed())
         assertNull(harness.viewModel.uiState.value.activeImageAlt)
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
 
         // 3. navigateBack dismisses activeImageAlt without exiting AppRoute.Reader
-        harness.viewModel.openImageAlt(altText)
+        harness.viewModel.readerActions.openImageAlt(altText)
         harness.viewModel.navigateBack()
         assertNull(harness.viewModel.uiState.value.activeImageAlt)
         assertTrue(harness.viewModel.uiState.value.route is AppRoute.Reader)
 
         // 4. Opening link action sheet or changing page clears activeImageAlt
-        harness.viewModel.openImageAlt(altText)
-        harness.viewModel.openLinkActionSheet("https://example.com/link")
+        harness.viewModel.readerActions.openImageAlt(altText)
+        harness.viewModel.readerActions.openLinkActionSheet("https://example.com/link")
         assertNull(harness.viewModel.uiState.value.activeImageAlt)
-        harness.viewModel.dismissLinkActionSheet()
+        harness.viewModel.readerActions.dismissLinkActionSheet()
 
-        harness.viewModel.openImageAlt(altText)
-        harness.viewModel.goToReaderPage(0)
+        harness.viewModel.readerActions.openImageAlt(altText)
+        harness.viewModel.readerActions.goToReaderPage(0)
         advanceUntilIdle()
         assertNull(harness.viewModel.uiState.value.activeImageAlt)
     }
@@ -1310,7 +1312,7 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         harness.viewModel.openDocument(doc)
         advanceUntilIdle()
-        harness.viewModel.paginateReaderViewport(
+        harness.viewModel.readerActions.paginateReaderViewport(
             viewportWidthPx = 300,
             viewportHeightPx = 360,
             density = 1.5f,
@@ -1323,24 +1325,24 @@ class ReaderViewModelFormattingAndOverlaysTest : ReaderViewModelTestBase() {
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
 
         // Formatting sheet open -> Volume Down/Up consumed without turning page or closing sheet
-        harness.viewModel.toggleFormattingSheet()
+        harness.viewModel.readerActions.toggleFormattingSheet()
         assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
         assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
         assertTrue(harness.viewModel.onVolumeUpPressed())
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
-        harness.viewModel.toggleFormattingSheet()
+        harness.viewModel.readerActions.toggleFormattingSheet()
 
         // Confirm action open -> Volume Down/Up consumed without turning page or cancelling confirm
-        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        harness.viewModel.readerActions.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
         assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
         assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
         assertTrue(harness.viewModel.onVolumeUpPressed())
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
-        harness.viewModel.cancelConfirmAction()
+        harness.viewModel.readerActions.cancelConfirmAction()
 
         // Baseline: once overlays are dismissed, Volume Down advances page
         assertTrue(harness.viewModel.onVolumeDownPressed())

@@ -5,6 +5,17 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.engine.epub.EpubCssParser
+import com.epod.reader.engine.epub.EpubCssStylesheet
+import com.epod.reader.engine.html.HtmlBlockParser
+import com.epod.reader.engine.layout.FootnotePillSpan
+import com.epod.reader.engine.model.BlockTextAlign
+import com.epod.reader.engine.model.CssFontStyle
+import com.epod.reader.engine.model.CssFontWeight
+import com.epod.reader.engine.model.CssLength
+import com.epod.reader.engine.model.CssLengthUnit
+import com.epod.reader.engine.model.CssTextTransform
+import com.epod.reader.engine.model.DocBlock
 
 class EpubCssParserTest {
 

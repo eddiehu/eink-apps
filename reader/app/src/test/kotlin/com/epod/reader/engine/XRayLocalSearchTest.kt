@@ -6,6 +6,22 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TocEntry
+import com.epod.reader.engine.xray.XRayAliasMergeRecord
+import com.epod.reader.engine.xray.XRayBlockSummary
+import com.epod.reader.engine.xray.XRayBookIndexStatus
+import com.epod.reader.engine.xray.XRayBookStateRecord
+import com.epod.reader.engine.xray.XRayEntityAliasRecord
+import com.epod.reader.engine.xray.XRayEntityCard
+import com.epod.reader.engine.xray.XRayEntityCategory
+import com.epod.reader.engine.xray.XRayEntityDeltaRecord
+import com.epod.reader.engine.xray.XRayEntityRecord
+import com.epod.reader.engine.xray.XRayEntityTimelineEntry
+import com.epod.reader.engine.xray.XRayLocalSearch
+import com.epod.reader.engine.xray.XRayMentionExcerpt
 
 class XRayLocalSearchTest {
 

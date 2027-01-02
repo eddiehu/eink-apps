@@ -1,6 +1,6 @@
-package com.epod.reader.engine
+package com.epod.reader.engine.html
 
-import com.epod.reader.data.isSupportedHttpMediaUrl
+import com.epod.reader.data.content.isSupportedHttpMediaUrl
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File

@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.CloseCrossGlyph
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.LocalEInkRouteActive
 import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
@@ -50,8 +51,8 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
-import com.epod.reader.engine.ImageAltText
-import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.model.ImageAltText
+import com.epod.reader.engine.model.ReaderFormatting
 
 /**
  * Bottom modal card displaying long-pressed image `title` and `alt` text using the active reading
@@ -80,7 +81,7 @@ internal fun ReaderImageAltBox(
     }
     val latestOnDismiss by rememberUpdatedState(onDismiss)
 
-    BackHandler(enabled = true) { latestOnDismiss() }
+    BackHandler(enabled = LocalEInkRouteActive.current) { latestOnDismiss() }
 
     val resolvedReadingFont = remember(readingFontSelection.fontId, userFonts) {
         EInkFontCatalog.resolveSelectableOrFallback(

@@ -10,6 +10,22 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.engine.html.HtmlBlockParser
+import com.epod.reader.engine.html.ResolvedImageAsset
+import com.epod.reader.engine.layout.PageLayoutEngine
+import com.epod.reader.engine.model.AnchorPosition
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.InlineStyle
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.ReaderFormatting
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.model.TableCell
+import com.epod.reader.engine.model.TableColumnAlign
+import com.epod.reader.engine.model.TableRenderMode
+import com.epod.reader.engine.model.TableRow
+import com.epod.reader.engine.model.charLength
+import com.epod.reader.engine.table.TableLayoutEngine
 
 class TableParserAndLayoutTest {
 

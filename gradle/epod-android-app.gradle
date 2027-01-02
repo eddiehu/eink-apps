@@ -1,0 +1,157 @@
+import java.time.Duration
+import java.util.Properties
+import org.gradle.api.artifacts.VersionCatalogsExtension
+
+def robolectricJar14 = configurations.create("robolectricJar14")
+def robolectricJar15 = configurations.create("robolectricJar15")
+def robolectricJarsDir = layout.buildDirectory.dir("robolectric-jars")
+def testTmpDir = layout.buildDirectory.dir("test-tmp")
+def syncRobolectricSdkJars = tasks.register("syncRobolectricSdkJars", Sync) {
+    from(robolectricJar14, robolectricJar15)
+    into(robolectricJarsDir)
+}
+
+def isRoborazziRun = gradle.startParameter.taskNames.any {
+    it.toLowerCase(Locale.ROOT).contains("roborazzi")
+} || project.hasProperty("roborazzi.test.record")
+    || project.hasProperty("roborazzi.test.verify")
+    || project.hasProperty("roborazzi.test.compare")
+
+roborazzi {
+    outputDir.set(layout.projectDirectory.dir("src/test/screenshots"))
+}
+
+def rawVersionCode = project.findProperty("versionCode")?.toString()
+def epodVersionCode = (rawVersionCode != null && rawVersionCode.isInteger())
+    ? rawVersionCode.toInteger()
+    : 1001
+def rawVersionName = project.findProperty("versionName")?.toString()
+def epodVersionName = (rawVersionName != null && !rawVersionName.trim().isEmpty())
+    ? rawVersionName
+    : "v1"
+
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+
+def nonBlank = { String s -> (s != null && !s.trim().isEmpty()) ? s : null }
+def signingStoreFilePath = nonBlank(keystoreProperties.getProperty("storeFile"))
+    ?: nonBlank(System.getenv("EPOD_KEYSTORE_FILE"))
+def signingStorePassword = nonBlank(keystoreProperties.getProperty("storePassword"))
+    ?: nonBlank(System.getenv("EPOD_KEYSTORE_PASSWORD"))
+def signingKeyAlias = nonBlank(keystoreProperties.getProperty("keyAlias"))
+    ?: nonBlank(System.getenv("EPOD_KEY_ALIAS"))
+def signingKeyPassword = nonBlank(keystoreProperties.getProperty("keyPassword"))
+    ?: nonBlank(System.getenv("EPOD_KEY_PASSWORD"))
+
+def resolvedStoreFile = signingStoreFilePath != null ? rootProject.file(signingStoreFilePath) : null
+def hasEpodSigningConfig = resolvedStoreFile != null
+    && resolvedStoreFile.exists()
+    && signingStorePassword != null
+    && signingKeyAlias != null
+    && signingKeyPassword != null
+
+android {
+    compileSdk = 34
+
+    defaultConfig {
+        minSdk = 28
+        targetSdk = 34
+        versionCode = epodVersionCode
+        versionName = epodVersionName
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    if (hasEpodSigningConfig) {
+        signingConfigs {
+            create("epod") {
+                storeFile = resolvedStoreFile
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            if (hasEpodSigningConfig) {
+                signingConfig signingConfigs.getByName("epod")
+            }
+        }
+        debug {
+            minifyEnabled false
+            if (hasEpodSigningConfig) {
+                signingConfig signingConfigs.getByName("epod")
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose true
+        buildConfig false
+    }
+
+    testOptions {
+        unitTests {
+            returnDefaultValues = true
+            includeAndroidResources = true
+            all { test ->
+                def tmpDirFile = testTmpDir.get().asFile
+                test.doFirst { tmpDirFile.mkdirs() }
+                test.systemProperty("java.io.tmpdir", tmpDirFile.absolutePath)
+                test.environment("TMPDIR", tmpDirFile.absolutePath)
+                test.dependsOn(syncRobolectricSdkJars)
+                test.maxHeapSize = "1536m"
+                test.systemProperty("robolectric.offline", "true")
+                test.systemProperty("robolectric.dependency.dir", robolectricJarsDir.get().asFile.absolutePath)
+                if (isRoborazziRun) {
+                    test.filter {
+                        includeTestsMatching("com.epod.*.screenshot.*")
+                        failOnNoMatchingTests = false
+                    }
+                    test.maxParallelForks = 1
+                } else {
+                    test.filter {
+                        excludeTestsMatching("com.epod.*.screenshot.*")
+                        failOnNoMatchingTests = false
+                    }
+                }
+            }
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+def libsCatalog = extensions.getByType(VersionCatalogsExtension).named("libs")
+dependencies {
+    add("robolectricJar14", libsCatalog.findLibrary("robolectric-android-all14").get())
+    add("robolectricJar15", libsCatalog.findLibrary("robolectric-android-all15").get())
+}
+
+tasks.withType(Test).configureEach {
+    timeout.set(Duration.ofMinutes(isRoborazziRun ? 5 : 2))
+}

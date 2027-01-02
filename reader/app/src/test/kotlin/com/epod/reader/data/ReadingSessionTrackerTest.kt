@@ -8,6 +8,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.data.prefs.CompletedBookSession
+import com.epod.reader.data.prefs.ReadingSessionTracker
+import com.epod.reader.data.prefs.SessionCheckpointStore
 
 class ReadingSessionTrackerTest {
 

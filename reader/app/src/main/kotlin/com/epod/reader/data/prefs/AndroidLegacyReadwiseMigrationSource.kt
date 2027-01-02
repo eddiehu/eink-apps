@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.prefs
 
 import android.content.Context
 import com.epod.eink.security.EncryptedSharedPreferencesFactory

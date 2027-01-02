@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.xray
 
 /**
  * Provider-agnostic LLM contract for Offline-First AI X-Ray indexing and on-demand online

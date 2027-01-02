@@ -12,6 +12,20 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.epod.reader.engine.layout.AndroidStaticLayoutMeasurer
+import com.epod.reader.engine.model.BlockTextStyle
+import com.epod.reader.engine.model.DocBlock
+import com.epod.reader.engine.model.InlineFootnoteSpan
+import com.epod.reader.engine.model.InlineStyle
+import com.epod.reader.engine.model.InlineStyleSpan
+import com.epod.reader.engine.model.MeasureRequest
+import com.epod.reader.engine.model.PageLayoutMetrics
+import com.epod.reader.engine.model.PageSlice
+import com.epod.reader.engine.model.ParsedDocument
+import com.epod.reader.engine.model.ReaderFontFamily
+import com.epod.reader.engine.model.RenderedPage
+import com.epod.reader.engine.model.RichText
+import com.epod.reader.engine.xray.XRayWordHitTester
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)

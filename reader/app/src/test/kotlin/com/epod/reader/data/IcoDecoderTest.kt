@@ -10,6 +10,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.data.favicon.IcoDecodedFrame
+import com.epod.reader.data.favicon.IcoDecoder
 
 class IcoDecoderTest {
 

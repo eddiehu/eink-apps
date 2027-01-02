@@ -1,9 +1,9 @@
 package com.epod.reader.ui.screens
 
 import androidx.compose.ui.graphics.ImageBitmap
-import com.epod.reader.engine.ImageUnavailableReason
-import com.epod.reader.engine.resolveImageAltDisplay
-import com.epod.reader.ui.ReaderImageLoadContext
+import com.epod.reader.engine.model.ImageUnavailableReason
+import com.epod.reader.engine.model.resolveImageAltDisplay
+import com.epod.reader.ui.state.ReaderImageLoadContext
 
 internal sealed interface DecodedBitmapState {
     data object Loading : DecodedBitmapState

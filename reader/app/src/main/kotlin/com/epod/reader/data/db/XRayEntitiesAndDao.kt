@@ -1,4 +1,4 @@
-package com.epod.reader.data
+package com.epod.reader.data.db
 
 import androidx.annotation.VisibleForTesting
 import androidx.room.ColumnInfo
@@ -11,14 +11,14 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
-import com.epod.reader.engine.XRayAliasMergeRecord
-import com.epod.reader.engine.XRayBlockSummary
-import com.epod.reader.engine.XRayBookIndexStatus
-import com.epod.reader.engine.XRayBookStateRecord
-import com.epod.reader.engine.XRayEntityAliasRecord
-import com.epod.reader.engine.XRayEntityCategory
-import com.epod.reader.engine.XRayEntityDeltaRecord
-import com.epod.reader.engine.XRayEntityRecord
+import com.epod.reader.engine.xray.XRayAliasMergeRecord
+import com.epod.reader.engine.xray.XRayBlockSummary
+import com.epod.reader.engine.xray.XRayBookIndexStatus
+import com.epod.reader.engine.xray.XRayBookStateRecord
+import com.epod.reader.engine.xray.XRayEntityAliasRecord
+import com.epod.reader.engine.xray.XRayEntityCategory
+import com.epod.reader.engine.xray.XRayEntityDeltaRecord
+import com.epod.reader.engine.xray.XRayEntityRecord
 import kotlinx.coroutines.flow.Flow
 
 @Entity(

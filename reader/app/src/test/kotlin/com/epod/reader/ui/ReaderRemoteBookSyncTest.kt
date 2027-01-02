@@ -3,12 +3,12 @@ package com.epod.reader.ui
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.BookStatus
-import com.epod.reader.data.DocumentKinds
-import com.epod.reader.data.DocumentLocations
-import com.epod.reader.data.MutationTypes
-import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.ReadingSessionTracker
+import com.epod.reader.data.db.BookStatus
+import com.epod.reader.data.db.DocumentKinds
+import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.MutationTypes
+import com.epod.reader.data.db.ReaderDocumentEntity
+import com.epod.reader.data.prefs.ReadingSessionTracker
 import com.epod.reader.hasActiveReaderOverlay
 import com.epod.reader.isReaderSwipeBackEnabled
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
@@ -26,6 +26,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.reader.ui.state.AppRoute
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReaderRemoteBookSyncTest : ReaderViewModelTestBase() {
@@ -74,7 +75,7 @@ class ReaderRemoteBookSyncTest : ReaderViewModelTestBase() {
     )
 
     private fun paginateStandardKompakt(vm: ReaderViewModel) {
-        vm.paginateReaderViewport(
+        vm.readerActions.paginateReaderViewport(
             viewportWidthPx = 480,
             viewportHeightPx = 720,
             density = 1.5f,
@@ -130,7 +131,7 @@ class ReaderRemoteBookSyncTest : ReaderViewModelTestBase() {
         assertFalse(isReaderSwipeBackEnabled(AppRoute.Reader(localBook.id), harness.viewModel.uiState.value))
 
         val prevJumpSeq = harness.viewModel.uiState.value.readerJumpSeq
-        harness.viewModel.jumpToRemoteSyncedProgress()
+        harness.viewModel.readerActions.jumpToRemoteSyncedProgress()
         advanceUntilIdle()
 
         val afterJump = harness.viewModel.uiState.value
@@ -451,17 +452,17 @@ class ReaderRemoteBookSyncTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertNotNull(harness.viewModel.uiState.value.remoteProgressSyncSheet)
 
-        harness.viewModel.dismissRemoteProgressSyncSheet()
+        harness.viewModel.readerActions.dismissRemoteProgressSyncSheet()
         assertNull(harness.viewModel.uiState.value.remoteProgressSyncSheet)
 
-        harness.viewModel.closeReaderToHome()
+        harness.viewModel.readerActions.closeReaderToHome()
         advanceUntilIdle()
 
         harness.viewModel.openDocument(localBook)
         paginateStandardKompakt(harness.viewModel)
         advanceUntilIdle()
         assertNotNull("Explicitly re-opening book should re-offer remote position", harness.viewModel.uiState.value.remoteProgressSyncSheet)
-        harness.viewModel.dismissRemoteProgressSyncSheet()
+        harness.viewModel.readerActions.dismissRemoteProgressSyncSheet()
 
         // 2. Queue a newer local progress update offline, then wake online -> outbox flushes BEFORE fetch.
         events.clear()
@@ -556,7 +557,7 @@ class ReaderRemoteBookSyncTest : ReaderViewModelTestBase() {
 
         // User intentionally jumps backwards to Chapter 1 via TOC (local progress dirty, not yet flushed).
         val firstToc = harness.viewModel.uiState.value.parsedDocument!!.toc.first()
-        harness.viewModel.jumpToTocEntry(firstToc)
+        harness.viewModel.readerActions.jumpToTocEntry(firstToc)
         advanceUntilIdle()
         assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
 
@@ -604,7 +605,7 @@ class ReaderRemoteBookSyncTest : ReaderViewModelTestBase() {
         val initialAnchored = harness.viewModel.uiState.value.anchoredProgress
 
         // Open TOC -> background sync updates Room while user is on TOC -> prompt must defer, not be lost.
-        harness.viewModel.openToc()
+        harness.viewModel.readerActions.openToc()
         assertTrue(harness.viewModel.uiState.value.route is AppRoute.Toc)
         clockMs += 15_000L
         harness.documentDao.upsert(
@@ -626,7 +627,7 @@ class ReaderRemoteBookSyncTest : ReaderViewModelTestBase() {
         assertEquals(0.75f, deferredSheet!!.remoteProgress, 0.001f)
 
         // Tap "Stay Here" -> Room is restored to local anchored progress without enqueuing an outbox overwrite.
-        harness.viewModel.dismissRemoteProgressSyncSheet()
+        harness.viewModel.readerActions.dismissRemoteProgressSyncSheet()
         advanceUntilIdle()
         assertNull(harness.viewModel.uiState.value.remoteProgressSyncSheet)
         assertEquals(
@@ -669,7 +670,7 @@ class ReaderRemoteBookSyncTest : ReaderViewModelTestBase() {
 
         // Enable dual-pane on wide bucket (tablet/foldable unfolded).
         harness.viewModel.openDocument(localBook)
-        harness.viewModel.paginateReaderViewport(
+        harness.viewModel.readerActions.paginateReaderViewport(
             viewportWidthPx = 1200,
             viewportHeightPx = 900,
             density = 1.5f,
@@ -677,13 +678,13 @@ class ReaderRemoteBookSyncTest : ReaderViewModelTestBase() {
             footerReservePx = 0,
         )
         advanceUntilIdle()
-        harness.viewModel.setDualPane(true)
+        harness.viewModel.appearanceActions.setDualPane(true)
         advanceUntilIdle()
 
         assertTrue(harness.viewModel.uiState.value.isEffectiveDualPane)
         assertNotNull(harness.viewModel.uiState.value.remoteProgressSyncSheet)
 
-        harness.viewModel.jumpToRemoteSyncedProgress()
+        harness.viewModel.readerActions.jumpToRemoteSyncedProgress()
         advanceUntilIdle()
 
         val afterDualJump = harness.viewModel.uiState.value
@@ -697,8 +698,8 @@ class ReaderRemoteBookSyncTest : ReaderViewModelTestBase() {
         )
 
         // Switch to Non-E-Ink continuous scroll mode and advance remote further -> jump updates page & jumpSeq.
-        harness.viewModel.setNonEInkMode(true)
-        harness.viewModel.setReaderPaginationEnabled(false)
+        harness.viewModel.appearanceActions.setNonEInkMode(true)
+        harness.viewModel.appearanceActions.setReaderPaginationEnabled(false)
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
 
@@ -719,7 +720,7 @@ class ReaderRemoteBookSyncTest : ReaderViewModelTestBase() {
         assertNotNull(harness.viewModel.uiState.value.remoteProgressSyncSheet)
 
         val seqBefore = harness.viewModel.uiState.value.readerJumpSeq
-        harness.viewModel.jumpToRemoteSyncedProgress()
+        harness.viewModel.readerActions.jumpToRemoteSyncedProgress()
         advanceUntilIdle()
         assertEquals(seqBefore + 1L, harness.viewModel.uiState.value.readerJumpSeq)
         assertEquals(0.95f, harness.viewModel.uiState.value.anchoredProgress, 0.001f)
@@ -770,7 +771,7 @@ class ReaderRemoteBookSyncTest : ReaderViewModelTestBase() {
             sheet.targetChapterTitle in setOf("Chapter 10", "Chapter 11", "Chapter 12"),
         )
 
-        harness.viewModel.jumpToRemoteSyncedProgress()
+        harness.viewModel.readerActions.jumpToRemoteSyncedProgress()
         advanceUntilIdle()
 
         val afterJump = harness.viewModel.uiState.value

@@ -32,10 +32,10 @@ import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkPagedContainer
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
-import com.epod.reader.engine.XRayBookIndexStatus
-import com.epod.reader.engine.XRayRecapSnapshot
-import com.epod.reader.ui.XRayTab
-import com.epod.reader.ui.XRayUiState
+import com.epod.reader.engine.xray.XRayBookIndexStatus
+import com.epod.reader.engine.xray.XRayRecapSnapshot
+import com.epod.reader.ui.state.XRayTab
+import com.epod.reader.ui.state.XRayUiState
 import kotlin.math.ceil
 
 private val PARAGRAPH_BREAK_REGEX = Regex("\\r?\\n\\s*\\r?\\n")
