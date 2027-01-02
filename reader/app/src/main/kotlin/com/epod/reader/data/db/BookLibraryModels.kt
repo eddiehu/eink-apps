@@ -85,8 +85,8 @@ enum class BookSortOption(val label: String) {
 }
 
 enum class BookViewMode(val label: String) {
-    GRID_3("3-Grid"),
-    GRID("2-Grid"),
+    GRID_3("Compact grid"),
+    GRID("Large grid"),
     LIST("List");
 
     val isGrid: Boolean

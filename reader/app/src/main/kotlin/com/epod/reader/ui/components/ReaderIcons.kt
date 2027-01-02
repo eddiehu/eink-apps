@@ -547,6 +547,89 @@ fun DualColumnGlyph(
 }
 
 @Composable
+fun CompactGridViewGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val inset = size.minDimension * 0.08f
+        val gap = size.minDimension * 0.10f
+        val cell = (size.minDimension - inset * 2f - gap * 2f) / 3f
+        val corner = CornerRadius(0.8.dp.toPx(), 0.8.dp.toPx())
+        for (row in 0 until 3) {
+            for (col in 0 until 3) {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(
+                        x = inset + col * (cell + gap),
+                        y = inset + row * (cell + gap),
+                    ),
+                    size = Size(cell, cell),
+                    cornerRadius = corner,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun LargeGridViewGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val inset = size.minDimension * 0.08f
+        val gap = size.minDimension * 0.14f
+        val cell = (size.minDimension - inset * 2f - gap) / 2f
+        val corner = CornerRadius(1.2.dp.toPx(), 1.2.dp.toPx())
+        for (row in 0 until 2) {
+            for (col in 0 until 2) {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(
+                        x = inset + col * (cell + gap),
+                        y = inset + row * (cell + gap),
+                    ),
+                    size = Size(cell, cell),
+                    cornerRadius = corner,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ListViewGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val inset = size.minDimension * 0.08f
+        val rowHeight = size.height * 0.16f
+        val bulletWidth = size.width * 0.16f
+        val barStart = inset + bulletWidth + size.width * 0.10f
+        val barWidth = (size.width - inset - barStart).coerceAtLeast(0f)
+        val corner = CornerRadius(0.9.dp.toPx(), 0.9.dp.toPx())
+        val rowCenters = floatArrayOf(0.20f, 0.50f, 0.80f)
+        for (cyFraction in rowCenters) {
+            val top = size.height * cyFraction - rowHeight * 0.5f
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(inset, top),
+                size = Size(bulletWidth, rowHeight),
+                cornerRadius = corner,
+            )
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(barStart, top),
+                size = Size(barWidth, rowHeight),
+                cornerRadius = corner,
+            )
+        }
+    }
+}
+
+@Composable
 fun SortArrowsGlyph(
     color: Color,
     modifier: Modifier = Modifier,

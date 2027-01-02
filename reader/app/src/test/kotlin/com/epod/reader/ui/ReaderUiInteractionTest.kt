@@ -1717,7 +1717,7 @@ class ReaderUiInteractionTest {
     }
 
     @Test
-    fun `BooksSortAndViewSheet exposes 3-Grid, 2-Grid, and List view toggles`() {
+    fun `BooksSortAndViewSheet exposes Compact grid, Large grid, and List icon view toggles`() {
         val selectedModes = mutableListOf<BookViewMode>()
         var currentMode by mutableStateOf(BookViewMode.GRID)
 
@@ -1742,19 +1742,19 @@ class ReaderUiInteractionTest {
             }
         }
 
-        val threeGridNode = composeRule.onNodeWithText("3-Grid")
-        val twoGridNode = composeRule.onNodeWithText("2-Grid")
-        val listNode = composeRule.onNodeWithText("List")
-        threeGridNode.assertIsDisplayed()
-        twoGridNode.assertIsDisplayed()
+        val compactGridNode = composeRule.onNodeWithContentDescription("Compact grid")
+        val largeGridNode = composeRule.onNodeWithContentDescription("Large grid")
+        val listNode = composeRule.onNodeWithContentDescription("List")
+        compactGridNode.assertIsDisplayed()
+        largeGridNode.assertIsDisplayed()
         listNode.assertIsDisplayed()
 
-        assertTrue(threeGridNode.getBoundsInRoot().right <= twoGridNode.getBoundsInRoot().left + 2.dp)
-        assertTrue(twoGridNode.getBoundsInRoot().right <= listNode.getBoundsInRoot().left + 2.dp)
+        assertTrue(compactGridNode.getBoundsInRoot().right <= largeGridNode.getBoundsInRoot().left + 2.dp)
+        assertTrue(largeGridNode.getBoundsInRoot().right <= listNode.getBoundsInRoot().left + 2.dp)
 
-        threeGridNode.performClick()
+        compactGridNode.performClick()
         listNode.performClick()
-        twoGridNode.performClick()
+        largeGridNode.performClick()
         assertEquals(listOf(BookViewMode.GRID_3, BookViewMode.LIST, BookViewMode.GRID), selectedModes)
     }
 

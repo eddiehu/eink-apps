@@ -19,22 +19,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkDropdownSettingRow
+import com.epod.eink.ui.components.EInkIconSegmentedOption
+import com.epod.eink.ui.components.EInkIconSegmentedToggle
 import com.epod.eink.ui.components.EInkPickerHost
-import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkSettingRow
 import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.components.rememberResponsiveUiSpacing
 import com.epod.eink.ui.theme.EInkTheme
-import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.BookSortOption
 import com.epod.reader.data.BookViewMode
+import com.epod.reader.ui.components.CompactGridViewGlyph
+import com.epod.reader.ui.components.LargeGridViewGlyph
+import com.epod.reader.ui.components.ListViewGlyph
 
 @Composable
 internal fun BooksSortAndViewSheet(
@@ -115,16 +117,24 @@ internal fun BooksSortAndViewSheet(
                     minControlWidth = 132.dp,
                     maxControlWidth = 172.dp,
                 ) {
-                    EInkSegmentedToggle(
-                        options = BookViewMode.entries.map { it.label },
+                    EInkIconSegmentedToggle(
+                        options = BookViewMode.entries.map { mode ->
+                            EInkIconSegmentedOption(
+                                contentDescription = mode.label,
+                                icon = { fgColor ->
+                                    when (mode) {
+                                        BookViewMode.GRID_3 -> CompactGridViewGlyph(color = fgColor)
+                                        BookViewMode.GRID -> LargeGridViewGlyph(color = fgColor)
+                                        BookViewMode.LIST -> ListViewGlyph(color = fgColor)
+                                    }
+                                },
+                            )
+                        },
                         selectedIndex = BookViewMode.entries.indexOf(viewMode).coerceAtLeast(0),
                         onSelect = { idx ->
                             BookViewMode.entries.getOrNull(idx)?.let(onSelectViewMode)
                         },
                         minHeight = 36.dp,
-                        horizontalPadding = 4.dp,
-                        maxLines = 1,
-                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
