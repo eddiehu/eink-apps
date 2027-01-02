@@ -252,8 +252,8 @@ internal fun buildFeedSwipeActions(
     onToggleSeen: () -> Unit,
     onSaveToLater: () -> Unit,
 ): EInkSwipeActionSpec = EInkSwipeActionSpec(
-    startPrimary = feedSeenAction(isEffectivelySeen = isEffectivelySeen, onToggleSeen = onToggleSeen),
-    endPrimary = feedSaveToLaterAction(onSaveToLater = onSaveToLater),
+    endPrimary = feedSeenAction(isEffectivelySeen = isEffectivelySeen, onToggleSeen = onToggleSeen),
+    endSecondary = feedSaveToLaterAction(onSaveToLater = onSaveToLater),
 )
 
 internal fun buildLaterInlineActions(

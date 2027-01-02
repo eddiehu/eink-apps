@@ -39,6 +39,7 @@ import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.db.BookLibraryItem
 import com.epod.reader.data.db.DocumentKinds
 import com.epod.reader.data.db.DocumentLocations
+import com.epod.reader.data.db.FeedDestination
 import com.epod.reader.data.db.ReaderDocumentEntity
 import com.epod.reader.ui.screens.HomeScreen
 import org.junit.Assert.assertEquals
@@ -347,30 +348,42 @@ class HomeScreenInlineActionsTest {
         }
         composeRule.waitForIdle()
 
-        // Swipe right on Unseen Feed Story 1 -> Mark Seen
+        // Short right-to-left swipe on Unseen Feed Story 1 -> Mark Read
         composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput {
+            down(Offset(440f, centerY))
+            moveTo(Offset(280f, centerY))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals(listOf("feed_u_1"), toggledSeen)
+        assertTrue(savedToLater.isEmpty())
+
+        // Long right-to-left swipe on Unseen Feed Story 2 -> Save to Later
+        composeRule.onNodeWithText("Unseen Feed Story 2").performTouchInput {
+            down(Offset(440f, centerY))
+            moveTo(Offset(100f, centerY))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals(listOf("feed_u_2"), savedToLater)
+        assertEquals(listOf("feed_u_1"), toggledSeen)
+
+        // Left-to-right swipe on Feed row is unclaimed (reserved for swipe-back)
+        composeRule.onNodeWithText("Unseen Feed Story 3").performTouchInput {
             down(Offset(20f, centerY))
             moveTo(Offset(220f, centerY))
             up()
         }
         composeRule.waitForIdle()
         assertEquals(listOf("feed_u_1"), toggledSeen)
-
-        // Swipe left on Unseen Feed Story 2 -> Save to Later
-        composeRule.onNodeWithText("Unseen Feed Story 2").performTouchInput {
-            down(Offset(440f, centerY))
-            moveTo(Offset(220f, centerY))
-            up()
-        }
-        composeRule.waitForIdle()
         assertEquals(listOf("feed_u_2"), savedToLater)
 
-        // Switch to Seen filter: swipe right toggles Unseen; TalkBack customActions lists Mark unseen + Save to Later
+        // Switch to Seen filter: short right-to-left swipe toggles Unread; TalkBack customActions lists Mark unread + Save
         feedFilter = FeedFilter.SEEN
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Seen Feed Story 1").performTouchInput {
-            down(Offset(20f, centerY))
-            moveTo(Offset(220f, centerY))
+            down(Offset(440f, centerY))
+            moveTo(Offset(280f, centerY))
             up()
         }
         composeRule.waitForIdle()
@@ -379,6 +392,80 @@ class HomeScreenInlineActionsTest {
         val seenCustomActions = composeRule.onNodeWithText("Seen Feed Story 2")
             .fetchSemanticsNode().config[SemanticsActions.CustomActions]
         assertEquals(listOf("Mark unread", "Save"), seenCustomActions.map { it.label })
+    }
+
+    @Test
+    fun nonEInkPushedFeedList_leftToRightSwipeNavigatesBackWithoutTriggeringRowActions() {
+        val unseenDocs = sampleFeed(count = 3, seen = false)
+        var destination by mutableStateOf<FeedDestination>(FeedDestination.All)
+        var backCount = 0
+        val toggledSeen = mutableListOf<String>()
+        val savedToLater = mutableListOf<String>()
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
+                HomeScreen(
+                    state = HomeScreenState(
+                        selectedTab = HomeTab.FEED,
+                        feedFilter = FeedFilter.UNSEEN,
+                        articleFilter = ArticleFilter.LATER,
+                        feedUnseenArticles = unseenDocs,
+                        feedSeenArticles = emptyList(),
+                        feedCapabilities = BackendCapabilities(supportsFeedDirectory = true),
+                        feedDestination = destination,
+                        activeFeedDestinationTitle = if (destination == FeedDestination.Directory) "Feeds" else "All",
+                        laterArticles = emptyList(),
+                        archiveArticles = emptyList(),
+                        books = emptyList(),
+                        laterPage = 0,
+                        archivePage = 0,
+                        booksPage = 0,
+                        nonEInkMode = true,
+                        activeDownloads = emptySet(),
+                        accountSnapshot = accountSnapshot,
+                    ),
+                    navigationActions = HomeNavigationActions(
+                        onSelectTab = {},
+                        onResetPageToZero = {},
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onOpenDocument = {},
+                    ),
+                    feedActions = HomeFeedActions(
+                        onNavigateBackToFeedDirectory = {
+                            backCount++
+                            destination = FeedDestination.Directory
+                        },
+                        onToggleFeedSeen = { toggledSeen += it.id },
+                        onSaveFeedToLater = { savedToLater += it.id },
+                    ),
+                    laterActions = HomeLaterActions(
+                        onSelectArticleFilter = {},
+                        onLaterPageChange = {},
+                        onArchivePageChange = {},
+                    ),
+                    booksActions = HomeBooksActions(
+                        onBooksPageChange = {},
+                    ),
+                    mediaLoaders = HomeMediaLoaders(
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    ),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Swiping left-to-right directly on a Feed article row triggers push-nav swipe-back to Feeds directory
+        composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput {
+            swipeRight(startX = 40f, endX = 360f, durationMillis = 150)
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(1, backCount)
+        assertEquals(FeedDestination.Directory, destination)
+        assertTrue(toggledSeen.isEmpty())
+        assertTrue(savedToLater.isEmpty())
     }
 
     @Test
