@@ -1,4 +1,4 @@
-package com.epod.podcasts.data
+package com.epod.podcasts.data.media
 
 import com.epod.eink.storage.SafeKey
 import com.epod.eink.system.NetworkMonitor
@@ -30,6 +30,10 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import com.epod.podcasts.data.db.AppPreferences
+import com.epod.podcasts.data.db.DownloadStatus
+import com.epod.podcasts.data.db.PodcastLocalStore
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
 
 data class StorageStats(
     val downloadedEpisodeCount: Int,

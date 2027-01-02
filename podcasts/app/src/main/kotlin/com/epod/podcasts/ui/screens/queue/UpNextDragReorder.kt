@@ -36,12 +36,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.epod.eink.ui.components.DragHandleGlyph
 import com.epod.eink.ui.theme.EInkTheme
-import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.ui.PodcastsHomeTab
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
 
 @Stable
 internal class UpNextDragReorderState {

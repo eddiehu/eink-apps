@@ -12,19 +12,19 @@ import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.EpisodePlayingStatus
-import com.epod.podcasts.data.ChapterEntity
-import com.epod.podcasts.data.FeedEpisodeEntity
-import com.epod.podcasts.data.ParsedShowNotes
-import com.epod.podcasts.data.PodcastDetailData
-import com.epod.podcasts.data.PodcastsLayoutMode
-import com.epod.podcasts.data.PodcastsSortOrder
-import com.epod.podcasts.data.QueueCandidate
-import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.data.StorageStats
-import com.epod.podcasts.data.SubscribedPodcastEntity
-import com.epod.podcasts.data.parsePublishedEpochMs
 import com.epod.podcasts.playback.PlaybackState
 import java.util.Locale
+import com.epod.podcasts.data.db.ChapterEntity
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.PodcastDetailData
+import com.epod.podcasts.data.db.PodcastsLayoutMode
+import com.epod.podcasts.data.db.PodcastsSortOrder
+import com.epod.podcasts.data.db.QueueCandidate
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.db.SubscribedPodcastEntity
+import com.epod.podcasts.data.db.parsePublishedEpochMs
+import com.epod.podcasts.data.media.ParsedShowNotes
+import com.epod.podcasts.data.media.StorageStats
 
 enum class PodcastsHomeTab(val label: String) {
     PODCASTS("Podcasts"),

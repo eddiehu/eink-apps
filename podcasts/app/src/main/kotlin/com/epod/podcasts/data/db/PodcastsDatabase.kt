@@ -1,4 +1,4 @@
-package com.epod.podcasts.data
+package com.epod.podcasts.data.db
 
 import android.content.Context
 import androidx.room.Dao

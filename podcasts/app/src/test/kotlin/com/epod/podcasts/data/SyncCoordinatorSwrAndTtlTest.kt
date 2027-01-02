@@ -43,6 +43,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.PodcastLocalStore
+import com.epod.podcasts.data.db.SubscribedPodcastEntity
+import com.epod.podcasts.data.db.toQueueCandidate
+import com.epod.podcasts.data.media.ChapterExtractor
+import com.epod.podcasts.data.media.EpisodeNotesTarget
+import com.epod.podcasts.data.media.MonochromeArtworkRepository
+import com.epod.podcasts.data.sync.SyncCoordinator
+import com.epod.podcasts.data.sync.SyncStatus
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SyncCoordinatorSwrAndTtlTest {

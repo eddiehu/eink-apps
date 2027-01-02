@@ -19,26 +19,23 @@ import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.AppContainer
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
-import com.epod.podcasts.data.AppPreferences
-import com.epod.podcasts.data.ChapterExtractor
-import com.epod.podcasts.data.DownloadStatus
-import com.epod.podcasts.data.EpisodeDownloadController
-import com.epod.podcasts.data.FeedEpisodeEntity
-import com.epod.podcasts.data.ParsedShowNotes
-import com.epod.podcasts.data.PodcastDetailEpisode
-import com.epod.podcasts.data.PodcastsLayoutMode
-import com.epod.podcasts.data.PodcastsSortOrder
-import com.epod.podcasts.data.QueueCandidate
-import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.data.SubscribedPodcastEntity
-import com.epod.podcasts.data.SyncCoordinator
-import com.epod.podcasts.data.SyncStatus
-import com.epod.podcasts.data.parsePublishedEpochMs
-import com.epod.podcasts.data.toQueueCandidate
-import com.epod.podcasts.playback.PlaybackState
+import com.epod.podcasts.data.db.AppPreferences
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.PodcastDetailEpisode
+import com.epod.podcasts.data.db.PodcastsLayoutMode
+import com.epod.podcasts.data.db.PodcastsSortOrder
+import com.epod.podcasts.data.db.QueueCandidate
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.db.SubscribedPodcastEntity
+import com.epod.podcasts.data.db.parsePublishedEpochMs
+import com.epod.podcasts.data.db.toQueueCandidate
+import com.epod.podcasts.data.media.ChapterExtractor
+import com.epod.podcasts.data.media.EpisodeDownloadController
+import com.epod.podcasts.data.media.ParsedShowNotes
+import com.epod.podcasts.data.sync.SyncCoordinator
+import com.epod.podcasts.data.sync.SyncStatus
 import com.epod.podcasts.playback.PlayerController
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -79,21 +76,9 @@ class PodcastsViewModel(
     private val artworkRevalidator: suspend (podcastUuid: String, fallbackUrl: String?, force: Boolean) -> Boolean = { _, _, _ -> false },
 ) : ViewModel() {
 
-    private val _browseStack = MutableStateFlow<List<BrowseRoute>>(listOf(AppRoute.Queue))
-    private val _overlayRoute = MutableStateFlow<AppRoute?>(
-        if (authStore.isLoggedIn && syncCoordinator.queueFlow.value.isNotEmpty()) {
-            AppRoute.NowPlaying
-        } else {
-            null
-        },
-    )
-    private var hasUserNavigated = false
-
-    private val _selectedHomeTab = MutableStateFlow(PodcastsHomeTab.UP_NEXT)
     private val _actionToastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val actionToastEvents: SharedFlow<String> = _actionToastEvents.asSharedFlow()
 
-    private val _topBarMode = MutableStateFlow(NowPlayingTopBarMode.Default)
     private var lastObservedEpisodeUuid: String? =
         playerController.playbackStateFlow.value.episodeUuid ?: syncCoordinator.nowPlayingFlow.value?.uuid
     private var lastObservedSessionUuid: String? =
@@ -130,6 +115,26 @@ class PodcastsViewModel(
         scope = viewModelScope,
     )
 
+    private val navigation = PodcastsNavigationCoordinator(
+        authStore = authStore,
+        syncCoordinator = syncCoordinator,
+        detailController = detailController,
+        artworkCoordinator = artworkCoordinator,
+        currentActiveEpisode = ::currentActiveEpisode,
+        onEnsureNotesAndChaptersLoaded = ::ensureNotesAndChaptersLoaded,
+        onRefreshStorageStats = ::refreshStorageStats,
+    )
+
+    private val queueMutations = PodcastsQueueMutationHelper(
+        syncCoordinator = syncCoordinator,
+        playerController = playerController,
+        detailController = detailController,
+        navigation = navigation,
+        notesStateFlow = _notesState,
+        scope = viewModelScope,
+        onShowToast = { msg -> _actionToastEvents.tryEmit(msg) },
+    )
+
     val artworkBitmapFlow: StateFlow<Bitmap?> = artworkCoordinator.artworkBitmapFlow
 
     private data class CoreSnapshot(
@@ -159,6 +164,14 @@ class PodcastsViewModel(
         val activeUuid: String?,
         val isLoggedIn: Boolean,
         val sessionUuid: String?,
+    )
+
+    private data class SyncingFlags(
+        val isSyncing: Boolean,
+        val isFeedSyncing: Boolean,
+        val isFeedLoadingMore: Boolean,
+        val hasMoreFeedBackfill: Boolean,
+        val feedBackfillError: String?,
     )
 
     private val coreFlow = combine(
@@ -287,9 +300,9 @@ class PodcastsViewModel(
     )
 
     private val localUiFlow = combine(
-        combine(_browseStack, _overlayRoute) { stack, overlay -> stack to overlay },
-        _selectedHomeTab,
-        _topBarMode,
+        combine(navigation.browseStackFlow, navigation.overlayRouteFlow) { stack, overlay -> stack to overlay },
+        navigation.selectedHomeTabFlow,
+        navigation.topBarModeFlow,
         _loginState,
         _notesState,
     ) { (stack, overlay), selectedHomeTab, topBarMode, loginState, notesState ->
@@ -298,14 +311,6 @@ class PodcastsViewModel(
 
     private val customFontStateFlow: StateFlow<CustomFontState> =
         customFontStore?.state ?: MutableStateFlow(CustomFontState())
-
-    private data class SyncingFlags(
-        val isSyncing: Boolean,
-        val isFeedSyncing: Boolean,
-        val isFeedLoadingMore: Boolean,
-        val hasMoreFeedBackfill: Boolean,
-        val feedBackfillError: String?,
-    )
 
     private val syncingFlagsFlow = combine(
         syncCoordinator.syncStatusFlow.map { it is SyncStatus.Syncing }.distinctUntilChanged(),
@@ -347,7 +352,7 @@ class PodcastsViewModel(
             podcastsLibraryFlow,
         ) { core, media, local, artworkVersion, library ->
             val isLoggedIn = core.session != null
-            val effectiveRoute = computeEffectiveRoute(isLoggedIn, local.browseStack, local.overlayRoute)
+            val effectiveRoute = navigation.computeEffectiveRoute(isLoggedIn, local.browseStack, local.overlayRoute)
             val app = core.appearance
             PodcastsUiState(
                 isLoggedIn = isLoggedIn,
@@ -407,8 +412,12 @@ class PodcastsViewModel(
         initialValue = PodcastsUiState(
             isLoggedIn = authStore.isLoggedIn,
             session = authStore.currentSession,
-            route = computeEffectiveRoute(authStore.isLoggedIn, _browseStack.value, _overlayRoute.value),
-            browseStack = _browseStack.value,
+            route = navigation.computeEffectiveRoute(
+                authStore.isLoggedIn,
+                navigation.browseStackFlow.value,
+                navigation.overlayRouteFlow.value,
+            ),
+            browseStack = navigation.browseStackFlow.value,
             nightModeSetting = initialAppearance.nightModeSetting,
             darkAppIcon = initialAppearance.darkAppIcon,
             launcherIconStyle = initialAppearance.launcherIconStyle,
@@ -434,7 +443,7 @@ class PodcastsViewModel(
             podcastsLayoutMode = appPreferences.podcastsLayoutModeFlow.value,
             podcastsSortOrder = appPreferences.podcastsSortOrderFlow.value,
             podcastsShowTitles = appPreferences.podcastsShowTitlesFlow.value,
-            selectedHomeTab = _selectedHomeTab.value,
+            selectedHomeTab = navigation.selectedHomeTabFlow.value,
             isFeedLoading = syncCoordinator.isFeedSyncingFlow.value,
             isFeedLoadingMore = initialBackfillState.isLoading,
             canLoadMoreFeed = initialBackfillState.hasMore && initialMergedFeed.isNotEmpty(),
@@ -450,22 +459,15 @@ class PodcastsViewModel(
         // Resolve initial route once DB emits queue if logged in on cold launch
         viewModelScope.launch {
             syncCoordinator.queueFlow.collect { queue ->
-                if (authStore.isLoggedIn &&
-                    !hasUserNavigated &&
-                    _overlayRoute.value == null &&
-                    _browseStack.value == listOf(AppRoute.Queue) &&
-                    queue.isNotEmpty()
-                ) {
-                    _overlayRoute.value = AppRoute.NowPlaying
-                }
+                navigation.maybeOpenNowPlayingOnColdQueueLoad(queue)
             }
         }
 
         // Refresh active PodcastDetail overlays from normalized media + detail mutations without ever hitting network.
         detailController.startOverlaySync(
             mediaFlow = mediaFlow,
-            browseStackFlow = _browseStack,
-            overlayRouteFlow = _overlayRoute,
+            browseStackFlow = navigation.browseStackFlow,
+            overlayRouteFlow = navigation.overlayRouteFlow,
         )
 
         // Reset Now Playing top bar mode whenever active episode changes; auto-load chapters/notes.
@@ -495,25 +497,12 @@ class PodcastsViewModel(
                 }
                 if (activeUuid != lastObservedEpisodeUuid) {
                     lastObservedEpisodeUuid = activeUuid
-                    _topBarMode.value = NowPlayingTopBarMode.Default
-                    val currentOverlay = _overlayRoute.value
                     val nextEpisode = activeUuid?.let(::resolveEpisodeForUuid)
+                    navigation.onActiveEpisodeChanged(nextEpisode?.uuid)
                     if (nextEpisode != null) {
-                        when (currentOverlay) {
-                            is AppRoute.Chapters -> _overlayRoute.value = AppRoute.Chapters(nextEpisode.uuid)
-                            is AppRoute.Description -> _overlayRoute.value = AppRoute.Description(nextEpisode.uuid)
-                            else -> Unit
-                        }
                         loadNotesAndChapters(nextEpisode)
                     } else {
-                        notesLoadJob?.cancel()
-                        notesLoadJob = null
-                        chaptersObserverJob?.cancel()
-                        chaptersObserverJob = null
-                        _notesState.value = NotesChaptersUiState()
-                        if (currentOverlay is AppRoute.Chapters || currentOverlay is AppRoute.Description) {
-                            _overlayRoute.value = null
-                        }
+                        clearNotesAndChapters()
                     }
                 } else if (activeUuid != null && _notesState.value.episodeUuid != activeUuid) {
                     resolveEpisodeForUuid(activeUuid)?.let(::loadNotesAndChapters)
@@ -525,7 +514,7 @@ class PodcastsViewModel(
     }
 
     // =========================================================================
-    // Navigation & Lifecycle
+    // Artwork, Lifecycle & Navigation
     // =========================================================================
 
     fun peekCachedThumbnailOrNull(podcastUuid: String): Bitmap? =
@@ -540,31 +529,18 @@ class PodcastsViewModel(
     suspend fun loadArtworkBitmap(podcastUuid: String, fallbackUrl: String?): Bitmap? =
         artworkCoordinator.loadArtworkBitmap(podcastUuid, fallbackUrl)
 
-    private fun computeEffectiveRoute(
-        isLoggedIn: Boolean,
-        browseStack: List<BrowseRoute>,
-        overlayRoute: AppRoute?,
-    ): AppRoute = when {
-        !isLoggedIn -> AppRoute.Login
-        overlayRoute != null -> overlayRoute
-        else -> browseStack.lastOrNull() ?: AppRoute.Queue
-    }
-
-    private fun currentEffectiveRoute(): AppRoute =
-        computeEffectiveRoute(authStore.isLoggedIn, _browseStack.value, _overlayRoute.value)
-
-    private fun resetUiStateForAuthOrAccountChange() {
-        lastObservedEpisodeUuid = null
-        hasUserNavigated = false
-        _browseStack.value = listOf(AppRoute.Queue)
-        _overlayRoute.value = null
-        _selectedHomeTab.value = PodcastsHomeTab.UP_NEXT
-        _topBarMode.value = NowPlayingTopBarMode.Default
+    private fun clearNotesAndChapters() {
         notesLoadJob?.cancel()
         notesLoadJob = null
         chaptersObserverJob?.cancel()
         chaptersObserverJob = null
         _notesState.value = NotesChaptersUiState()
+    }
+
+    private fun resetUiStateForAuthOrAccountChange() {
+        lastObservedEpisodeUuid = null
+        navigation.resetForAuthOrAccountChange()
+        clearNotesAndChapters()
         detailController.resetDetailStateOnAuthLoss()
         artworkCoordinator.reset()
     }
@@ -572,7 +548,7 @@ class PodcastsViewModel(
     fun onForegroundStart() {
         if (authStore.isLoggedIn) {
             syncCoordinator.triggerSyncAsync(silent = true, forceEpisodeReconcile = true)
-            if (_selectedHomeTab.value == PodcastsHomeTab.PODCASTS) {
+            if (navigation.selectedHomeTabFlow.value == PodcastsHomeTab.PODCASTS) {
                 syncCoordinator.refreshSubscribedPodcastsAsync(force = false)
             }
             artworkCoordinator.retryMissingArtworkIfNeeded()
@@ -587,7 +563,7 @@ class PodcastsViewModel(
 
     fun syncNow() {
         if (authStore.isLoggedIn) {
-            if (_selectedHomeTab.value == PodcastsHomeTab.PODCASTS) {
+            if (navigation.selectedHomeTabFlow.value == PodcastsHomeTab.PODCASTS) {
                 syncCoordinator.refreshSubscribedPodcastsAsync(force = true)
             } else {
                 syncCoordinator.triggerSyncAsync(silent = false, forceFeed = true)
@@ -596,241 +572,45 @@ class PodcastsViewModel(
         }
     }
 
-    fun collapsePlayerSheet() {
-        hasUserNavigated = true
-        _topBarMode.value = NowPlayingTopBarMode.Default
-        _overlayRoute.value = null
-    }
+    fun collapsePlayerSheet() = navigation.collapsePlayerSheet()
+    fun openNowPlaying() = navigation.openNowPlaying()
+    fun openPodcastDetail(podcastUuid: String, fallbackTitle: String = "", fallbackAuthor: String = "") =
+        navigation.openPodcastDetail(podcastUuid, fallbackTitle, fallbackAuthor)
 
-    fun openNowPlaying() {
-        hasUserNavigated = true
-        _overlayRoute.value = AppRoute.NowPlaying
-        artworkCoordinator.retryMissingArtworkIfNeeded()
-    }
+    fun refreshPodcastDetail(podcastUuid: String) = detailController.refreshPodcastDetail(podcastUuid)
+    fun togglePodcastDetailSortOrder() = detailController.togglePodcastDetailSortOrder()
 
-    fun openPodcastDetail(
-        podcastUuid: String,
-        fallbackTitle: String = "",
-        fallbackAuthor: String = "",
-    ) {
-        val cleanUuid = podcastUuid.trim()
-        if (cleanUuid.isEmpty()) return
-        hasUserNavigated = true
-        _topBarMode.value = NowPlayingTopBarMode.Default
-        _overlayRoute.value = null
+    fun openEpisodeDetail(episode: QueuedEpisodeEntity) =
+        navigation.openEpisodeDetail(episode.toQueueCandidate(), parsePublishedEpochMs(episode.publishedIso))
 
-        val currentStack = _browseStack.value
-        val isReturningToExistingDetail =
-            (currentStack.size >= 2 &&
-                currentStack.last() is AppRoute.EpisodeDetail &&
-                currentStack[currentStack.lastIndex - 1] == AppRoute.PodcastDetail(cleanUuid)) ||
-            currentStack.lastOrNull() == AppRoute.PodcastDetail(cleanUuid)
-        val nextStack = when {
-            currentStack.size >= 2 &&
-                currentStack.last() is AppRoute.EpisodeDetail &&
-                currentStack[currentStack.lastIndex - 1] == AppRoute.PodcastDetail(cleanUuid) -> {
-                // Pop EpisodeDetail to reveal PodcastDetail directly below on stack
-                currentStack.dropLast(1)
-            }
-            currentStack.lastOrNull() == AppRoute.PodcastDetail(cleanUuid) -> currentStack
-            else -> currentStack + AppRoute.PodcastDetail(cleanUuid)
-        }
-        _browseStack.value = nextStack
-        detailController.updateProtectedDetailTargetsFromStack(nextStack)
-        detailController.syncDetailStateWithBrowseStack(nextStack)
-        detailController.onPodcastDetailOpened(
-            podcastUuid = cleanUuid,
-            isReturningToExistingDetail = isReturningToExistingDetail,
-            fallbackTitle = fallbackTitle,
-            fallbackAuthor = fallbackAuthor,
-        )
-    }
+    fun openEpisodeDetail(episode: FeedEpisodeEntity) =
+        navigation.openEpisodeDetail(episode.toQueueCandidate(), episode.publishedEpochMs)
 
-    fun refreshPodcastDetail(podcastUuid: String) {
-        detailController.refreshPodcastDetail(podcastUuid)
-    }
+    fun openEpisodeDetail(episode: PodcastDetailEpisode) =
+        navigation.openEpisodeDetail(episode.toQueueCandidate(), episode.publishedEpochMs)
 
-    fun togglePodcastDetailSortOrder() {
-        detailController.togglePodcastDetailSortOrder()
-    }
+    fun openEpisodeDetail(candidate: QueueCandidate, publishedEpochMs: Long = 0L) =
+        navigation.openEpisodeDetail(candidate, publishedEpochMs)
 
-    fun openEpisodeDetail(episode: QueuedEpisodeEntity) {
-        openEpisodeDetail(
-            candidate = episode.toQueueCandidate(),
-            publishedEpochMs = parsePublishedEpochMs(episode.publishedIso),
-        )
-    }
-
-    fun openEpisodeDetail(episode: FeedEpisodeEntity) {
-        openEpisodeDetail(
-            candidate = episode.toQueueCandidate(),
-            publishedEpochMs = episode.publishedEpochMs,
-        )
-    }
-
-    fun openEpisodeDetail(episode: PodcastDetailEpisode) {
-        openEpisodeDetail(
-            candidate = episode.toQueueCandidate(),
-            publishedEpochMs = episode.publishedEpochMs,
-        )
-    }
-
-    fun openEpisodeDetail(
-        candidate: QueueCandidate,
-        publishedEpochMs: Long = 0L,
-    ) {
-        if (candidate.uuid.isBlank()) return
-        hasUserNavigated = true
-        _topBarMode.value = NowPlayingTopBarMode.Default
-        _overlayRoute.value = null
-
-        val targetRoute = AppRoute.EpisodeDetail(
-            episodeUuid = candidate.uuid,
-            podcastUuid = candidate.podcastUuid,
-        )
-        val currentStack = _browseStack.value
-        val nextStack = if (currentStack.lastOrNull() == targetRoute) {
-            currentStack
-        } else {
-            currentStack + targetRoute
-        }
-        _browseStack.value = nextStack
-        detailController.updateProtectedDetailTargetsFromStack(nextStack)
-        detailController.onEpisodeDetailOpened(candidate, publishedEpochMs)
-    }
-
-    private fun returnToTarget(route: AppRoute): AppRoute = when (route) {
-        is AppRoute.Settings -> route.returnTo
-        is AppRoute.AppearanceSettings -> route.returnTo
-        is AppRoute.UiFontPicker -> route.returnTo
-        is AppRoute.DevSettings -> route.returnTo
-        else -> route
-    }
-
-    private fun sanitizeReturnRoute(route: AppRoute): AppRoute =
-        sanitizePodcastsReturnRoute(route)
-
-    fun openSettings() {
-        hasUserNavigated = true
-        _overlayRoute.value = AppRoute.Settings(returnTo = returnToTarget(currentEffectiveRoute()))
-    }
-
-    fun openAppearanceSettings() {
-        hasUserNavigated = true
-        val returnTarget = returnToTarget(currentEffectiveRoute())
-        _overlayRoute.value = AppRoute.AppearanceSettings(returnTo = returnTarget)
-    }
-
-    fun openUiFontPicker() {
-        hasUserNavigated = true
-        val returnTarget = returnToTarget(currentEffectiveRoute())
-        _overlayRoute.value = AppRoute.UiFontPicker(returnTo = returnTarget)
-    }
-
-    fun openDevSettings() {
-        hasUserNavigated = true
-        val returnTarget = returnToTarget(currentEffectiveRoute())
-        refreshStorageStats()
-        _overlayRoute.value = AppRoute.DevSettings(returnTo = returnTarget)
-    }
-
-    fun openChapters() {
-        val targetEpisode = currentActiveEpisode() ?: return
-        hasUserNavigated = true
-        _topBarMode.value = NowPlayingTopBarMode.Default
-        _overlayRoute.value = AppRoute.Chapters(episodeUuid = targetEpisode.uuid)
-        ensureNotesAndChaptersLoaded(targetEpisode)
-    }
-
-    fun openDescription() {
-        val targetEpisode = currentActiveEpisode() ?: return
-        hasUserNavigated = true
-        _topBarMode.value = NowPlayingTopBarMode.Default
-        _overlayRoute.value = AppRoute.Description(episodeUuid = targetEpisode.uuid)
-        ensureNotesAndChaptersLoaded(targetEpisode)
-    }
+    fun openSettings() = navigation.openSettings()
+    fun openAppearanceSettings() = navigation.openAppearanceSettings()
+    fun openUiFontPicker() = navigation.openUiFontPicker()
+    fun openDevSettings() = navigation.openDevSettings()
+    fun openChapters() = navigation.openChapters()
+    fun openDescription() = navigation.openDescription()
+    fun resetTopBarMode() = navigation.resetTopBarMode()
+    fun selectHomeTab(tab: PodcastsHomeTab) = navigation.selectHomeTab(tab)
+    fun navigateBack(): Boolean = navigation.navigateBack()
 
     fun preloadNotesAndChaptersForActiveEpisode() {
         val targetEpisode = currentActiveEpisode() ?: return
         ensureNotesAndChaptersLoaded(targetEpisode)
     }
 
-    fun resetTopBarMode() {
-        if (_topBarMode.value != NowPlayingTopBarMode.Default) {
-            _topBarMode.value = NowPlayingTopBarMode.Default
-        }
-    }
-
     private fun ensureNotesAndChaptersLoaded(episode: QueuedEpisodeEntity) {
         val current = _notesState.value
         if (current.episodeUuid != episode.uuid || (!current.isLoading && current.hasTransientFailure)) {
             loadNotesAndChapters(episode)
-        }
-    }
-
-    /**
-     * Handles Android system Back press. Returns `true` if handled internally, `false` to let system exit.
-     */
-    fun navigateBack(): Boolean {
-        val current = currentEffectiveRoute()
-        return when (current) {
-            AppRoute.Login -> false
-            is AppRoute.Chapters, is AppRoute.Description -> {
-                _overlayRoute.value = AppRoute.NowPlaying
-                true
-            }
-            is AppRoute.Settings -> {
-                val sanitized = sanitizeReturnRoute(current.returnTo)
-                _overlayRoute.value = when (sanitized) {
-                    AppRoute.NowPlaying,
-                    is AppRoute.Chapters,
-                    is AppRoute.Description -> sanitized
-                    else -> null
-                }
-                true
-            }
-            is AppRoute.AppearanceSettings -> {
-                _overlayRoute.value = AppRoute.Settings(returnTo = sanitizeReturnRoute(current.returnTo))
-                true
-            }
-            is AppRoute.UiFontPicker -> {
-                _overlayRoute.value = AppRoute.Settings(returnTo = sanitizeReturnRoute(current.returnTo))
-                true
-            }
-            is AppRoute.DevSettings -> {
-                _overlayRoute.value = AppRoute.Settings(returnTo = sanitizeReturnRoute(current.returnTo))
-                true
-            }
-            AppRoute.NowPlaying -> {
-                if (_topBarMode.value != NowPlayingTopBarMode.Default) {
-                    _topBarMode.value = NowPlayingTopBarMode.Default
-                    true
-                } else {
-                    collapsePlayerSheet()
-                    true
-                }
-            }
-            is AppRoute.PodcastDetail,
-            is AppRoute.EpisodeDetail,
-            AppRoute.Queue -> {
-                val stack = _browseStack.value
-                if (stack.size > 1) {
-                    val popped = stack.dropLast(1)
-                    val newTop = popped.lastOrNull()
-                    val resolvedEpisodeCandidate = if (newTop is AppRoute.EpisodeDetail) {
-                        detailController.resolveCandidateForEpisodeIfNeeded(newTop.episodeUuid, newTop.podcastUuid)
-                    } else {
-                        null
-                    }
-                    _browseStack.value = popped
-                    detailController.updateProtectedDetailTargetsFromStack(popped)
-                    detailController.syncDetailStateWithBrowseStack(popped)
-                    detailController.onBackToBrowseTop(newTop, resolvedEpisodeCandidate)
-                    true
-                } else {
-                    false
-                }
-            }
         }
     }
 
@@ -855,14 +635,12 @@ class PodcastsViewModel(
             result.fold(
                 onSuccess = {
                     _loginState.value = LoginUiState(isSubmitting = false, errorMessage = null)
-                    hasUserNavigated = true
                     detailController.resetDetailStateOnAuthLoss()
                     val hasQueue = syncCoordinator.queueFlow.value.isNotEmpty() ||
                         withTimeoutOrNull(400L) {
                             syncCoordinator.queueFlow.first { it.isNotEmpty() }
                         } != null
-                    _browseStack.value = listOf(AppRoute.Queue)
-                    _overlayRoute.value = if (hasQueue) AppRoute.NowPlaying else null
+                    navigation.onSignInSucceeded(hasQueue = hasQueue)
                 },
                 onFailure = { error ->
                     _loginState.value = LoginUiState(
@@ -882,18 +660,11 @@ class PodcastsViewModel(
 
     fun signOut() {
         viewModelScope.launch {
-            hasUserNavigated = false
-            _selectedHomeTab.value = PodcastsHomeTab.UP_NEXT
-            _topBarMode.value = NowPlayingTopBarMode.Default
-            notesLoadJob?.cancel()
-            notesLoadJob = null
-            chaptersObserverJob?.cancel()
-            chaptersObserverJob = null
-            _notesState.value = NotesChaptersUiState()
+            navigation.onSignOutStarted()
+            clearNotesAndChapters()
             detailController.resetDetailStateOnAuthLoss()
             syncCoordinator.signOut()
-            _browseStack.value = listOf(AppRoute.Queue)
-            _overlayRoute.value = null
+            navigation.onSignOutCompleted()
         }
     }
 
@@ -901,77 +672,16 @@ class PodcastsViewModel(
     // Playback & Queue Actions
     // =========================================================================
 
-    fun togglePlayPause() {
-        playerController.togglePlayPause()
-    }
-
-    fun pauseActivePlayback() {
-        playerController.pause()
-    }
-
-    fun skipBack15s() {
-        playerController.skipBack15s()
-    }
-
-    fun skipForward30s() {
-        playerController.skipForward30s()
-    }
-
-    fun skipToNextChapter() {
-        val initialUuid = playerController.playbackStateFlow.value.episodeUuid
-            ?: syncCoordinator.nowPlayingFlow.value?.uuid
-            ?: return
-        if (_notesState.value.episodeUuid != initialUuid || _notesState.value.chapters.isEmpty()) return
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val livePosMs = playerController.readCurrentPositionMs().coerceAtLeast(0L)
-            val activeUuid = playerController.playbackStateFlow.value.episodeUuid
-                ?: syncCoordinator.nowPlayingFlow.value?.uuid
-                ?: return@launch
-            val notes = _notesState.value
-            if (notes.episodeUuid != activeUuid || notes.chapters.isEmpty()) return@launch
-            val targetMs = ChapterExtractor.nextChapterStartMs(notes.chapters, livePosMs) ?: return@launch
-            playerController.seekTo(targetMs)
-        }
-    }
-
-    fun skipToPreviousChapter() {
-        val initialUuid = playerController.playbackStateFlow.value.episodeUuid
-            ?: syncCoordinator.nowPlayingFlow.value?.uuid
-            ?: return
-        if (_notesState.value.episodeUuid != initialUuid || _notesState.value.chapters.isEmpty()) return
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val livePosMs = playerController.readCurrentPositionMs().coerceAtLeast(0L)
-            val activeUuid = playerController.playbackStateFlow.value.episodeUuid
-                ?: syncCoordinator.nowPlayingFlow.value?.uuid
-                ?: return@launch
-            val notes = _notesState.value
-            if (notes.episodeUuid != activeUuid || notes.chapters.isEmpty()) return@launch
-            val targetMs = ChapterExtractor.previousChapterTargetMs(notes.chapters, livePosMs)
-                ?: if (livePosMs > 0L) 0L else return@launch
-            playerController.seekTo(targetMs)
-        }
-    }
-
-    fun seekTo(positionMs: Long) {
-        playerController.seekTo(positionMs)
-    }
+    fun togglePlayPause() = playerController.togglePlayPause()
+    fun pauseActivePlayback() = playerController.pause()
+    fun skipBack15s() = playerController.skipBack15s()
+    fun skipForward30s() = playerController.skipForward30s()
+    fun skipToNextChapter() = queueMutations.skipToNextChapter()
+    fun skipToPreviousChapter() = queueMutations.skipToPreviousChapter()
+    fun seekTo(positionMs: Long) = playerController.seekTo(positionMs)
 
     fun refreshPlaybackPosition() {
-        viewModelScope.launch {
-            playerController.readCurrentPositionMs()
-        }
-    }
-
-    fun selectHomeTab(tab: PodcastsHomeTab) {
-        hasUserNavigated = true
-        if (_selectedHomeTab.value == tab) return
-        _selectedHomeTab.value = tab
-        if (!authStore.isLoggedIn) return
-        when (tab) {
-            PodcastsHomeTab.PODCASTS -> syncCoordinator.refreshSubscribedPodcastsAsync(force = false)
-            PodcastsHomeTab.FEED -> syncCoordinator.refreshFeedIfStaleAsync()
-            PodcastsHomeTab.UP_NEXT -> Unit
-        }
+        viewModelScope.launch { playerController.readCurrentPositionMs() }
     }
 
     fun loadMoreFeedEpisodes(retry: Boolean = false) {
@@ -979,149 +689,51 @@ class PodcastsViewModel(
         syncCoordinator.loadMoreFeedEpisodes(retry = retry)
     }
 
-    fun setPodcastsLayoutMode(mode: PodcastsLayoutMode) {
-        appPreferences.setPodcastsLayoutMode(mode)
-    }
+    fun setPodcastsLayoutMode(mode: PodcastsLayoutMode) = appPreferences.setPodcastsLayoutMode(mode)
+    fun setPodcastsSortOrder(order: PodcastsSortOrder) = appPreferences.setPodcastsSortOrder(order)
+    fun setPodcastsShowTitles(show: Boolean) = appPreferences.setPodcastsShowTitles(show)
 
-    fun setPodcastsSortOrder(order: PodcastsSortOrder) {
-        appPreferences.setPodcastsSortOrder(order)
-    }
+    fun onQueueEpisodeClicked(episode: QueuedEpisodeEntity) = openEpisodeDetail(episode)
+    fun onFeedEpisodeClicked(episode: FeedEpisodeEntity) = openEpisodeDetail(episode)
+    fun onPlayQueueEpisodeNow(episode: QueuedEpisodeEntity) = onPlayCandidateNow(episode.toQueueCandidate())
+    fun onPlayFeedEpisodeNow(episode: FeedEpisodeEntity) = onPlayCandidateNow(episode.toQueueCandidate())
+    fun onPlayCandidateNow(candidate: QueueCandidate, startPositionMs: Long? = null) =
+        queueMutations.onPlayCandidateNow(candidate, startPositionMs)
 
-    fun setPodcastsShowTitles(show: Boolean) {
-        appPreferences.setPodcastsShowTitles(show)
-    }
+    fun onPlayFeedNext(episode: FeedEpisodeEntity) = queueMutations.onPlayFeedNext(episode)
+    fun onPlayFeedLast(episode: FeedEpisodeEntity) = queueMutations.onPlayFeedLast(episode)
+    fun onPlayUpNextNext(episode: QueuedEpisodeEntity) = queueMutations.onPlayUpNextNext(episode)
+    fun onPlayUpNextLast(episode: QueuedEpisodeEntity) = queueMutations.onPlayUpNextLast(episode)
+    fun onRemoveFromUpNext(episode: QueuedEpisodeEntity) = queueMutations.onRemoveFromUpNext(episode)
+    fun onMoveUpNextEpisodeBy(episode: QueuedEpisodeEntity, delta: Int) =
+        queueMutations.onMoveUpNextEpisodeBy(episode, delta)
 
-    fun onQueueEpisodeClicked(episode: QueuedEpisodeEntity) {
-        openEpisodeDetail(episode)
-    }
-
-    fun onFeedEpisodeClicked(episode: FeedEpisodeEntity) {
-        openEpisodeDetail(episode)
-    }
-
-    fun onPlayQueueEpisodeNow(episode: QueuedEpisodeEntity) {
-        onPlayCandidateNow(episode.toQueueCandidate())
-    }
-
-    fun onPlayFeedEpisodeNow(episode: FeedEpisodeEntity) {
-        onPlayCandidateNow(episode.toQueueCandidate())
-    }
-
-    fun onPlayCandidateNow(
-        candidate: QueueCandidate,
-        startPositionMs: Long? = null,
-    ) {
-        if (candidate.uuid.isBlank()) return
-        hasUserNavigated = true
-        _topBarMode.value = NowPlayingTopBarMode.Default
-        _overlayRoute.value = AppRoute.NowPlaying
-        viewModelScope.launch {
-            playerController.playCandidateNow(candidate, startPositionMs = startPositionMs)
-        }
-    }
-
-    private inline fun runQueueMutation(
-        toastText: String,
-        crossinline block: suspend () -> Boolean,
-    ) {
-        viewModelScope.launch {
-            if (block()) {
-                _actionToastEvents.tryEmit(toastText)
-            }
-        }
-    }
-
-    fun onPlayFeedNext(episode: FeedEpisodeEntity) =
-        runQueueMutation("Added to Play Next") { playerController.playFeedEpisodeNext(episode) }
-
-    fun onPlayFeedLast(episode: FeedEpisodeEntity) =
-        runQueueMutation("Added to Play Last") { playerController.playFeedEpisodeLast(episode) }
-
-    fun onPlayUpNextNext(episode: QueuedEpisodeEntity) =
-        runQueueMutation("Moved to Play Next") { playerController.playNext(episode) }
-
-    fun onPlayUpNextLast(episode: QueuedEpisodeEntity) =
-        runQueueMutation("Moved to Play Last") { playerController.playLast(episode) }
-
-    fun onRemoveFromUpNext(episode: QueuedEpisodeEntity) =
-        runQueueMutation("Removed from Up Next") { playerController.removeFromUpNext(episode.uuid) }
-
-    fun onMoveUpNextEpisodeBy(episode: QueuedEpisodeEntity, delta: Int) {
-        if (delta == 0) return
-        viewModelScope.launch {
-            playerController.moveUpNextEpisodeBy(episode.uuid, delta)
-        }
-    }
-
-    fun onReorderUpNext(orderedTailUuids: List<String>, expectedHeadUuid: String?) {
-        viewModelScope.launch {
-            playerController.reorderUpNext(orderedTailUuids, expectedHeadUuid)
-        }
-    }
+    fun onReorderUpNext(orderedTailUuids: List<String>, expectedHeadUuid: String?) =
+        queueMutations.onReorderUpNext(orderedTailUuids, expectedHeadUuid)
 
     fun onPlayCandidateNext(candidate: QueueCandidate, alreadyQueued: Boolean = false) =
-        runQueueMutation(if (alreadyQueued) "Moved to Play Next" else "Added to Play Next") {
-            playerController.playCandidateNext(candidate)
-        }
+        queueMutations.onPlayCandidateNext(candidate, alreadyQueued)
 
     fun onPlayCandidateLast(candidate: QueueCandidate, alreadyQueued: Boolean = false) =
-        runQueueMutation(if (alreadyQueued) "Moved to Play Last" else "Added to Play Last") {
-            playerController.playCandidateLast(candidate)
-        }
+        queueMutations.onPlayCandidateLast(candidate, alreadyQueued)
 
     fun onRemoveCandidateFromUpNext(episodeUuid: String) =
-        runQueueMutation("Removed from Up Next") { playerController.removeFromUpNext(episodeUuid) }
+        queueMutations.onRemoveCandidateFromUpNext(episodeUuid)
 
-    fun onMarkCandidatePlayed(candidate: QueueCandidate) {
-        val pb = playerController.playbackStateFlow.value
-        val autoPlayNext = (pb.isPlaying || pb.isBuffering) && pb.episodeUuid == candidate.uuid
-        runQueueMutation("Marked as played") {
-            val succeeded = playerController.markCandidatePlayed(candidate, autoPlayNext = autoPlayNext)
-            if (succeeded) {
-                detailController.onMarkCandidatePlayedSucceeded(candidate)
-            }
-            succeeded
-        }
-    }
+    fun onMarkCandidatePlayed(candidate: QueueCandidate) = queueMutations.onMarkCandidatePlayed(candidate)
+    fun onMarkCandidateUnplayed(candidate: QueueCandidate) = queueMutations.onMarkCandidateUnplayed(candidate)
 
-    fun onMarkCandidateUnplayed(candidate: QueueCandidate) =
-        runQueueMutation("Marked as unplayed") {
-            val succeeded = playerController.markCandidateUnplayed(candidate)
-            if (succeeded) {
-                detailController.onMarkCandidateUnplayedSucceeded(candidate)
-            }
-            succeeded
-        }
-
-    // =========================================================================
-    // Now Playing 3-State In-Place Top Bar
-    // =========================================================================
-
-    fun onSpeedButtonClicked() {
-        _topBarMode.value = NowPlayingTopBarMode.SpeedStrip
-    }
-
+    fun onSpeedButtonClicked() = navigation.setTopBarMode(NowPlayingTopBarMode.SpeedStrip)
     fun onSpeedSelected(speed: Float) {
         playerController.setPlaybackSpeed(speed)
-        _topBarMode.value = NowPlayingTopBarMode.Default
+        navigation.setTopBarMode(NowPlayingTopBarMode.Default)
     }
 
-    fun onMarkPlayedClicked() {
-        _topBarMode.value = NowPlayingTopBarMode.ConfirmMarkPlayed
-    }
-
-    fun onCancelMarkPlayed() {
-        _topBarMode.value = NowPlayingTopBarMode.Default
-    }
-
-    fun onConfirmMarkPlayed() {
-        _topBarMode.value = NowPlayingTopBarMode.Default
-        val pb = playerController.playbackStateFlow.value
-        val autoPlayNext = pb.isPlaying || pb.isBuffering
-        viewModelScope.launch {
-            playerController.markCurrentPlayed(autoPlayNext = autoPlayNext)
-        }
-    }
+    fun onMarkPlayedClicked() = navigation.setTopBarMode(NowPlayingTopBarMode.ConfirmMarkPlayed)
+    fun onCancelMarkPlayed() = navigation.setTopBarMode(NowPlayingTopBarMode.Default)
+    fun onConfirmMarkPlayed() = queueMutations.onConfirmMarkPlayed()
+    fun seekToTimestampAndReturnToPlayer(positionMs: Long) =
+        queueMutations.seekToTimestampAndReturnToPlayer(positionMs)
 
     // =========================================================================
     // Notes & Chapters
@@ -1183,51 +795,22 @@ class PodcastsViewModel(
         }
     }
 
-    fun seekToTimestampAndReturnToPlayer(positionMs: Long) {
-        playerController.seekTo(positionMs)
-        val pb = playerController.playbackStateFlow.value
-        if (!pb.isPlaying && !pb.isBuffering) {
-            playerController.play()
-        }
-        hasUserNavigated = true
-        _overlayRoute.value = AppRoute.NowPlaying
-    }
-
     // =========================================================================
     // Settings
     // =========================================================================
 
-    fun setNightModeSetting(setting: NightModeSetting) {
-        appPreferences.setNightModeSetting(setting)
-    }
-
-    fun setDarkAppIcon(darkIcon: Boolean) {
-        appPreferences.setDarkAppIcon(darkIcon)
-    }
-
-    fun setLauncherIconStyle(style: LauncherIconStyle) {
-        appPreferences.setLauncherIconStyle(style)
-    }
-
-    fun setNonEInkMode(enabled: Boolean) {
-        appPreferences.setNonEInkMode(enabled)
-    }
-
-    fun setLightColorTheme(theme: LightColorTheme) {
-        appPreferences.setLightColorTheme(theme)
-    }
-
-    fun setDarkColorTheme(theme: DarkColorTheme) {
-        appPreferences.setDarkColorTheme(theme)
-    }
-
-    fun setUiFontSelection(selection: EInkFontSelection) {
-        appPreferences.setUiFontSelection(selection)
-    }
-
-    fun setUiFontScalePercent(percent: Int) {
-        appPreferences.setUiFontScalePercent(percent)
-    }
+    fun setNightModeSetting(setting: NightModeSetting) = appPreferences.setNightModeSetting(setting)
+    fun setDarkAppIcon(darkIcon: Boolean) = appPreferences.setDarkAppIcon(darkIcon)
+    fun setLauncherIconStyle(style: LauncherIconStyle) = appPreferences.setLauncherIconStyle(style)
+    fun setNonEInkMode(enabled: Boolean) = appPreferences.setNonEInkMode(enabled)
+    fun setLightColorTheme(theme: LightColorTheme) = appPreferences.setLightColorTheme(theme)
+    fun setDarkColorTheme(theme: DarkColorTheme) = appPreferences.setDarkColorTheme(theme)
+    fun setUiFontSelection(selection: EInkFontSelection) = appPreferences.setUiFontSelection(selection)
+    fun setUiFontScalePercent(percent: Int) = appPreferences.setUiFontScalePercent(percent)
+    fun setWifiOnlyDownloads(wifiOnly: Boolean) = appPreferences.setWifiOnlyDownloads(wifiOnly)
+    fun setKompaktPreviewMode(mode: KompaktPreviewMode) = appPreferences.setKompaktPreviewMode(mode)
+    fun setMuditaKompaktMode(enabled: Boolean) = appPreferences.setMuditaKompaktMode(enabled)
+    fun setMuditaDisplayMode(mode: MuditaDisplayMode) = appPreferences.setMuditaDisplayMode(mode)
 
     fun selectCustomFontFolder(treeUri: Uri) {
         val store = customFontStore ?: return
@@ -1242,22 +825,6 @@ class PodcastsViewModel(
     fun clearCustomFontFolder() {
         val store = customFontStore ?: return
         viewModelScope.launch { store.clearFolder() }
-    }
-
-    fun setWifiOnlyDownloads(wifiOnly: Boolean) {
-        appPreferences.setWifiOnlyDownloads(wifiOnly)
-    }
-
-    fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
-        appPreferences.setKompaktPreviewMode(mode)
-    }
-
-    fun setMuditaKompaktMode(enabled: Boolean) {
-        appPreferences.setMuditaKompaktMode(enabled)
-    }
-
-    fun setMuditaDisplayMode(mode: MuditaDisplayMode) {
-        appPreferences.setMuditaDisplayMode(mode)
     }
 
     fun refreshStorageStats() {
@@ -1288,44 +855,6 @@ class PodcastsViewModel(
             ?: syncCoordinator.queueFlow.value.firstOrNull()?.uuid
             ?: return null
         return resolveEpisodeForUuid(activeUuid)
-    }
-
-    private fun normalizeNowPlayingForUi(episode: QueuedEpisodeEntity?): QueuedEpisodeEntity? =
-        episode?.copy(
-            playingStatus = 0,
-            downloadStatus = DownloadStatus.PENDING,
-            downloadProgressPct = 0,
-            localAudioPath = null,
-            playedUpToMs = 0L,
-            localModifiedAtMs = 0L,
-        )
-
-    private fun normalizeQueueForUi(queue: List<QueuedEpisodeEntity>): List<QueuedEpisodeEntity> {
-        if (queue.isEmpty()) return queue
-        val head = queue[0]
-        val normalizedHead = normalizeNowPlayingForUi(head)!!
-        return if (normalizedHead != head) {
-            if (queue.size == 1) listOf(normalizedHead) else listOf(normalizedHead) + queue.drop(1)
-        } else {
-            queue
-        }
-    }
-
-    private fun normalizeFeedForUi(
-        feed: List<FeedEpisodeEntity>,
-        activeNowPlayingUuid: String?,
-    ): List<FeedEpisodeEntity> {
-        if (activeNowPlayingUuid == null || feed.isEmpty()) return feed
-        var changed = false
-        val mapped = feed.map { ep ->
-            if (ep.uuid == activeNowPlayingUuid && (ep.playedUpToMs != 0L || ep.playingStatus != 0)) {
-                changed = true
-                ep.copy(playedUpToMs = 0L, playingStatus = 0)
-            } else {
-                ep
-            }
-        }
-        return if (changed) mapped else feed
     }
 
     class Factory(

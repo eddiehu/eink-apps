@@ -1,6 +1,9 @@
-package com.epod.podcasts.data
+package com.epod.podcasts.data.sync
 
 import com.epod.podcasts.api.UserPodcastEpisodeDto
+import com.epod.podcasts.data.db.FEED_REVERSE_CHRONO_COMPARATOR
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.PodcastDetailEpisode
 
 internal data class CachedPodcastCatalog(
     val podcastUuid: String,

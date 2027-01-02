@@ -1,8 +1,10 @@
-package com.epod.podcasts.data
+package com.epod.podcasts.data.media
 
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
+import com.epod.podcasts.data.db.ChapterEntity
+import com.epod.podcasts.data.db.ChapterSource
 
 /**
  * Zero-GMS, pure-Kotlin binary chapter parser for downloaded podcast audio files:

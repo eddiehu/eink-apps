@@ -3,7 +3,7 @@
 Point-and-shoot film-simulation camera depending on `:core-eink` (`core-eink/AGENTS.md`) and `:core-common` (`core-common/AGENTS.md`).
 
 ## Map (`camera/app/src/main/kotlin/com/epod/camera/`)
-- Root: `CameraApplication`, `AppContainer` (DI + async prewarm), `MainActivity` (viewfinder lifecycle, volume shutter, display mode), `baseline-prof.txt`.
+- Root: `CameraApplication`, `AppContainer` (DI + async prewarm), `MainActivity` (viewfinder lifecycle, volume shutter, `EInkAppShellFrame` host), `baseline-prof.txt`.
 - `model/`: Film stock enums/recipes, EV/flash/WB/grain models, queue & gallery records (`CameraModels`, `FilmRecipes`) + `assets/luts/{gold200,classic_chrome,proccd,trix400}.cube`.
 - `camera/`: Camera2 HAL config resolver, capture lock sequencer, and thread-safe Camera2 controller (`CameraConfig`, `KompaktCameraController`, `ManagedImageReader`).
 - `data/`: Settings store, atomic `.i420` capture queue, raw archive store, MediaStore gallery repo, and monochrome thumbnail loader (`CaptureQueueStore`, `RawCaptureArchiveStore`, `MediaStoreGalleryRepository`, `GalleryArtworkLoader`).

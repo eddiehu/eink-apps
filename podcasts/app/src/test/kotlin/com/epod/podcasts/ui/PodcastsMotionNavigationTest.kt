@@ -16,8 +16,6 @@ import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.components.EInkPushNavigationHost
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.podcasts.PodcastsAnimatedShellRoute
-import com.epod.podcasts.data.DownloadStatus
-import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.resolveAnimatedShellParent
 import com.epod.podcasts.toAnimatedShellRoute
@@ -31,6 +29,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.epod.podcasts.data.db.DownloadStatus
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)

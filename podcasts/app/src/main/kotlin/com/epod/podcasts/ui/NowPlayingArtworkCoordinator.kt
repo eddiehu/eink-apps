@@ -3,9 +3,6 @@ package com.epod.podcasts.ui
 import android.graphics.Bitmap
 import com.epod.eink.system.NetworkMonitor
 import com.epod.podcasts.api.AuthStore
-import com.epod.podcasts.data.AppPreferences
-import com.epod.podcasts.data.SyncCoordinator
-import com.epod.podcasts.data.SyncStatus
 import com.epod.podcasts.playback.PlayerController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +17,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.epod.podcasts.data.db.AppPreferences
+import com.epod.podcasts.data.sync.SyncCoordinator
+import com.epod.podcasts.data.sync.SyncStatus
 
 /**
  * Owns Now Playing cover bitmap loading, disk-cache version reloads, network/sync retries,

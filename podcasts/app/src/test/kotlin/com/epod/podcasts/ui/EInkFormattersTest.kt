@@ -1,12 +1,6 @@
 package com.epod.podcasts.ui.components
 
 import com.epod.podcasts.api.EpisodePlayingStatus
-import com.epod.podcasts.data.DownloadStatus
-import com.epod.podcasts.data.FEED_REVERSE_CHRONO_COMPARATOR
-import com.epod.podcasts.data.FeedEpisodeEntity
-import com.epod.podcasts.data.PodcastDetailEpisode
-import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.data.parsePublishedEpochMs
 import com.epod.podcasts.ui.screens.computePodcastDetailPaginationPlan
 import com.epod.podcasts.ui.screens.computePodcastsGridPageSpec
 import com.epod.podcasts.ui.screens.shouldUseExpandedMiniPlayerBar
@@ -16,6 +10,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.epod.podcasts.data.db.DownloadStatus
+import com.epod.podcasts.data.db.FEED_REVERSE_CHRONO_COMPARATOR
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.PodcastDetailEpisode
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.db.parsePublishedEpochMs
 
 class EInkFormattersTest {
 

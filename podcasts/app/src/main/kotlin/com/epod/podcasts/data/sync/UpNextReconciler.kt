@@ -1,4 +1,4 @@
-package com.epod.podcasts.data
+package com.epod.podcasts.data.sync
 
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.EpisodeSyncRequest
@@ -25,6 +25,14 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.encodeToString
+import com.epod.podcasts.data.db.AppPreferences
+import com.epod.podcasts.data.db.DownloadStatus
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.OutboxActionType
+import com.epod.podcasts.data.db.PodcastLocalStore
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.db.SyncOutboxEntity
+import com.epod.podcasts.data.media.EpisodeDownloadController
 
 internal data class FlushedOutboxSnapshot(
     val uncompletedProgressByUuid: Map<String, SyncOutboxEntity> = emptyMap(),

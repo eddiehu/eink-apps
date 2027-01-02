@@ -3,18 +3,6 @@ package com.epod.podcasts.ui
 import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.PodcastEpisodesSortOrder
-import com.epod.podcasts.data.ChapterEntity
-import com.epod.podcasts.data.ChapterExtractor
-import com.epod.podcasts.data.EpisodeNotesTarget
-import com.epod.podcasts.data.FeedEpisodeEntity
-import com.epod.podcasts.data.ParsedShowNotes
-import com.epod.podcasts.data.PodcastDetailData
-import com.epod.podcasts.data.PodcastDetailEpisode
-import com.epod.podcasts.data.QueueCandidate
-import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.data.SyncCoordinator
-import com.epod.podcasts.data.parsePublishedEpochMs
-import com.epod.podcasts.data.toQueueCandidate
 import com.epod.podcasts.playback.PlaybackState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -33,6 +21,18 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.epod.podcasts.data.db.ChapterEntity
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.PodcastDetailData
+import com.epod.podcasts.data.db.PodcastDetailEpisode
+import com.epod.podcasts.data.db.QueueCandidate
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.db.parsePublishedEpochMs
+import com.epod.podcasts.data.db.toQueueCandidate
+import com.epod.podcasts.data.media.ChapterExtractor
+import com.epod.podcasts.data.media.EpisodeNotesTarget
+import com.epod.podcasts.data.media.ParsedShowNotes
+import com.epod.podcasts.data.sync.SyncCoordinator
 
 /**
  * Owns PodcastDetail & EpisodeDetail state slices, SWR loading, sort preferences,

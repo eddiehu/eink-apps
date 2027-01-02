@@ -1,16 +1,16 @@
 package com.epod.podcasts.ui.components
 
 import com.epod.podcasts.api.EpisodePlayingStatus
-import com.epod.podcasts.data.DownloadStatus
-import com.epod.podcasts.data.FeedEpisodeEntity
-import com.epod.podcasts.data.PodcastDetailEpisode
-import com.epod.podcasts.data.QueuedEpisodeEntity
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.roundToInt
+import com.epod.podcasts.data.db.DownloadStatus
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.PodcastDetailEpisode
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
 
 /**
  * Pure formatting and layout-pagination math shared between Compose screens and JVM unit tests.

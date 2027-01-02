@@ -1,4 +1,4 @@
-package com.epod.podcasts.data
+package com.epod.podcasts.data.media
 
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets

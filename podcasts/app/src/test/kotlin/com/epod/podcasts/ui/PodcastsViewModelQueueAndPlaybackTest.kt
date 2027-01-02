@@ -12,10 +12,6 @@ import com.epod.podcasts.api.ShowNotesPodcastDto
 import com.epod.podcasts.api.ShowNotesResponse
 import com.epod.podcasts.api.UpNextSyncResult
 import com.epod.podcasts.api.UserPodcastEpisodeDto
-import com.epod.podcasts.data.ChapterEntity
-import com.epod.podcasts.data.ChapterSource
-import com.epod.podcasts.data.DownloadStatus
-import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.shouldPollPlaybackPosition
 import com.epod.podcasts.testutil.InMemoryAppPreferences
@@ -40,6 +36,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.epod.podcasts.data.db.ChapterEntity
+import com.epod.podcasts.data.db.ChapterSource
+import com.epod.podcasts.data.db.DownloadStatus
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PodcastsViewModelQueueAndPlaybackTest {

@@ -65,13 +65,13 @@ import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
-import com.epod.podcasts.data.PodcastDetailData
-import com.epod.podcasts.data.PodcastDetailEpisode
-import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.ui.PodcastDetailUiState
 import com.epod.podcasts.ui.components.EInkFormatters
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import com.epod.podcasts.data.db.PodcastDetailData
+import com.epod.podcasts.data.db.PodcastDetailEpisode
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
 
 internal data class PodcastDetailPaginationPlan(
     val page1Rows: Int,

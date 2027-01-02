@@ -9,13 +9,13 @@ Shared composite Android library included by `reader/`, `podcasts/`, and `camera
 - `storage/`: Safe filename hashing/atomic writes, LRU cache, and persisted appearance prefs (`SafeKey`, `BoundedMemoryCache`, `EInkAppearancePreferences`).
 - `system/`: Base `EInkApplication`, bootstrap prewarm, deferred launcher icon aliases, Mudita display-mode IPC, network state, cutout probing, and startup diagnostics (`LauncherIconManager`, `MuditaDisplayModeController`, `NetworkMonitor`, `DisplayCutoutDetector`).
 - `ui/theme/`: Strict E-Ink vs Tonal theme tokens, typography builder, and bootstrap splash (`EInkTheme`, `StrictEInkStyle`, `TonalNonEInkStyle`).
-- `ui/font/`: 14 bundled + user SAF custom fonts, OpenType `wght`/`wdth` sniffer, and Compose typeface cache (`EInkFontCatalog`, `EInkFontTypefaceResolver`, `OpenTypeTableSniffer`, `CustomFontStore`).
+- `ui/font/`: 14 bundled + user SAF custom fonts, OpenType `wght`/`wdth` sniffer, Compose typeface cache, slot/axis resolver, and Android platform `Typeface` selector (`EInkFontCatalog`, `EInkFontTypefaceResolver`, `EInkFontSlotResolver`, `EInkAndroidTypefaceResolver`, `OpenTypeTableSniffer`, `CustomFontStore`).
 - `ui/components/` (flat `package com.epod.eink.ui.components`):
-  - `ui/components/chrome/`: Bars, buttons, Canvas glyphs, bottom tab bar, collapsible chrome, responsive padding, cutout overlay, and Kompakt preview container (`EInkChromeAndButtons`, `EInkSystemBindings`, `EInkIcons`, `KompaktPreview`).
+  - `ui/components/chrome/`: Shared root shell frame, bars, buttons, Canvas glyphs, bottom tab bar, collapsible chrome, responsive padding, cutout overlay, and Kompakt preview container (`EInkAppShellFrame`, `EInkChromeAndButtons`, `EInkSystemBindings`, `EInkIcons`, `KompaktPreview`).
   - `ui/components/input/`: Click/gesture modifiers, static-cursor text field, seek bar, switches, inline/swipe action rows (`EInkGesturesAndModifiers`, `EInkTextField`, `EInkInlineActionRow`, `EInkSwipeActionRow`).
   - `ui/components/paging/`: Height-measured paged lists and E-Ink/Tonal scrollable wrappers (`EInkPagedContainer`, `InstantPageFlipContainer`, `EInkScrollable`).
   - `ui/components/navigation/`: Route-active push stack and animated overlays/toasts (`EInkPushNavigationHost`, `LocalEInkRouteActive`, `EInkAnimatedOverlay`).
-  - `ui/components/settings/`: Shared settings/appearance/font-picker/dev-settings screens and route host (`EInkSettingsScaffold`, `EInkSettingsRoutes`, `EInkUiFontPickerScreen`, `EInkCompactFontPickerSheet`, `EInkDevSettingsScreen`).
+  - `ui/components/settings/`: Shared settings/appearance/font-picker/dev-settings screens, grouped font list, axis controls, and route host (`EInkSettingsScaffold`, `EInkSettingsRoutes`, `EInkUiFontPickerScreen`, `EInkCompactFontPickerSheet`, `EInkFontPickerList`, `EInkFontPickerAxisControls`, `EInkDevSettingsScreen`).
 - `res/font/`: 28 `.ttf` font assets across 14 families.
 - `test-sqlite/`, `test-shared/`, `test/`: JDBC SQLite helper, shared Compose/bitmap/network test fixtures, unit tests, and Roborazzi matrix (`CoreEInkScreenshotTest`).
 

@@ -3,17 +3,17 @@
 Pocket Casts Up Next queue player depending on `:core-eink` (`core-eink/AGENTS.md`) and `:core-common` (`core-common/AGENTS.md`).
 
 ## Map (`podcasts/app/src/main/kotlin/com/epod/podcasts/`)
-- Root: `PodcastsApplication`, `AppContainer` (DI + async prewarm), `MainActivity` (root shell & polling cadence), `baseline-prof.txt`.
+- Root: `PodcastsApplication`, `AppContainer` (DI + async prewarm), `MainActivity` (activity lifecycle & splash), `PodcastsAppShell` (`EInkAppShellFrame` host, polling cadence, deduplicated `PodcastsSettingsRouteContent`), `baseline-prof.txt`.
 - `api/`: Encrypted Pocket Casts auth store, bearer/refresh interceptor & authenticator, API client/models, and strict public-HTTPS transport guard (`AuthStore`, `PocketCastsApiClient`, `PodcastsTransportGuardInterceptor`).
-- `data/db/`: Room v5 schema, entities, local store, and app preferences (`PodcastsDatabase`, `PodcastLocalStore`, `AppPreferences`).
-- `data/sync/`: Sync orchestration, Up Next reconciliation, feed sync & keyset SQLite backfill, and catalog models (`SyncCoordinator`, `UpNextReconciler`, `PodcastFeedSyncHelper`, `FeedBackfillHelper`).
-- `data/media/`: Offline episode downloader, 3-tier chapter extraction (JSON / ID3 / MP4 / HTML), show-notes parser, and monochrome artwork repo (`EpisodeDownloadManager`, `ChapterExtractor`, `ShowNotesParser`, `MonochromeArtworkRepository`).
-- `playback/`: Media3 foreground service, audio player controller, ExoPlayer adapter, speech audio-focus manager, guarded OkHttp stream source, and battery helper (`PlaybackService`, `PlayerController`, `OkHttpStreamDataSource`).
-- `ui/`: `PodcastsViewModel`, UI models, show detail controller, and Now Playing artwork coordinator (`PodcastsViewModel`, `PodcastDetailController`).
+- `data/db/` (`package com.epod.podcasts.data.db`): Room v5 schema, entities, local store, and app preferences (`PodcastsDatabase`, `PodcastLocalStore`, `AppPreferences`).
+- `data/sync/` (`package com.epod.podcasts.data.sync`): Sync facade, show-detail RAM/SQLite SWR cache delegate, queue mutation delegate, Up Next reconciliation, feed sync & keyset SQLite backfill (`SyncCoordinator`, `PodcastDetailCacheDelegate`, `PodcastQueueMutationDelegate`, `UpNextReconciler`, `PodcastFeedSyncHelper`, `FeedBackfillHelper`).
+- `data/media/` (`package com.epod.podcasts.data.media`): Offline episode downloader, 3-tier chapter extraction (JSON / ID3 / MP4 / HTML), show-notes parser, and monochrome artwork repo (`EpisodeDownloadManager`, `ChapterExtractor`, `ShowNotesParser`, `MonochromeArtworkRepository`).
+- `playback/`: Media3 foreground service, playback contract, media-prep/upgrade helper, audio player controller, ExoPlayer adapter, speech audio-focus manager, guarded OkHttp stream source, and battery helper (`PlaybackService`, `PlayerControllerContract`, `PlaybackMediaPreparationHelper`, `PlayerController`, `OkHttpStreamDataSource`).
+- `ui/`: `PodcastsViewModel`, navigation coordinator, queue mutation helper, UI models, show detail controller, and Now Playing artwork coordinator (`PodcastsViewModel`, `PodcastsNavigationCoordinator`, `PodcastsQueueMutationHelper`, `PodcastDetailController`).
 - `ui/components/`: Duration/date formatters and artwork tint extraction (`EInkFormatters`, `ArtworkTintExtractor`).
-- `ui/screens/queue/`: Queue scaffold, `Podcasts`/`Feed`/`Up Next` tab bodies, drag-reorder, grid/list rows, and sort/view sheet (`QueueScreen`, `QueueTabBodies`, `UpNextDragReorder`, `PagedEpisodeSlotList`).
-- `ui/screens/player/`: Now Playing screen, expandable Tonal sheet / E-Ink host, pinned bar, chapters, and description views (`PodcastPlayerSheet`, `NowPlayingScreen`, `ChaptersScreen`, `DescriptionScreen`).
-- `ui/screens/detail/`: Podcast show detail and episode detail screens (`PodcastDetailScreen`, `EpisodeDetailScreen`).
+- `ui/screens/queue/`: Queue scaffold (`QueueScreenState`/`QueueScreenActions`), top bar/bottom chrome/sort sheet, `Podcasts`/`Feed`/`Up Next` tab bodies, drag-reorder, grid/list rows, and sort/view sheet (`QueueScreen`, `QueueTopBarAndSheets`, `QueueTabBodies`, `UpNextDragReorder`, `PagedEpisodeSlotList`).
+- `ui/screens/player/`: Now Playing screen, transport/seek/top-bar controls, expandable Tonal sheet / E-Ink host, pinned bar, chapters, and description views (`PodcastPlayerSheet`, `NowPlayingScreen`, `NowPlayingTransportAndSeek`, `ChaptersScreen`, `DescriptionScreen`).
+- `ui/screens/detail/`: Podcast show detail and episode detail screens + paged E-Ink body (`PodcastDetailScreen`, `EpisodeDetailScreen`, `EpisodeDetailPagedBody`).
 - `ui/screens/settings/`: Login and settings screens (`LoginScreen`, `SettingsScreen`).
 - `test/`: Unit, SQLite, Robolectric Compose UI, and Roborazzi tests (`PodcastsKompaktScreenshotTest`).
 

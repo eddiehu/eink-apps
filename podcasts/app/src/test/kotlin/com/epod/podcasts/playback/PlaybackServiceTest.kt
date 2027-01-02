@@ -26,7 +26,6 @@ import androidx.media3.session.MediaSessionService
 import androidx.test.core.app.ApplicationProvider
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
-import com.epod.podcasts.data.MonochromeArtworkRepository
 import com.epod.podcasts.testutil.FakeMediaPlayerAdapter
 import com.epod.podcasts.testutil.InMemoryAuthStore
 import com.epod.podcasts.testutil.createSyncCoordinatorHarness
@@ -63,6 +62,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import com.epod.podcasts.data.media.MonochromeArtworkRepository
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)

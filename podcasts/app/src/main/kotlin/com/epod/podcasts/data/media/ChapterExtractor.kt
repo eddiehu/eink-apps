@@ -1,4 +1,4 @@
-package com.epod.podcasts.data
+package com.epod.podcasts.data.media
 
 import com.epod.eink.storage.BoundedMemoryCache
 import com.epod.podcasts.api.PocketCastsApi
@@ -16,6 +16,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.epod.podcasts.data.db.ChapterEntity
+import com.epod.podcasts.data.db.ChapterSource
+import com.epod.podcasts.data.db.PodcastLocalStore
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
 
 data class EpisodeNotesTarget(
     val episodeUuid: String,

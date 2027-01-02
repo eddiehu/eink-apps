@@ -3,7 +3,6 @@ package com.epod.podcasts.api
 import com.epod.common.BoundedInputStream
 import com.epod.common.BoundedResponseReader
 import com.epod.common.redactUrlForError as sharedRedactUrlForError
-import com.epod.podcasts.data.ChapterTextDecoding
 import java.io.IOException
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
@@ -29,6 +28,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody
+import com.epod.podcasts.data.media.ChapterTextDecoding
 
 sealed interface ConditionalFetchResult<out T> {
     data class Modified<out T>(

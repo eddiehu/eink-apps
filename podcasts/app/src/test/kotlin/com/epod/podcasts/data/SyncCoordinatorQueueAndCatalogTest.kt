@@ -38,6 +38,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.podcasts.data.db.ChapterEntity
+import com.epod.podcasts.data.db.ChapterSource
+import com.epod.podcasts.data.db.OutboxActionType
+import com.epod.podcasts.data.db.PodcastCatalogEntity
+import com.epod.podcasts.data.db.PodcastLocalStore
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.db.SubscribedPodcastEntity
+import com.epod.podcasts.data.db.SyncOutboxEntity
+import com.epod.podcasts.data.media.EpisodeDownloadController
+import com.epod.podcasts.data.media.MonochromeArtworkRepository
+import com.epod.podcasts.data.sync.PlaybackSyncBridge
+import com.epod.podcasts.data.sync.SyncStatus
+import com.epod.podcasts.data.sync.UpNextReconciler
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SyncCoordinatorQueueAndCatalogTest {

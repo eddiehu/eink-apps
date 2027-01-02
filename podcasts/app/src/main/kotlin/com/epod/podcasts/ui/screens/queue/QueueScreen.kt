@@ -2,22 +2,17 @@ package com.epod.podcasts.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -29,27 +24,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkBottomTabBar
 import com.epod.eink.ui.components.EInkBottomTabItem
-import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
-import com.epod.eink.ui.components.EInkFloatingNavPill
-import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkInlineActionState
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.EInkToastHost
-import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.EInkTopRefreshBar
 import com.epod.eink.ui.components.FeedGlyph
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.PodcastsGlyph
-import com.epod.eink.ui.components.SettingsGearGlyph
-import com.epod.eink.ui.components.SlidersGlyph
 import com.epod.eink.ui.components.UpNextQueueGlyph
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.isExposingTopContentPadding
@@ -59,17 +45,70 @@ import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.components.shouldUseFloatingBottomNavPill
 import com.epod.eink.ui.theme.EInkTheme
-import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
-import com.epod.podcasts.data.FeedEpisodeEntity
-import com.epod.podcasts.data.PodcastsLayoutMode
-import com.epod.podcasts.data.PodcastsSortOrder
-import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.data.SubscribedPodcastEntity
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.PodcastsLayoutMode
+import com.epod.podcasts.data.db.PodcastsSortOrder
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.db.SubscribedPodcastEntity
 import com.epod.podcasts.ui.PodcastsHomeTab
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+
+@Immutable
+data class QueueScreenState(
+    val queue: List<QueuedEpisodeEntity>,
+    val nowPlayingTitle: String,
+    val isPlaying: Boolean,
+    val selectedTab: PodcastsHomeTab = PodcastsHomeTab.UP_NEXT,
+    val feedEpisodes: List<FeedEpisodeEntity> = emptyList(),
+    val isFeedLoading: Boolean = false,
+    val isFeedLoadingMore: Boolean = false,
+    val canLoadMoreFeed: Boolean = false,
+    val feedBackfillError: String? = null,
+    val subscribedPodcasts: List<SubscribedPodcastEntity> = emptyList(),
+    val isPodcastsSyncing: Boolean = false,
+    val podcastsLayoutMode: PodcastsLayoutMode = PodcastsLayoutMode.GRID_3,
+    val podcastsSortOrder: PodcastsSortOrder = PodcastsSortOrder.ALPHABETICAL,
+    val podcastsShowTitles: Boolean = true,
+    val nonEInkMode: Boolean = false,
+    val isSyncing: Boolean = false,
+    val artworkBitmap: Bitmap? = null,
+    val nowPlayingPodcastTitle: String = "",
+    val playbackPositionMs: Long = 0L,
+    val playbackDurationMs: Long = 0L,
+    val nowEpochMsOverride: Long? = null,
+    val artworkVersion: Long = 0L,
+)
+
+@Immutable
+data class QueueScreenActions(
+    val onSyncNow: () -> Unit = {},
+    val onOpenSettings: () -> Unit = {},
+    val onEpisodeClicked: (QueuedEpisodeEntity) -> Unit = {},
+    val onOpenNowPlaying: () -> Unit = {},
+    val onTogglePlayPause: () -> Unit = {},
+    val onSelectTab: (PodcastsHomeTab) -> Unit = {},
+    val onPodcastClicked: (SubscribedPodcastEntity) -> Unit = {},
+    val onSetPodcastsLayoutMode: (PodcastsLayoutMode) -> Unit = {},
+    val onSetPodcastsSortOrder: (PodcastsSortOrder) -> Unit = {},
+    val onSetPodcastsShowTitles: (Boolean) -> Unit = {},
+    val onFeedEpisodeClicked: (FeedEpisodeEntity) -> Unit = {},
+    val onLoadMoreFeed: () -> Unit = {},
+    val onRetryLoadMoreFeed: () -> Unit = {},
+    val onPlayQueueEpisodeNow: (QueuedEpisodeEntity) -> Unit = {},
+    val onPlayFeedEpisodeNow: (FeedEpisodeEntity) -> Unit = {},
+    val onPlayFeedNext: (FeedEpisodeEntity) -> Unit = {},
+    val onPlayFeedLast: (FeedEpisodeEntity) -> Unit = {},
+    val onPlayUpNextNext: (QueuedEpisodeEntity) -> Unit = {},
+    val onPlayUpNextLast: (QueuedEpisodeEntity) -> Unit = {},
+    val onRemoveFromUpNext: (QueuedEpisodeEntity) -> Unit = {},
+    val onMoveUpNextEpisodeBy: (QueuedEpisodeEntity, Int) -> Unit = { _, _ -> },
+    val onReorderUpNext: (orderedTailUuids: List<String>, expectedHeadUuid: String?) -> Unit = { _, _ -> },
+    val cachedThumbnailLookup: (String) -> Bitmap? = { null },
+    val thumbnailLoader: suspend (String, String?) -> Bitmap? = { _, _ -> null },
+)
 
 internal fun shouldUseExpandedMiniPlayerBar(
     maxWidthDp: Float,
@@ -95,54 +134,10 @@ internal fun shouldUseSideBySideBottomPills(
 
 @Composable
 fun QueueScreen(
-    queue: List<QueuedEpisodeEntity>,
-    nowPlayingTitle: String,
-    isPlaying: Boolean,
-    selectedTab: PodcastsHomeTab = PodcastsHomeTab.UP_NEXT,
-    feedEpisodes: List<FeedEpisodeEntity> = emptyList(),
-    isFeedLoading: Boolean = false,
-    isFeedLoadingMore: Boolean = false,
-    canLoadMoreFeed: Boolean = false,
-    feedBackfillError: String? = null,
-    subscribedPodcasts: List<SubscribedPodcastEntity> = emptyList(),
-    isPodcastsSyncing: Boolean = false,
-    podcastsLayoutMode: PodcastsLayoutMode = PodcastsLayoutMode.GRID_3,
-    podcastsSortOrder: PodcastsSortOrder = PodcastsSortOrder.ALPHABETICAL,
-    podcastsShowTitles: Boolean = true,
-    nonEInkMode: Boolean = false,
-    isSyncing: Boolean = false,
-    artworkBitmap: Bitmap? = null,
-    nowPlayingPodcastTitle: String = "",
-    playbackPositionMs: Long = 0L,
-    playbackDurationMs: Long = 0L,
-    nowEpochMsOverride: Long? = null,
-    actionToastEvents: Flow<String> = emptyFlow(),
-    cachedThumbnailLookup: (String) -> Bitmap? = { null },
-    thumbnailLoader: suspend (String, String?) -> Bitmap? = { _, _ -> null },
-    artworkVersion: Long = 0L,
-    onSelectTab: (PodcastsHomeTab) -> Unit = {},
-    onSyncNow: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onPodcastClicked: (SubscribedPodcastEntity) -> Unit = {},
-    onSetPodcastsLayoutMode: (PodcastsLayoutMode) -> Unit = {},
-    onSetPodcastsSortOrder: (PodcastsSortOrder) -> Unit = {},
-    onSetPodcastsShowTitles: (Boolean) -> Unit = {},
-    onEpisodeClicked: (QueuedEpisodeEntity) -> Unit,
-    onFeedEpisodeClicked: (FeedEpisodeEntity) -> Unit = {},
-    onLoadMoreFeed: () -> Unit = {},
-    onRetryLoadMoreFeed: () -> Unit = {},
-    onPlayQueueEpisodeNow: (QueuedEpisodeEntity) -> Unit = {},
-    onPlayFeedEpisodeNow: (FeedEpisodeEntity) -> Unit = {},
-    onPlayFeedNext: (FeedEpisodeEntity) -> Unit = {},
-    onPlayFeedLast: (FeedEpisodeEntity) -> Unit = {},
-    onPlayUpNextNext: (QueuedEpisodeEntity) -> Unit = {},
-    onPlayUpNextLast: (QueuedEpisodeEntity) -> Unit = {},
-    onRemoveFromUpNext: (QueuedEpisodeEntity) -> Unit = {},
-    onMoveUpNextEpisodeBy: (QueuedEpisodeEntity, Int) -> Unit = { _, _ -> },
-    onReorderUpNext: (orderedTailUuids: List<String>, expectedHeadUuid: String?) -> Unit = { _, _ -> },
-    onOpenNowPlaying: () -> Unit,
-    onTogglePlayPause: () -> Unit,
+    state: QueueScreenState,
+    actions: QueueScreenActions,
     modifier: Modifier = Modifier,
+    actionToastEvents: Flow<String> = emptyFlow(),
     appliedHorizontalCutoutDp: Dp = 0.dp,
     inlineActionState: EInkInlineActionState = rememberEInkInlineActionState(),
     pinnedBarModifier: Modifier = Modifier,
@@ -160,9 +155,9 @@ fun QueueScreen(
     var queueRowsPerPage by remember { mutableIntStateOf(5) }
     val toastState = rememberActionToastMessage(actionToastEvents)
 
-    val nowPlaying = queue.firstOrNull()
-    val upNextEpisodes = remember(queue) { if (queue.size > 1) queue.drop(1) else emptyList() }
-    val queuedByUuid = remember(queue) { queue.associateBy { it.uuid } }
+    val nowPlaying = state.queue.firstOrNull()
+    val upNextEpisodes = remember(state.queue) { if (state.queue.size > 1) state.queue.drop(1) else emptyList() }
+    val queuedByUuid = remember(state.queue) { state.queue.associateBy { it.uuid } }
     val tabs = remember {
         listOf(
             EInkBottomTabItem(
@@ -184,21 +179,17 @@ fun QueueScreen(
     }
 
     LaunchedEffect(showSortSheet) {
-        if (!showSortSheet) {
-            pickerState.dismiss()
-        }
+        if (!showSortSheet) pickerState.dismiss()
     }
-    LaunchedEffect(selectedTab) {
+    LaunchedEffect(state.selectedTab) {
         inlineActionState.dismiss()
-        if (selectedTab != PodcastsHomeTab.PODCASTS) {
-            showSortSheet = false
-        }
+        if (state.selectedTab != PodcastsHomeTab.PODCASTS) showSortSheet = false
     }
-    LaunchedEffect(podcastsLayoutMode, podcastsSortOrder, podcastsShowTitles) {
+    LaunchedEffect(state.podcastsLayoutMode, state.podcastsSortOrder, state.podcastsShowTitles) {
         podcastsPage = 0
     }
-    LaunchedEffect(subscribedPodcasts.isEmpty()) {
-        if (subscribedPodcasts.isEmpty()) {
+    LaunchedEffect(state.subscribedPodcasts.isEmpty()) {
+        if (state.subscribedPodcasts.isEmpty()) {
             podcastsTotalPages = 1
             podcastsPage = 0
         }
@@ -209,15 +200,15 @@ fun QueueScreen(
             queuePage = 0
         }
     }
-    LaunchedEffect(feedEpisodes.isEmpty()) {
-        if (feedEpisodes.isEmpty()) {
+    LaunchedEffect(state.feedEpisodes.isEmpty()) {
+        if (state.feedEpisodes.isEmpty()) {
             feedTotalPages = 1
             feedPage = 0
         }
     }
-    LaunchedEffect(nonEInkMode, selectedTab, feedBackfillError) {
-        if (!nonEInkMode && selectedTab == PodcastsHomeTab.FEED && !feedBackfillError.isNullOrBlank()) {
-            toastState.show(feedBackfillError)
+    LaunchedEffect(state.nonEInkMode, state.selectedTab, state.feedBackfillError) {
+        if (!state.nonEInkMode && state.selectedTab == PodcastsHomeTab.FEED && !state.feedBackfillError.isNullOrBlank()) {
+            toastState.show(state.feedBackfillError)
         }
     }
 
@@ -226,26 +217,24 @@ fun QueueScreen(
     val feedListState = rememberLazyListState()
     val queueListState = rememberLazyListState()
 
-    val activeListNotEmpty = when (selectedTab) {
-        PodcastsHomeTab.PODCASTS -> subscribedPodcasts.isNotEmpty()
-        PodcastsHomeTab.FEED -> feedEpisodes.isNotEmpty()
+    val activeListNotEmpty = when (state.selectedTab) {
+        PodcastsHomeTab.PODCASTS -> state.subscribedPodcasts.isNotEmpty()
+        PodcastsHomeTab.FEED -> state.feedEpisodes.isNotEmpty()
         PodcastsHomeTab.UP_NEXT -> nowPlaying != null && upNextEpisodes.isNotEmpty()
     }
-    val useScrollableList = nonEInkMode && activeListNotEmpty
-    val isPodcastsGridActive = selectedTab == PodcastsHomeTab.PODCASTS && podcastsLayoutMode != PodcastsLayoutMode.LIST
-    val activeListState: LazyListState = when (selectedTab) {
+    val useScrollableList = state.nonEInkMode && activeListNotEmpty
+    val isPodcastsGridActive = state.selectedTab == PodcastsHomeTab.PODCASTS && state.podcastsLayoutMode != PodcastsLayoutMode.LIST
+    val activeListState: LazyListState = when (state.selectedTab) {
         PodcastsHomeTab.PODCASTS -> podcastsListState
         PodcastsHomeTab.FEED -> feedListState
         PodcastsHomeTab.UP_NEXT -> queueListState
     }
     val canScroll = remember(activeListState, podcastsGridState, isPodcastsGridActive, useScrollableList) {
         derivedStateOf {
-            if (!useScrollableList) {
-                false
-            } else if (isPodcastsGridActive) {
-                podcastsGridState.canScrollForward || podcastsGridState.canScrollBackward
-            } else {
-                activeListState.canScrollForward || activeListState.canScrollBackward
+            when {
+                !useScrollableList -> false
+                isPodcastsGridActive -> podcastsGridState.canScrollForward || podcastsGridState.canScrollBackward
+                else -> activeListState.canScrollForward || activeListState.canScrollBackward
             }
         }
     }.value
@@ -263,39 +252,37 @@ fun QueueScreen(
         lockExpanded = inlineActionState.isAnyActive,
         canScroll = canScroll,
         isNearTop = { activeIsNearTopState.value },
-        resetKey = Triple(selectedTab, !activeListNotEmpty, podcastsLayoutMode),
+        resetKey = Triple(state.selectedTab, !activeListNotEmpty, state.podcastsLayoutMode),
     )
 
-    val activePage = when (selectedTab) {
+    val activePage = when (state.selectedTab) {
         PodcastsHomeTab.PODCASTS -> podcastsPage
         PodcastsHomeTab.FEED -> feedPage
         PodcastsHomeTab.UP_NEXT -> queuePage
     }
-    val activeTotalPages = when (selectedTab) {
+    val activeTotalPages = when (state.selectedTab) {
         PodcastsHomeTab.PODCASTS -> podcastsTotalPages
         PodcastsHomeTab.FEED -> feedTotalPages
         PodcastsHomeTab.UP_NEXT -> queueTotalPages
     }
     val activeSafePage = activePage.coerceIn(0, (activeTotalPages - 1).coerceAtLeast(0))
 
-    val feedUuids = remember(feedEpisodes) { feedEpisodes.mapTo(HashSet(feedEpisodes.size)) { it.uuid } }
+    val feedUuids = remember(state.feedEpisodes) { state.feedEpisodes.mapTo(HashSet(state.feedEpisodes.size)) { it.uuid } }
     val upNextUuids = remember(upNextEpisodes) { upNextEpisodes.mapTo(HashSet(upNextEpisodes.size)) { it.uuid } }
-    val activeTabItemKeys = when (selectedTab) {
+    val activeTabItemKeys = when (state.selectedTab) {
         PodcastsHomeTab.PODCASTS -> emptySet()
         PodcastsHomeTab.FEED -> feedUuids
         PodcastsHomeTab.UP_NEXT -> upNextUuids
     }
 
     // Keep open inline strip following its episode across pages when reordered via +/-1
-    LaunchedEffect(selectedTab, upNextEpisodes, queueRowsPerPage, nonEInkMode) {
-        if (selectedTab != PodcastsHomeTab.UP_NEXT || nonEInkMode) return@LaunchedEffect
+    LaunchedEffect(state.selectedTab, upNextEpisodes, queueRowsPerPage, state.nonEInkMode) {
+        if (state.selectedTab != PodcastsHomeTab.UP_NEXT || state.nonEInkMode) return@LaunchedEffect
         val activeUuid = inlineActionState.activeKey as? String ?: return@LaunchedEffect
         val activeIdx = upNextEpisodes.indexOfFirst { it.uuid == activeUuid }
         if (activeIdx >= 0) {
             val targetPage = activeIdx / queueRowsPerPage.coerceAtLeast(1)
-            if (targetPage != queuePage) {
-                queuePage = targetPage
-            }
+            if (targetPage != queuePage) queuePage = targetPage
         }
     }
 
@@ -303,12 +290,10 @@ fun QueueScreen(
         snapshotFlow { activeListState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { scrolling ->
-                if (scrolling) {
-                    inlineActionState.dismiss()
-                }
+                if (scrolling) inlineActionState.dismiss()
             }
     }
-    LaunchedEffect(selectedTab, activeTabItemKeys) {
+    LaunchedEffect(state.selectedTab, activeTabItemKeys) {
         val activeKey = inlineActionState.activeKey
         if (activeKey != null && activeKey !in activeTabItemKeys) {
             inlineActionState.dismiss()
@@ -318,8 +303,8 @@ fun QueueScreen(
     val dragState = rememberUpNextDragReorderState(
         nowPlayingUuid = nowPlaying?.uuid,
         upNextEpisodes = upNextEpisodes,
-        nonEInkMode = nonEInkMode,
-        selectedTab = selectedTab,
+        nonEInkMode = state.nonEInkMode,
+        selectedTab = state.selectedTab,
         queueListState = queueListState,
     )
 
@@ -357,7 +342,6 @@ fun QueueScreen(
                 maxHeightDp = maxHeight.value,
                 isKompaktPreview = isKompaktPreview,
             )
-
             val useFloatingNavPill = shouldUseFloatingBottomNavPill(
                 viewportWidthDp = viewportWidth.value,
                 isTonal = style.isTonal,
@@ -371,9 +355,7 @@ fun QueueScreen(
             )
             val floatingPinnedBar = style.isTonal && nowPlaying != null && !useSideBySideBottomPills
 
-            Column(
-                modifier = Modifier.fillMaxSize(),
-            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
                 EInkCollapsibleChromeLayout(
                     overlayBars = useScrollableList,
                     collapseFraction = { barCollapseState.collapseFraction },
@@ -385,44 +367,24 @@ fun QueueScreen(
                     bottomBar = when {
                         useSideBySideBottomPills && nowPlaying != null -> {
                             {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .widthIn(max = 680.dp)
-                                            .fillMaxWidth()
-                                            .padding(horizontal = rowHorizPadDp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        EInkFloatingNavPill(
-                                            tabs = tabs,
-                                            selectedKey = selectedTab,
-                                            onSelectTab = { tab ->
-                                                inlineActionState.dismiss()
-                                                onSelectTab(tab)
-                                            },
-                                        )
-                                        PinnedNowPlayingBar(
-                                            episodeTitle = nowPlayingTitle.ifBlank { nowPlaying.title },
-                                            podcastTitle = nowPlayingPodcastTitle.ifBlank { nowPlaying.podcastTitle },
-                                            artworkBitmap = artworkBitmap,
-                                            playbackPositionMs = playbackPositionMs,
-                                            playbackDurationMs = playbackDurationMs,
-                                            isPlaying = isPlaying,
-                                            expanded = expandedMiniPlayerBar,
-                                            horizontalPadding = rowHorizPadDp,
-                                            onOpenNowPlaying = onOpenNowPlaying,
-                                            onTogglePlayPause = onTogglePlayPause,
-                                            compactPillSideBySide = true,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .then(pinnedBarModifier),
-                                        )
-                                    }
-                                }
+                                QueueSideBySideBottomPills(
+                                    tabs = tabs,
+                                    selectedTab = state.selectedTab,
+                                    nowPlaying = nowPlaying,
+                                    nowPlayingTitle = state.nowPlayingTitle,
+                                    nowPlayingPodcastTitle = state.nowPlayingPodcastTitle,
+                                    artworkBitmap = state.artworkBitmap,
+                                    playbackPositionMs = state.playbackPositionMs,
+                                    playbackDurationMs = state.playbackDurationMs,
+                                    isPlaying = state.isPlaying,
+                                    expandedMiniPlayerBar = expandedMiniPlayerBar,
+                                    rowHorizPadDp = rowHorizPadDp,
+                                    inlineActionState = inlineActionState,
+                                    pinnedBarModifier = pinnedBarModifier,
+                                    onSelectTab = actions.onSelectTab,
+                                    onOpenNowPlaying = actions.onOpenNowPlaying,
+                                    onTogglePlayPause = actions.onTogglePlayPause,
+                                )
                             }
                         }
 
@@ -430,10 +392,10 @@ fun QueueScreen(
                             {
                                 EInkBottomTabBar(
                                     tabs = tabs,
-                                    selectedKey = selectedTab,
+                                    selectedKey = state.selectedTab,
                                     onSelectTab = { tab ->
                                         inlineActionState.dismiss()
-                                        onSelectTab(tab)
+                                        actions.onSelectTab(tab)
                                     },
                                     viewportWidthDp = viewportWidth,
                                 )
@@ -443,16 +405,16 @@ fun QueueScreen(
                         floatingPinnedBar && nowPlaying != null -> {
                             {
                                 PinnedNowPlayingBar(
-                                    episodeTitle = nowPlayingTitle.ifBlank { nowPlaying.title },
-                                    podcastTitle = nowPlayingPodcastTitle.ifBlank { nowPlaying.podcastTitle },
-                                    artworkBitmap = artworkBitmap,
-                                    playbackPositionMs = playbackPositionMs,
-                                    playbackDurationMs = playbackDurationMs,
-                                    isPlaying = isPlaying,
+                                    episodeTitle = state.nowPlayingTitle.ifBlank { nowPlaying.title },
+                                    podcastTitle = state.nowPlayingPodcastTitle.ifBlank { nowPlaying.podcastTitle },
+                                    artworkBitmap = state.artworkBitmap,
+                                    playbackPositionMs = state.playbackPositionMs,
+                                    playbackDurationMs = state.playbackDurationMs,
+                                    isPlaying = state.isPlaying,
                                     expanded = expandedMiniPlayerBar,
                                     horizontalPadding = rowHorizPadDp,
-                                    onOpenNowPlaying = onOpenNowPlaying,
-                                    onTogglePlayPause = onTogglePlayPause,
+                                    onOpenNowPlaying = actions.onOpenNowPlaying,
+                                    onTogglePlayPause = actions.onTogglePlayPause,
                                     modifier = pinnedBarModifier,
                                 )
                             }
@@ -461,90 +423,25 @@ fun QueueScreen(
                         else -> null
                     },
                     topBar = {
-                        val headerText = when (selectedTab) {
-                            PodcastsHomeTab.PODCASTS -> "Podcasts (${subscribedPodcasts.size})"
-                            PodcastsHomeTab.FEED -> "Feed"
-                            PodcastsHomeTab.UP_NEXT -> "Up Next (${upNextEpisodes.size})"
-                        }
-                        EInkTopBar(
-                            horizontalPadding = topBarHorizPadDp,
-                            leftContent = {
-                                BasicText(
-                                    text = headerText,
-                                    style = EInkTypography.headerTitle.copy(
-                                        color = colors.ink,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(start = 2.dp),
-                                )
-                            },
-                            rightContent = {
-                                if (selectedTab == PodcastsHomeTab.PODCASTS) {
-                                    EInkIconButton(
-                                        contentDescription = "Podcasts View & Sort",
-                                        onClick = { showSortSheet = true },
-                                        buttonSize = 32.dp,
-                                        modifier = Modifier.size(32.dp),
-                                    ) { fgColor ->
-                                        SlidersGlyph(
-                                            color = fgColor,
-                                            modifier = Modifier.size(17.dp),
-                                        )
-                                    }
-                                }
-                                if (!nonEInkMode && activeListNotEmpty && activeTotalPages > 1) {
-                                    val isFeedTab = selectedTab == PodcastsHomeTab.FEED
-                                    val pageText = if (isFeedTab) {
-                                        "Page ${activeSafePage + 1}"
-                                    } else {
-                                        "${activeSafePage + 1} / $activeTotalPages"
-                                    }
-                                    val pageContentDesc = if (isFeedTab) {
-                                        if (activeSafePage > 0) {
-                                            "Page ${activeSafePage + 1}, tap to return to page 1"
-                                        } else {
-                                            "Page 1"
-                                        }
-                                    } else {
-                                        if (activeSafePage > 0) {
-                                            "Page ${activeSafePage + 1} of $activeTotalPages, tap to return to page 1"
-                                        } else {
-                                            "Page 1 of $activeTotalPages"
-                                        }
-                                    }
-                                    EInkButton(
-                                        text = pageText,
-                                        onClick = {
-                                            inlineActionState.dismiss()
-                                            when (selectedTab) {
-                                                PodcastsHomeTab.PODCASTS -> if (podcastsPage > 0) podcastsPage = 0
-                                                PodcastsHomeTab.FEED -> if (feedPage > 0) feedPage = 0
-                                                PodcastsHomeTab.UP_NEXT -> if (queuePage > 0) queuePage = 0
-                                            }
-                                        },
-                                        minHeight = 32.dp,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        contentDescription = pageContentDesc,
-                                        textStyle = EInkTypography.caption.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontFeatureSettings = "tnum",
-                                        ),
-                                    )
-                                }
-                                EInkIconButton(
-                                    contentDescription = "Settings",
-                                    onClick = onOpenSettings,
-                                    buttonSize = 32.dp,
-                                    modifier = Modifier.size(32.dp),
-                                ) { fgColor ->
-                                    SettingsGearGlyph(
-                                        color = fgColor,
-                                        modifier = Modifier.size(17.dp),
-                                    )
+                        QueueScreenTopBar(
+                            selectedTab = state.selectedTab,
+                            subscribedPodcastsCount = state.subscribedPodcasts.size,
+                            upNextCount = upNextEpisodes.size,
+                            nonEInkMode = state.nonEInkMode,
+                            activeListNotEmpty = activeListNotEmpty,
+                            activeSafePage = activeSafePage,
+                            activeTotalPages = activeTotalPages,
+                            topBarHorizPadDp = topBarHorizPadDp,
+                            onOpenSortSheet = { showSortSheet = true },
+                            onResetActivePageToFirst = {
+                                inlineActionState.dismiss()
+                                when (state.selectedTab) {
+                                    PodcastsHomeTab.PODCASTS -> if (podcastsPage > 0) podcastsPage = 0
+                                    PodcastsHomeTab.FEED -> if (feedPage > 0) feedPage = 0
+                                    PodcastsHomeTab.UP_NEXT -> if (queuePage > 0) queuePage = 0
                                 }
                             },
+                            onOpenSettings = actions.onOpenSettings,
                         )
                     },
                 ) { chromePadding, visibleTopBarBottomPx ->
@@ -557,26 +454,24 @@ fun QueueScreen(
                                     Modifier
                                 } else {
                                     Modifier.eInkVerticalSwipe(
-                                        onSwipeUp = if (nowPlaying != null && !animationsEnabled) onOpenNowPlaying else null,
+                                        onSwipeUp = if (nowPlaying != null && !animationsEnabled) actions.onOpenNowPlaying else null,
                                         onSwipeDown = {
-                                            if (!nonEInkMode) {
-                                                toastState.show("Refreshing…")
-                                            }
-                                            onSyncNow()
+                                            if (!state.nonEInkMode) toastState.show("Refreshing…")
+                                            actions.onSyncNow()
                                         },
                                     )
                                 },
                             ),
                     ) {
-                        val nowEpochMs = currentMinuteBucketEpochMs(nowEpochMsOverride)
-                        when (selectedTab) {
+                        val nowEpochMs = currentMinuteBucketEpochMs(state.nowEpochMsOverride)
+                        when (state.selectedTab) {
                             PodcastsHomeTab.PODCASTS -> {
                                 PodcastsGridTab(
-                                    podcasts = subscribedPodcasts,
-                                    layoutMode = podcastsLayoutMode,
-                                    showTitles = podcastsShowTitles,
-                                    nonEInkMode = nonEInkMode,
-                                    isRefreshing = isPodcastsSyncing || isSyncing,
+                                    podcasts = state.subscribedPodcasts,
+                                    layoutMode = state.podcastsLayoutMode,
+                                    showTitles = state.podcastsShowTitles,
+                                    nonEInkMode = state.nonEInkMode,
+                                    isRefreshing = state.isPodcastsSyncing || state.isSyncing,
                                     listState = podcastsListState,
                                     gridState = podcastsGridState,
                                     chromePadding = chromePadding,
@@ -585,23 +480,23 @@ fun QueueScreen(
                                     currentPage = podcastsPage,
                                     onPageChange = { podcastsPage = it },
                                     onTotalPagesChanged = { podcastsTotalPages = it },
-                                    onSyncNow = onSyncNow,
-                                    onPodcastClicked = onPodcastClicked,
-                                    cachedThumbnailLookup = cachedThumbnailLookup,
-                                    thumbnailLoader = thumbnailLoader,
-                                    artworkVersion = artworkVersion,
+                                    onSyncNow = actions.onSyncNow,
+                                    onPodcastClicked = actions.onPodcastClicked,
+                                    cachedThumbnailLookup = actions.cachedThumbnailLookup,
+                                    thumbnailLoader = actions.thumbnailLoader,
+                                    artworkVersion = state.artworkVersion,
                                 )
                             }
 
                             PodcastsHomeTab.FEED -> {
                                 QueueFeedTabBody(
-                                    feedEpisodes = feedEpisodes,
-                                    isFeedLoading = isFeedLoading,
-                                    isSyncing = isSyncing,
-                                    isFeedLoadingMore = isFeedLoadingMore,
-                                    canLoadMoreFeed = canLoadMoreFeed,
-                                    feedBackfillError = feedBackfillError,
-                                    nonEInkMode = nonEInkMode,
+                                    feedEpisodes = state.feedEpisodes,
+                                    isFeedLoading = state.isFeedLoading,
+                                    isSyncing = state.isSyncing,
+                                    isFeedLoadingMore = state.isFeedLoadingMore,
+                                    canLoadMoreFeed = state.canLoadMoreFeed,
+                                    feedBackfillError = state.feedBackfillError,
+                                    nonEInkMode = state.nonEInkMode,
                                     feedListState = feedListState,
                                     chromePadding = chromePadding,
                                     visibleTopBarBottomPx = visibleTopBarBottomPx,
@@ -614,16 +509,16 @@ fun QueueScreen(
                                     nowPlayingUuid = nowPlaying?.uuid,
                                     queuedByUuid = queuedByUuid,
                                     nowEpochMs = nowEpochMs,
-                                    cachedThumbnailLookup = cachedThumbnailLookup,
-                                    thumbnailLoader = thumbnailLoader,
-                                    artworkVersion = artworkVersion,
-                                    onSyncNow = onSyncNow,
-                                    onLoadMoreFeed = onLoadMoreFeed,
-                                    onRetryLoadMoreFeed = onRetryLoadMoreFeed,
-                                    onPlayFeedEpisodeNow = onPlayFeedEpisodeNow,
-                                    onPlayFeedNext = onPlayFeedNext,
-                                    onPlayFeedLast = onPlayFeedLast,
-                                    onFeedEpisodeClicked = onFeedEpisodeClicked,
+                                    cachedThumbnailLookup = actions.cachedThumbnailLookup,
+                                    thumbnailLoader = actions.thumbnailLoader,
+                                    artworkVersion = state.artworkVersion,
+                                    onSyncNow = actions.onSyncNow,
+                                    onLoadMoreFeed = actions.onLoadMoreFeed,
+                                    onRetryLoadMoreFeed = actions.onRetryLoadMoreFeed,
+                                    onPlayFeedEpisodeNow = actions.onPlayFeedEpisodeNow,
+                                    onPlayFeedNext = actions.onPlayFeedNext,
+                                    onPlayFeedLast = actions.onPlayFeedLast,
+                                    onFeedEpisodeClicked = actions.onFeedEpisodeClicked,
                                 )
                             }
 
@@ -632,11 +527,11 @@ fun QueueScreen(
                                     nowPlaying = nowPlaying,
                                     upNextEpisodes = upNextEpisodes,
                                     displayedUpNextEpisodes = displayedUpNextEpisodes,
-                                    nonEInkMode = nonEInkMode,
+                                    nonEInkMode = state.nonEInkMode,
                                     queueListState = queueListState,
                                     dragState = dragState,
                                     chromePadding = chromePadding,
-                                    isSyncing = isSyncing,
+                                    isSyncing = state.isSyncing,
                                     visibleTopBarBottomPx = visibleTopBarBottomPx,
                                     rowHorizontalPadding = rowHorizPadDp,
                                     queuePage = queuePage,
@@ -644,23 +539,23 @@ fun QueueScreen(
                                     onQueueTotalPagesChanged = { queueTotalPages = it },
                                     onQueueRowsPerPageChanged = { queueRowsPerPage = it },
                                     inlineActionState = inlineActionState,
-                                    onSyncNow = onSyncNow,
-                                    onMoveUpNextEpisodeBy = onMoveUpNextEpisodeBy,
-                                    onReorderUpNext = onReorderUpNext,
-                                    onPlayUpNextNext = onPlayUpNextNext,
-                                    onPlayUpNextLast = onPlayUpNextLast,
-                                    onPlayQueueEpisodeNow = onPlayQueueEpisodeNow,
-                                    onRemoveFromUpNext = onRemoveFromUpNext,
-                                    onEpisodeClicked = onEpisodeClicked,
+                                    onSyncNow = actions.onSyncNow,
+                                    onMoveUpNextEpisodeBy = actions.onMoveUpNextEpisodeBy,
+                                    onReorderUpNext = actions.onReorderUpNext,
+                                    onPlayUpNextNext = actions.onPlayUpNextNext,
+                                    onPlayUpNextLast = actions.onPlayUpNextLast,
+                                    onPlayQueueEpisodeNow = actions.onPlayQueueEpisodeNow,
+                                    onRemoveFromUpNext = actions.onRemoveFromUpNext,
+                                    onEpisodeClicked = actions.onEpisodeClicked,
                                 )
                             }
                         }
 
-                        if (nonEInkMode &&
+                        if (state.nonEInkMode &&
                             !useScrollableList &&
-                            (isSyncing ||
-                                (selectedTab == PodcastsHomeTab.FEED && isFeedLoading) ||
-                                (selectedTab == PodcastsHomeTab.PODCASTS && isPodcastsSyncing))
+                            (state.isSyncing ||
+                                (state.selectedTab == PodcastsHomeTab.FEED && state.isFeedLoading) ||
+                                (state.selectedTab == PodcastsHomeTab.PODCASTS && state.isPodcastsSyncing))
                         ) {
                             EInkTopRefreshBar(
                                 pullProgress = 0f,
@@ -678,50 +573,39 @@ fun QueueScreen(
                     }
                 }
 
-                if (!useFloatingNavPill && !floatingPinnedBar && nowPlaying != null) {
-                    PinnedNowPlayingBar(
-                        episodeTitle = nowPlayingTitle.ifBlank { nowPlaying.title },
-                        podcastTitle = nowPlayingPodcastTitle.ifBlank { nowPlaying.podcastTitle },
-                        artworkBitmap = artworkBitmap,
-                        playbackPositionMs = playbackPositionMs,
-                        playbackDurationMs = playbackDurationMs,
-                        isPlaying = isPlaying,
-                        expanded = expandedMiniPlayerBar,
-                        horizontalPadding = rowHorizPadDp,
-                        onOpenNowPlaying = onOpenNowPlaying,
-                        onTogglePlayPause = onTogglePlayPause,
-                        modifier = pinnedBarModifier,
-                    )
-                }
-
-                if (!useFloatingNavPill) {
-                    EInkBottomTabBar(
-                        tabs = tabs,
-                        selectedKey = selectedTab,
-                        onSelectTab = { tab ->
-                            inlineActionState.dismiss()
-                            onSelectTab(tab)
-                        },
-                        viewportWidthDp = viewportWidth,
-                    )
-                }
-            }
-
-            EInkAnimatedBottomSheet(
-                visible = showSortSheet && selectedTab == PodcastsHomeTab.PODCASTS,
-                onDismiss = { showSortSheet = false },
-            ) {
-                PodcastsSortAndViewSheet(
-                    sortOrder = podcastsSortOrder,
-                    layoutMode = podcastsLayoutMode,
-                    showTitles = podcastsShowTitles,
-                    onSelectSortOrder = onSetPodcastsSortOrder,
-                    onSelectLayoutMode = onSetPodcastsLayoutMode,
-                    onSetShowTitles = onSetPodcastsShowTitles,
-                    onDismiss = { showSortSheet = false },
-                    hostedInSheet = true,
+                QueueBottomDockedChrome(
+                    useFloatingNavPill = useFloatingNavPill,
+                    floatingPinnedBar = floatingPinnedBar,
+                    nowPlaying = nowPlaying,
+                    tabs = tabs,
+                    selectedTab = state.selectedTab,
+                    nowPlayingTitle = state.nowPlayingTitle,
+                    nowPlayingPodcastTitle = state.nowPlayingPodcastTitle,
+                    artworkBitmap = state.artworkBitmap,
+                    playbackPositionMs = state.playbackPositionMs,
+                    playbackDurationMs = state.playbackDurationMs,
+                    isPlaying = state.isPlaying,
+                    expandedMiniPlayerBar = expandedMiniPlayerBar,
+                    rowHorizPadDp = rowHorizPadDp,
+                    viewportWidth = viewportWidth,
+                    inlineActionState = inlineActionState,
+                    pinnedBarModifier = pinnedBarModifier,
+                    onSelectTab = actions.onSelectTab,
+                    onOpenNowPlaying = actions.onOpenNowPlaying,
+                    onTogglePlayPause = actions.onTogglePlayPause,
                 )
             }
+
+            QueueSortBottomSheetHost(
+                visible = showSortSheet && state.selectedTab == PodcastsHomeTab.PODCASTS,
+                sortOrder = state.podcastsSortOrder,
+                layoutMode = state.podcastsLayoutMode,
+                showTitles = state.podcastsShowTitles,
+                onSelectSortOrder = actions.onSetPodcastsSortOrder,
+                onSelectLayoutMode = actions.onSetPodcastsLayoutMode,
+                onSetShowTitles = actions.onSetPodcastsShowTitles,
+                onDismiss = { showSortSheet = false },
+            )
         }
     }
 }

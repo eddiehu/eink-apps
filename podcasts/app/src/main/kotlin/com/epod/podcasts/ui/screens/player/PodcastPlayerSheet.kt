@@ -49,8 +49,6 @@ import androidx.compose.ui.util.fastAny
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.LocalEInkRouteActive
 import com.epod.eink.ui.theme.EInkTheme
-import com.epod.podcasts.data.ChapterExtractor
-import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.ui.AppRoute
 import com.epod.podcasts.ui.NotesChaptersUiState
@@ -59,6 +57,8 @@ import com.epod.podcasts.ui.sanitizePodcastsReturnRoute
 import kotlin.math.abs
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.media.ChapterExtractor
 
 internal const val PLAYER_PAGE_CHAPTERS = 0
 internal const val PLAYER_PAGE_NOW_PLAYING = 1

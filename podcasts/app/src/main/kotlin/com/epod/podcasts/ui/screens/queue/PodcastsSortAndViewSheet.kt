@@ -31,8 +31,8 @@ import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.components.LocalEInkPickerState
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
-import com.epod.podcasts.data.PodcastsLayoutMode
-import com.epod.podcasts.data.PodcastsSortOrder
+import com.epod.podcasts.data.db.PodcastsLayoutMode
+import com.epod.podcasts.data.db.PodcastsSortOrder
 
 internal fun PodcastsSortOrder.displayLabel(): String = when (this) {
     PodcastsSortOrder.ALPHABETICAL -> "A–Z"

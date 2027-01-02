@@ -56,9 +56,9 @@ import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
-import com.epod.podcasts.data.ShowNotesBlock
-import com.epod.podcasts.data.TimestampSpan
 import com.epod.podcasts.ui.NotesChaptersUiState
+import com.epod.podcasts.data.media.ShowNotesBlock
+import com.epod.podcasts.data.media.TimestampSpan
 
 /**
  * Right sibling pane of `NowPlayingScreen` (`Chapters <-> Now Playing <-> Description`).

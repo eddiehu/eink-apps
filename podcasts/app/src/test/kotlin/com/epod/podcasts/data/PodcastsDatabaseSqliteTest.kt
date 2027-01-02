@@ -19,6 +19,22 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.podcasts.data.db.ArtworkCacheMetaEntity
+import com.epod.podcasts.data.db.ChapterEntity
+import com.epod.podcasts.data.db.ChapterSource
+import com.epod.podcasts.data.db.DownloadStatus
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.MAX_PERSISTED_EPISODES_PER_SHOW
+import com.epod.podcasts.data.db.OutboxActionType
+import com.epod.podcasts.data.db.PodcastCatalogEntity
+import com.epod.podcasts.data.db.PodcastEpisodeEntity
+import com.epod.podcasts.data.db.PodcastsDatabase
+import com.epod.podcasts.data.db.PodcastsTypeConverters
+import com.epod.podcasts.data.db.QueuedEpisodeEntity
+import com.epod.podcasts.data.db.RoomPodcastLocalStore
+import com.epod.podcasts.data.db.SubscribedPodcastEntity
+import com.epod.podcasts.data.db.SyncOutboxEntity
+import com.epod.podcasts.data.sync.UpNextReconciler
 
 class PodcastsDatabaseSqliteTest {
 

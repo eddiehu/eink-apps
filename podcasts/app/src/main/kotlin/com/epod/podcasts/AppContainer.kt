@@ -16,18 +16,6 @@ import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.api.EncryptedPrefsAuthStore
 import com.epod.podcasts.api.PocketCastsApi
 import com.epod.podcasts.api.PocketCastsApiClient
-import com.epod.podcasts.data.AppPreferences
-import com.epod.podcasts.data.ArtworkCacheMetaEntity
-import com.epod.podcasts.data.ArtworkCacheMetadataStore
-import com.epod.podcasts.data.ChapterExtractor
-import com.epod.podcasts.data.EpisodeDownloadController
-import com.epod.podcasts.data.EpisodeDownloadManager
-import com.epod.podcasts.data.MonochromeArtworkRepository
-import com.epod.podcasts.data.PodcastLocalStore
-import com.epod.podcasts.data.PodcastsDatabase
-import com.epod.podcasts.data.RoomPodcastLocalStore
-import com.epod.podcasts.data.SharedPrefsAppPreferences
-import com.epod.podcasts.data.SyncCoordinator
 import com.epod.podcasts.playback.AudioPlayerController
 import com.epod.podcasts.playback.PlayerController
 import java.io.File
@@ -39,6 +27,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import okhttp3.OkHttpClient
+import com.epod.podcasts.data.db.AppPreferences
+import com.epod.podcasts.data.db.ArtworkCacheMetaEntity
+import com.epod.podcasts.data.db.PodcastLocalStore
+import com.epod.podcasts.data.db.PodcastsDatabase
+import com.epod.podcasts.data.db.RoomPodcastLocalStore
+import com.epod.podcasts.data.db.SharedPrefsAppPreferences
+import com.epod.podcasts.data.media.ArtworkCacheMetadataStore
+import com.epod.podcasts.data.media.ChapterExtractor
+import com.epod.podcasts.data.media.EpisodeDownloadController
+import com.epod.podcasts.data.media.EpisodeDownloadManager
+import com.epod.podcasts.data.media.MonochromeArtworkRepository
+import com.epod.podcasts.data.sync.SyncCoordinator
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext

@@ -1,4 +1,4 @@
-package com.epod.podcasts.data
+package com.epod.podcasts.data.sync
 
 import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.api.EpisodePlayingStatus
@@ -8,6 +8,11 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import com.epod.podcasts.data.db.FEED_REVERSE_CHRONO_COMPARATOR
+import com.epod.podcasts.data.db.FeedEpisodeEntity
+import com.epod.podcasts.data.db.OutboxActionType
+import com.epod.podcasts.data.db.PodcastLocalStore
+import com.epod.podcasts.data.db.parsePublishedEpochMs
 
 /**
  * Encapsulates Pocket Casts New Releases feed sync, subscribed podcast title resolution,

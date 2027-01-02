@@ -37,6 +37,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.epod.podcasts.data.db.ChapterEntity
+import com.epod.podcasts.data.db.ChapterSource
+import com.epod.podcasts.data.db.OutboxActionType
+import com.epod.podcasts.data.db.QueueCandidate
+import com.epod.podcasts.data.db.SyncOutboxEntity
+import com.epod.podcasts.data.db.toQueueCandidate
+import com.epod.podcasts.data.media.MonochromeArtworkRepository
+import com.epod.podcasts.data.sync.SyncCoordinator
+import com.epod.podcasts.data.sync.SyncStatus
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SyncCoordinatorOutboxAndProgressTest {

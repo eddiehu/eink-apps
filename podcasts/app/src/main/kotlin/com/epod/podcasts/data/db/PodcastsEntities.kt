@@ -1,4 +1,4 @@
-package com.epod.podcasts.data
+package com.epod.podcasts.data.db
 
 import androidx.room.Entity
 import androidx.room.Index
@@ -11,6 +11,7 @@ import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
+import com.epod.podcasts.data.sync.SyncCoordinator
 
 enum class DownloadStatus {
     PENDING,

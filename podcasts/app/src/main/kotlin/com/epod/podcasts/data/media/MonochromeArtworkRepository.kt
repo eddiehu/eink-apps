@@ -1,4 +1,4 @@
-package com.epod.podcasts.data
+package com.epod.podcasts.data.media
 
 import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import com.epod.podcasts.data.db.ArtworkCacheMetaEntity
 
 interface ArtworkCacheMetadataStore {
     suspend fun get(podcastUuid: String): ArtworkCacheMetaEntity?

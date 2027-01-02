@@ -1,4 +1,4 @@
-package com.epod.podcasts.data
+package com.epod.podcasts.data.media
 
 import com.epod.common.HtmlEntities
 
