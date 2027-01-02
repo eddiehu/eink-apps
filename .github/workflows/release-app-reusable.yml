@@ -120,12 +120,12 @@ jobs:
         run: |
           SKIP_TESTS=false
           if [ -n "$CI_WORKFLOW" ]; then
-            TARGET_SHA=$(git log -n 1 --format=%H HEAD -- "${APP_DIR}" core-eink core-common ".github/workflows/${CI_WORKFLOW}" 2>/dev/null || true)
+            TARGET_SHA=$(git log -n 1 --format=%H HEAD -- "${APP_DIR}" core-eink core-common gradle ".github/workflows/${CI_WORKFLOW}" 2>/dev/null || true)
             if [ -z "$TARGET_SHA" ]; then
               TARGET_SHA="$GITHUB_SHA"
             fi
             if [ "$TARGET_SHA" != "$GITHUB_SHA" ]; then
-              echo "Resolved latest commit touching ${APP_DIR}, core-eink, core-common, or .github/workflows/${CI_WORKFLOW}: $TARGET_SHA (workflow head is $GITHUB_SHA)."
+              echo "Resolved latest commit touching ${APP_DIR}, core-eink, core-common, gradle, or .github/workflows/${CI_WORKFLOW}: $TARGET_SHA (workflow head is $GITHUB_SHA)."
             fi
 
             API_URL="repos/${GITHUB_REPOSITORY}/actions/workflows/${CI_WORKFLOW}/runs?head_sha=${TARGET_SHA}&per_page=10"

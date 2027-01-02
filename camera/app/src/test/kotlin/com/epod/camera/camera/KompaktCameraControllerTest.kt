@@ -3,8 +3,10 @@ package com.epod.camera.camera
 import android.hardware.camera2.CameraMetadata
 import com.epod.camera.model.FlashMode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -165,6 +167,16 @@ class KompaktCameraControllerTest {
         assertTrue(failure.isFailure)
         assertEquals("camera hardware error", failure.exceptionOrNull()?.message)
         assertEquals(1, onErrorCalled)
+
+        val timeoutFailure = runStillCaptureResult<String>(onError = { onErrorCalled++ }) {
+            withTimeout(10L) {
+                delay(1_000L)
+                Result.success("never")
+            }
+        }
+        assertTrue(timeoutFailure.isFailure)
+        assertTrue(timeoutFailure.exceptionOrNull() is TimeoutCancellationException)
+        assertEquals(2, onErrorCalled)
     }
 
     @Test

@@ -44,10 +44,12 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Camera2 controller for Mudita Kompakt:
@@ -514,63 +516,70 @@ class KompaktCameraController(
                             throw IllegalStateException("Camera closed during capture")
                         }
                         val imageDeferred = CompletableDeferred<Image>()
-                        pendingCaptureImage.getAndSet(imageDeferred)?.cancel()
                         val resultDeferred = CompletableDeferred<TotalCaptureResult>()
-
-                        val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-                        stillBuilder.addTarget(managedReader.reader.surface)
-                        stillBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                        stillBuilder.set(
-                            CaptureRequest.CONTROL_AF_MODE,
-                            if (fixedFocus) CaptureRequest.CONTROL_AF_MODE_OFF else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
-                        )
-                        stillBuilder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
-                        stillBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL)
-                        val curve = logTonemapCurve
-                        if (supportsLogTonemap && curve != null) {
-                            stillBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
-                            stillBuilder.set(CaptureRequest.TONEMAP_CURVE, curve)
-                        } else {
-                            stillBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_FAST)
-                        }
-                        applyCommonExposureAndWb(stillBuilder, params)
-
-                        session.capture(
-                            stillBuilder.build(),
-                            object : CameraCaptureSession.CaptureCallback() {
-                                override fun onCaptureCompleted(
-                                    session: CameraCaptureSession,
-                                    request: CaptureRequest,
-                                    result: TotalCaptureResult,
-                                ) {
-                                    resultDeferred.complete(result)
-                                }
-
-                                override fun onCaptureFailed(
-                                    session: CameraCaptureSession,
-                                    request: CaptureRequest,
-                                    failure: CaptureFailure,
-                                ) {
-                                    resultDeferred.completeExceptionally(
-                                        IllegalStateException("Still capture failed (${failure.reason})"),
-                                    )
-                                }
-                            },
-                            handler,
-                        )
-
                         capturedImage = try {
+                            pendingCaptureImage.getAndSet(imageDeferred)?.cancel()
+
+                            val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                            stillBuilder.addTarget(managedReader.reader.surface)
+                            stillBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                            stillBuilder.set(
+                                CaptureRequest.CONTROL_AF_MODE,
+                                if (fixedFocus) CaptureRequest.CONTROL_AF_MODE_OFF else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+                            )
+                            stillBuilder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
+                            stillBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL)
+                            val curve = logTonemapCurve
+                            if (supportsLogTonemap && curve != null) {
+                                stillBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
+                                stillBuilder.set(CaptureRequest.TONEMAP_CURVE, curve)
+                            } else {
+                                stillBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_FAST)
+                            }
+                            applyCommonExposureAndWb(stillBuilder, params)
+
+                            session.capture(
+                                stillBuilder.build(),
+                                object : CameraCaptureSession.CaptureCallback() {
+                                    override fun onCaptureCompleted(
+                                        session: CameraCaptureSession,
+                                        request: CaptureRequest,
+                                        result: TotalCaptureResult,
+                                    ) {
+                                        resultDeferred.complete(result)
+                                    }
+
+                                    override fun onCaptureFailed(
+                                        session: CameraCaptureSession,
+                                        request: CaptureRequest,
+                                        failure: CaptureFailure,
+                                    ) {
+                                        resultDeferred.completeExceptionally(
+                                            IllegalStateException("Still capture failed (${failure.reason})"),
+                                        )
+                                    }
+                                },
+                                handler,
+                            )
+
                             withTimeout(STILL_IMAGE_TIMEOUT_MS) { imageDeferred.await() }
                         } catch (t: Throwable) {
                             pendingCaptureImage.compareAndSet(imageDeferred, null)
+                            imageDeferred.cancel()
                             if (imageDeferred.isCompleted && !imageDeferred.isCancelled) {
                                 managedReader.releaseImage { imageDeferred.getCompleted().close() }
                             }
                             throw t
                         }
-                        capturedResult = runCatching {
-                            withTimeout(STILL_IMAGE_TIMEOUT_MS) { resultDeferred.await() }
-                        }.getOrNull()
+                        capturedResult = withTimeoutOrNull(STILL_IMAGE_TIMEOUT_MS) {
+                            try {
+                                resultDeferred.await()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
                     },
                 )
 
@@ -837,6 +846,9 @@ internal suspend inline fun <T> runStillCaptureResult(
     block: () -> Result<T>,
 ): Result<T> = try {
     block()
+} catch (e: TimeoutCancellationException) {
+    onError(e)
+    Result.failure(e)
 } catch (e: CancellationException) {
     throw e
 } catch (t: Throwable) {
