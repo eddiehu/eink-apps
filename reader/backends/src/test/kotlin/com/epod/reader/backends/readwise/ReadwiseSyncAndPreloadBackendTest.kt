@@ -1,0 +1,1075 @@
+package com.epod.reader.backends.readwise
+
+import com.epod.reader.backends.api.AccountCredentialsUpdater
+import com.epod.reader.backends.api.AuthSubmission
+import com.epod.reader.backends.api.AuthVerificationResult
+import com.epod.reader.backends.api.DefaultBackendRegistry
+import com.epod.reader.backends.common.RateLimitExecutor
+import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.BookSessionRecord
+import com.epod.reader.backends.model.NormalizedArticleLocation
+import com.epod.reader.backends.model.NormalizedBookShelf
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.backends.model.TabSyncState
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ReadwiseSyncAndPreloadBackendTest : ReadwiseBackendTestBase() {
+
+    @Test
+    fun `registry exposes Readwise, Feedbin, and GReader and verifies capabilities and auth`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val registry = DefaultBackendRegistry(
+            callFactory = okHttp,
+            credentialsUpdater = AccountCredentialsUpdater { _, _, _ -> true },
+            accountExtrasStore = NoopExtrasReader(),
+            deviceModel = "Mudita Kompakt",
+            deviceVendor = "Mudita",
+            readwiseBaseUrl = baseUrl,
+            readwiseMcpUrl = "$baseUrl/mcp",
+        )
+
+        assertEquals(
+            listOf(ProviderType.READWISE, ProviderType.FEEDBIN, ProviderType.GREADER, ProviderType.MINIFLUX),
+            registry.allDescriptors().map { it.provider },
+        )
+        assertEquals(4, registry.descriptorsForTab(TabSlot.FEED).size)
+        assertEquals(2, registry.descriptorsForTab(TabSlot.LATER).size)
+        assertEquals(1, registry.descriptorsForTab(TabSlot.BOOKS).size)
+        assertEquals(ProviderType.FEEDBIN, registry.providerFor(ProviderType.FEEDBIN).descriptor.provider)
+        assertEquals(ProviderType.GREADER, registry.providerFor(ProviderType.GREADER).descriptor.provider)
+        assertEquals(ProviderType.MINIFLUX, registry.providerFor(ProviderType.MINIFLUX).descriptor.provider)
+
+        val provider = registry.providerFor(ProviderType.READWISE)
+        assertTrue(provider.descriptor.capabilitiesByTab[TabSlot.FEED]!!.canMoveFromFeedInPlace)
+        assertTrue(provider.descriptor.capabilitiesByTab[TabSlot.LATER]!!.supportsSaveUrl)
+        assertTrue(provider.descriptor.capabilitiesByTab[TabSlot.BOOKS]!!.supportsReadingSessions)
+
+        server.enqueue(MockResponse().setResponseCode(204))
+        val ok = provider.authenticate(AuthSubmission.Token("Bearer  tok_abc_9999 "))
+        assertTrue(ok is AuthVerificationResult.Success)
+        ok as AuthVerificationResult.Success
+        assertEquals("Token ••••9999", ok.displayLabel)
+        val req1 = server.takeRequest()
+        assertEquals("/api/v2/auth/", req1.path)
+        assertEquals("Token tok_abc_9999", req1.getHeader("Authorization"))
+
+        server.enqueue(MockResponse().setResponseCode(401))
+        val bad = provider.authenticate(AuthSubmission.Token("bad_tok"))
+        assertTrue(bad is AuthVerificationResult.Failure && bad.isUnauthorized)
+    }
+
+
+    @Test
+    fun `24h partial snapshot preserves Archive incremental while sweeping Later authoritatively`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        var fakeNow = 10_000_000_000L + 25 * 3_600_000L
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp, nowMs = { fakeNow })
+        val account = testAccount()
+        val oldState = TabSyncState(
+            accountId = account.id.value,
+            lastSyncEpochMs = 10_000_000_000L,
+            lastFullSyncEpochMs = 10_000_000_000L,
+            lastSyncWatermark = "2026-01-01T00:00:00Z",
+            backfillCompleted = true,
+        )
+
+        // Response 1: authoritative LATER list; Response 2: delta updatedAfter for ARCHIVE
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"count":1,"nextPageCursor":null,"results":[{"id":"later1","url":"https://read.io/1","source_url":"https://example.com/1","title":"Later Doc","category":"article","location":"later","tags":["tech"]}]}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"count":2,"nextPageCursor":null,"results":[{"id":"later1","url":"https://read.io/1","category":"article","location":"later"},{"id":"arch2","url":"https://read.io/2","title":"Archived Update","category":"article","location":"archive"}]}""",
+            ),
+        )
+
+        val result = backend.syncLaterAndArchive(
+            account = account,
+            syncState = oldState,
+            forceFullSync = false,
+            includeHtmlContent = false,
+            syncCycleId = "cycle_24h",
+            sharedMinWatermark = "2026-01-01T00:00:00Z",
+        )
+
+        assertEquals(setOf(NormalizedArticleLocation.LATER), result.authoritativeLocations)
+        assertTrue(NormalizedArticleLocation.ARCHIVE !in result.authoritativeLocations)
+        assertEquals(setOf("later1", "arch2"), result.items.map { it.remoteId }.toSet())
+        val req1 = server.takeRequest()
+        assertTrue(req1.path!!.contains("location=later"))
+        val req2 = server.takeRequest()
+        assertTrue(req2.path!!.contains("updatedAfter="))
+    }
+
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `delta sync coalesces Feed, Later, and Books concurrently under shared syncCycleId into one list call`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp, nowMs = { 1_760_000_500_000L })
+        val account = testAccount()
+        val recentState = TabSyncState(
+            accountId = account.id.value,
+            lastSyncEpochMs = 1_760_000_000_000L,
+            lastFullSyncEpochMs = 1_760_000_000_000L,
+            lastSyncWatermark = "2025-10-09T00:00:00Z",
+            backfillCompleted = true,
+        )
+
+        val deltaListRequests = CopyOnWriteArrayList<RecordedRequest>()
+        val firstRequestEntered = CompletableDeferred<Unit>()
+        val releaseResponse = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path.startsWith("/api/v3/list/") && path.contains("updatedAfter=")) {
+                    deltaListRequests.add(request)
+                    firstRequestEntered.complete(Unit)
+                    assertTrue(releaseResponse.await(5, TimeUnit.SECONDS))
+                    return MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "count": 2,
+                          "nextPageCursor": null,
+                          "results": [
+                            {"id":"feed_1","url":"https://read.io/f1","title":"RSS Item","category":"rss","location":"feed","tags":[]},
+                            {"id":"later_1","url":"https://read.io/l1","title":"Later Item","category":"article","location":"later","tags":{"favorite":{},"science":{"name":"Science"}}}
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+
+        val (feedResult, laterResult, booksResult) = coroutineScope {
+            val feedDeferred = async {
+                backend.syncFeed(
+                    account = account,
+                    syncState = recentState,
+                    forceFullSync = false,
+                    feedWindowCutoffMs = 0L,
+                    syncCycleId = "cycle_shared",
+                    sharedMinWatermark = "2025-10-09T00:00:00Z",
+                    includeRawBookUrlsInDelta = true,
+                )
+            }
+            // Wait deterministically until the first request enters MockWebServer while deltaInFlight is active
+            firstRequestEntered.await()
+            val laterDeferred = async {
+                backend.syncLaterAndArchive(
+                    account = account,
+                    syncState = recentState,
+                    forceFullSync = false,
+                    includeHtmlContent = false,
+                    syncCycleId = "cycle_shared",
+                    sharedMinWatermark = "2025-10-09T00:00:00Z",
+                    includeRawBookUrlsInDelta = true,
+                )
+            }
+            val booksDeferred = async {
+                backend.syncBooks(
+                    account = account,
+                    syncState = recentState,
+                    forceFullSync = false,
+                    syncCycleId = "cycle_shared",
+                    sharedMinWatermark = "2025-10-09T00:00:00Z",
+                    includeRawBookUrlsInDelta = true,
+                )
+            }
+            runCurrent()
+            releaseResponse.countDown()
+            Triple(feedDeferred.await(), laterDeferred.await(), booksDeferred.await())
+        }
+
+        // REST /api/v3/list/?updatedAfter=... was called ONLY ONCE across all 3 concurrent tab syncs!
+        assertEquals(1, serverRequestCount())
+        assertEquals(1, deltaListRequests.size)
+        assertTrue(deltaListRequests.single().path!!.contains("withRawSourceUrl=true"))
+
+        assertEquals(listOf("feed_1"), feedResult.items.map { it.remoteId })
+        assertTrue("later_1" in feedResult.deletedOrMovedOutRemoteIds)
+        assertEquals(listOf("later_1"), laterResult.items.map { it.remoteId })
+        assertTrue(laterResult.items.single().isFavorite)
+        assertTrue(booksResult.items.isEmpty())
+        assertFalse(booksResult.isAuthoritativeBookSnapshot)
+    }
+
+
+    @Test
+    fun `delta sync with non-empty epub automatically triggers category=epub full sweep and returns authoritative snapshot`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp, nowMs = { 1_760_000_500_000L })
+        val account = testAccount()
+        val recentState = TabSyncState(
+            accountId = account.id.value,
+            lastSyncEpochMs = 1_760_000_000_000L,
+            lastFullSyncEpochMs = 1_760_000_000_000L,
+            lastSyncWatermark = "2025-10-09T00:00:00Z",
+            backfillCompleted = true,
+        )
+
+        val listRequests = CopyOnWriteArrayList<RecordedRequest>()
+        val mcpBodies = CopyOnWriteArrayList<String>()
+        val mcpSeq = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/v3/list/") && path.contains("updatedAfter=") -> {
+                        listRequests.add(request)
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 1,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"book_new","url":"https://read.io/bnew","title":"New Epub","category":"epub","location":"later","raw_source_url":"https://s3.example.com/new.epub"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+                    path.startsWith("/api/v3/list/") && path.contains("category=epub") -> {
+                        listRequests.add(request)
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 2,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"book_existing","url":"https://read.io/b1","title":"Existing Book","category":"epub","location":"later","raw_source_url":"https://s3.example.com/1.epub"},
+                                {"id":"book_new","url":"https://read.io/bnew","title":"New Epub","category":"epub","location":"later","raw_source_url":"https://s3.example.com/new.epub"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+                    path == "/mcp" -> {
+                        val body = request.body.readUtf8()
+                        mcpBodies.add(body)
+                        when (mcpSeq.getAndIncrement()) {
+                            0 -> MockResponse().setResponseCode(200)
+                                .addHeader("Mcp-Session-Id", "sess_epub")
+                                .setBody("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}""")
+                            1 -> MockResponse().setResponseCode(202)
+                            else -> MockResponse().setResponseCode(200)
+                                .setBody("""{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"books":[{"id":"9001","reader_doc_id":"book_new","title":"New Epub","status":"currently_reading","page_count":320}]}}}""")
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val booksResult = backend.syncBooks(
+            account = account,
+            syncState = recentState,
+            forceFullSync = false,
+            syncCycleId = "cycle_new_epub",
+            sharedMinWatermark = "2025-10-09T00:00:00Z",
+            includeRawBookUrlsInDelta = true,
+        )
+
+        assertTrue(booksResult.isAuthoritativeBookSnapshot)
+        assertFalse(booksResult.isTruncatedBookSnapshot)
+        assertEquals(setOf("book_existing", "book_new"), booksResult.items.map { it.remoteDocId }.toSet())
+        val newBook = booksResult.items.single { it.remoteDocId == "book_new" }
+        assertEquals("9001", newBook.remoteBookId)
+        assertEquals(NormalizedBookShelf.CURRENTLY_READING, newBook.shelf)
+
+        assertEquals(2, listRequests.size)
+        assertTrue(listRequests[0].path!!.contains("updatedAfter="))
+        assertTrue(listRequests[1].path!!.contains("category=epub"))
+        assertTrue(listRequests[1].path!!.contains("withRawSourceUrl=true"))
+        assertFalse(listRequests[1].path!!.contains("updatedAfter="))
+        val booksListCall = mcpBodies.last()
+        assertFalse("Full authoritative sweep must not pass updated_after to MCP", booksListCall.contains("updated_after"))
+    }
+
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `delta coalescing upgrades withRawSourceUrl=true cleanly and never leaks failed in-flight Deferred`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp, nowMs = { 1_760_000_500_000L })
+        val account = testAccount()
+        val recentState = TabSyncState(
+            accountId = account.id.value,
+            lastSyncEpochMs = 1_760_000_000_000L,
+            lastFullSyncEpochMs = 1_760_000_000_000L,
+            lastSyncWatermark = "2025-10-09T00:00:00Z",
+            backfillCompleted = true,
+        )
+
+        // 1. Failure on first attempt with cycle_retry must NOT poison subsequent retry on same cycleId
+        server.enqueue(MockResponse().setResponseCode(500))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"count":1,"nextPageCursor":null,"results":[{"id":"feed_ok","url":"https://read.io/ok","title":"Recovered","category":"rss","location":"feed"}]}""",
+            ),
+        )
+        val firstErr = runCatching {
+            backend.syncFeed(
+                account = account,
+                syncState = recentState,
+                forceFullSync = false,
+                feedWindowCutoffMs = 0L,
+                syncCycleId = "cycle_retry",
+                includeRawBookUrlsInDelta = false,
+            )
+        }.exceptionOrNull()
+        assertTrue(firstErr is BackendException.TransientServer)
+
+        val retryRes = backend.syncFeed(
+            account = account,
+            syncState = recentState,
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+            syncCycleId = "cycle_retry",
+            includeRawBookUrlsInDelta = false,
+        )
+        assertEquals(listOf("feed_ok"), retryRes.items.map { it.remoteId })
+        server.takeRequest()
+        server.takeRequest()
+
+        // 2. Concurrent caller with includeRawBookUrlsInDelta=false followed/joined by includeRawBookUrlsInDelta=true upgrades cleanly
+        val capturedPaths = CopyOnWriteArrayList<String>()
+        val firstRequestEntered = CompletableDeferred<Unit>()
+        val releaseResponse = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path.startsWith("/api/v3/list/") && path.contains("updatedAfter=")) {
+                    capturedPaths.add(path)
+                    firstRequestEntered.complete(Unit)
+                    assertTrue(releaseResponse.await(5, TimeUnit.SECONDS))
+                    return MockResponse().setResponseCode(200).setBody(
+                        """{"count":1,"nextPageCursor":null,"results":[{"id":"feed_u","url":"https://read.io/u","title":"Feed U","category":"rss","location":"feed"}]}""",
+                    )
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+
+        val (feedNoRaw, booksWithRaw) = coroutineScope {
+            val f = async {
+                backend.syncFeed(
+                    account = account,
+                    syncState = recentState,
+                    forceFullSync = false,
+                    feedWindowCutoffMs = 0L,
+                    syncCycleId = "cycle_upgrade",
+                    includeRawBookUrlsInDelta = false,
+                )
+            }
+            firstRequestEntered.await()
+            val b = async {
+                backend.syncBooks(
+                    account = account,
+                    syncState = recentState,
+                    forceFullSync = false,
+                    syncCycleId = "cycle_upgrade",
+                    includeRawBookUrlsInDelta = true,
+                )
+            }
+            runCurrent()
+            releaseResponse.countDown()
+            f.await() to b.await()
+        }
+        assertEquals(listOf("feed_u"), feedNoRaw.items.map { it.remoteId })
+        assertTrue(booksWithRaw.items.isEmpty())
+        assertTrue(
+            "Expected at least one upgraded request with withRawSourceUrl=true, got $capturedPaths",
+            capturedPaths.any { it.contains("withRawSourceUrl=true") },
+        )
+    }
+
+
+    @Test
+    fun `setFavorite preserves existing server tags and offline knownOpaqueTagsJson fallback`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp)
+        val account = testAccount()
+
+        // Case 1: remote document has existing tags -> add "favorite" preserving them
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"count":1,"results":[{"id":"doc1","url":"https://read.io/d1","tags":{"ai":{"name":"ai"},"reading":{"name":"reading"}}}]}""",
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        val updatedJson = backend.setFavorite(
+            account = account,
+            remoteId = "doc1",
+            isFavorite = true,
+            knownOpaqueTagsJson = "[]",
+        )
+        assertEquals(listOf("ai", "reading", "favorite"), SharedJson.json.decodeFromString<List<String>>(updatedJson!!))
+        server.takeRequest() // GET list?id=doc1
+        val patch1 = server.takeRequest()
+        assertEquals("PATCH", patch1.method)
+        assertTrue(patch1.body.readUtf8().contains(""""tags":["ai","reading","favorite"]"""))
+
+        // Case 2: remote omits tags (null) -> fall back to knownOpaqueTagsJson and strip both "favorite" and legacy "favorites" on unfavorite
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        val unfavedJson = backend.setFavorite(
+            account = account,
+            remoteId = "doc2",
+            isFavorite = false,
+            knownOpaqueTagsJson = """["eink","favorite","favorites","notes"]""",
+        )
+        assertEquals(listOf("eink", "notes"), SharedJson.json.decodeFromString<List<String>>(unfavedJson!!))
+        server.takeRequest()
+        val patch2 = server.takeRequest()
+        assertTrue(patch2.body.readUtf8().contains(""""tags":["eink","notes"]"""))
+    }
+
+
+    @Test
+    fun `shared RateLimitExecutor 429 cooldown blocks concurrent tab on same account without hitting network`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        var fakeClock = 1_000_000L
+        val sharedExecutor = RateLimitExecutor(
+            clockMs = { fakeClock },
+            sleepFn = { },
+            maxRateLimitRetries = 0,
+            maxAutoWaitMs = 2_000L,
+        )
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl, rateLimitExecutor = sharedExecutor)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp", rateLimitExecutor = sharedExecutor)
+        val backend = ReadwiseBackend(api, mcp)
+        val accountA = testAccount(id = "rw_a", token = "tok_a")
+        val accountB = testAccount(id = "rw_b", token = "tok_b")
+
+        server.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "60"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"count":0,"results":[]}"""))
+
+        val feedErr = runCatching {
+            backend.syncFeed(accountA, null, forceFullSync = true, feedWindowCutoffMs = 0L)
+        }.exceptionOrNull()
+        assertTrue(feedErr is BackendException.RateLimited)
+        assertEquals(1, serverRequestCount())
+
+        // Different tab sharing accountA fails fast immediately with 0 HTTP requests
+        val laterErr = runCatching {
+            backend.syncLaterAndArchive(accountA, null, forceFullSync = true, includeHtmlContent = false)
+        }.exceptionOrNull()
+        assertTrue(laterErr is BackendException.RateLimited)
+        assertEquals(1, serverRequestCount())
+
+        // Different accountB is unaffected and succeeds cleanly
+        val accBResult = backend.syncFeed(accountB, null, forceFullSync = true, feedWindowCutoffMs = 0L)
+        assertEquals(emptyList<Any>(), accBResult.items)
+        assertEquals(2, serverRequestCount())
+    }
+
+
+    @Test
+    fun `MCP Mcp-Session-Id 400-404 re-initializes session and recordReadingSession includes device info`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(
+            callFactory = okHttp,
+            endpointUrl = "$baseUrl/mcp",
+            deviceModel = "Mudita Kompakt",
+            deviceVendor = "Mudita",
+        )
+        val backend = ReadwiseBackend(api, mcp)
+        val account = testAccount()
+
+        // 1. Initial initialize -> sess_old
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .addHeader("Mcp-Session-Id", "sess_old")
+                .setBody("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}"""),
+        )
+        server.enqueue(MockResponse().setResponseCode(202))
+        // 2. tools/call fails with 404 (expired MCP session)
+        server.enqueue(MockResponse().setResponseCode(404))
+        // 3. Re-initialize -> sess_new
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .addHeader("Mcp-Session-Id", "sess_new")
+                .setBody("""{"jsonrpc":"2.0","id":3,"result":{"protocolVersion":"2025-03-26"}}"""),
+        )
+        server.enqueue(MockResponse().setResponseCode(202))
+        // 4. Retry tools/call with sess_new -> success
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("""{"jsonrpc":"2.0","id":4,"result":{"structuredContent":{"results":[{"book_id":"555","status":"ok"}]}}}"""),
+        )
+
+        val resolvedBookId = backend.recordReadingSession(
+            account = account,
+            session = BookSessionRecord(
+                remoteDocId = "doc_book_1",
+                remoteBookId = "555",
+                title = "Dune",
+                author = "Frank Herbert",
+                startTimeIso = "2026-10-01T10:00:00Z",
+                endTimeIso = "2026-10-01T10:20:00Z",
+                durationSeconds = 900,
+                startProgress = 0.1f,
+                endProgress = 0.25f,
+                postToFeed = true,
+            ),
+        )
+        assertEquals("555", resolvedBookId)
+
+        server.takeRequest() // init 1
+        server.takeRequest() // notify 1
+        val expiredCall = server.takeRequest()
+        assertEquals("sess_old", expiredCall.getHeader("Mcp-Session-Id"))
+        server.takeRequest() // init 2
+        server.takeRequest() // notify 2
+        val retriedCall = server.takeRequest()
+        assertEquals("sess_new", retriedCall.getHeader("Mcp-Session-Id"))
+        val payload = SharedJson.json.parseToJsonElement(retriedCall.body.readUtf8()).jsonObject
+        val item = payload["params"]!!.jsonObject["arguments"]!!.jsonObject["items"]!!.jsonArray[0].jsonObject
+        assertEquals("Mudita Kompakt", item["device"]!!.jsonObject["model"]!!.jsonPrimitive.contentOrNull)
+        assertEquals("Mudita", item["device"]!!.jsonObject["vendor"]!!.jsonPrimitive.contentOrNull)
+        assertEquals(true, item["publish_to_feed"]!!.jsonPrimitive.booleanOrNull)
+    }
+
+
+    @Test
+    fun `refreshBookDownloadUrl distinguishes Deleted vs missing URL and bulkSetSeen surfaces 401`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp)
+        val account = testAccount()
+
+        // Deleted (empty results or 404)
+        server.enqueue(MockResponse().setResponseCode(404))
+        val deletedErr = runCatching { backend.refreshBookDownloadUrl(account, "gone_book") }.exceptionOrNull()
+        assertTrue(deletedErr is BackendException.Deleted)
+
+        // Present remotely without raw_source_url -> returns null (not Deleted)
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"count":1,"results":[{"id":"no_url_book","url":"https://read.io/x"}]}"""))
+        assertNull(backend.refreshBookDownloadUrl(account, "no_url_book"))
+
+        // bulk_update 401 -> surfaces BackendException.Unauthorized
+        server.enqueue(MockResponse().setResponseCode(401))
+        val authErr = runCatching { backend.bulkSetSeen(account, listOf("d1"), true) }.exceptionOrNull()
+        assertTrue(authErr is BackendException.Unauthorized)
+
+        // REST 403 -> surfaces BackendException.Unauthorized(403)
+        server.enqueue(MockResponse().setResponseCode(403))
+        val rest403Err = runCatching { backend.archiveArticle(account, "d1") }.exceptionOrNull()
+        assertTrue(rest403Err is BackendException.Unauthorized && rest403Err.statusCode == 403)
+
+        // bulk_update 207 sub-status 403 -> surfaces BackendException.Unauthorized(403)
+        server.enqueue(
+            MockResponse().setResponseCode(207).setBody(
+                """{"results":[{"id":"d1","status":403,"error":"Forbidden"}]}""",
+            ),
+        )
+        val bulk207Err = runCatching { backend.bulkSetSeen(account, listOf("d1"), true) }.exceptionOrNull()
+        assertTrue(bulk207Err is BackendException.Unauthorized && bulk207Err.statusCode == 403)
+
+        // MCP 403 -> surfaces BackendException.Unauthorized(403)
+        server.enqueue(MockResponse().setResponseCode(403))
+        val mcp403Err = runCatching {
+            backend.setBookStatus(
+                account = account,
+                remoteDocId = "book_1",
+                remoteBookId = "9001",
+                title = "Test",
+                author = null,
+                shelf = NormalizedBookShelf.FINISHED,
+                targetProgress = 1f,
+                finishedAtIso = "2026-10-01T10:00:00Z",
+            )
+        }.exceptionOrNull()
+        assertTrue(mcp403Err is BackendException.Unauthorized && mcp403Err.statusCode == 403)
+    }
+
+
+    @Test
+    fun `authoritative books sweep marks includesAllRawBookUrls and reuses cycle cache cleanly`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp)
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "count": 1,
+                  "nextPageCursor": null,
+                  "results": [
+                    {
+                      "id": "book_1",
+                      "title": "Dune",
+                      "author": "Frank Herbert",
+                      "category": "epub",
+                      "location": "new",
+                      "raw_source_url": "https://cdn.read.io/dune.epub"
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(404))
+
+        val result = backend.asBooksBackend().syncBooks(
+            account = testAccount(),
+            syncState = null,
+            forceFullSync = true,
+            includeRawBookUrlsInDelta = true,
+            syncCycleId = "cycle-books-1",
+        )
+        assertTrue(result.isAuthoritativeBookSnapshot)
+        assertTrue(result.includesAllRawBookUrls)
+        assertEquals(1, result.items.size)
+        assertEquals("https://cdn.read.io/dune.epub", result.items.single().rawDownloadUrl)
+    }
+
+
+    @Test
+    fun `later sync with includeHtmlContent fetches metadata first then preloads eligible non-epub non-pdf categories`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp)
+        val account = testAccount()
+
+        val recordedPaths = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                recordedPaths.add(path)
+                return when {
+                    path.startsWith("/api/v3/list/") && path.contains("location=later") && !path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 8,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"epub_1","url":"https://read.io/e1","title":"Big Book","category":"epub","location":"later"},
+                                {"id":"pdf_1","url":"https://read.io/p1","title":"Paper PDF","category":"pdf","location":"later"},
+                                {"id":"art_1","url":"https://read.io/a1","title":"Art 1","category":"article","location":"later"},
+                                {"id":"art_2","url":"https://read.io/a2","title":"Art 2","category":"article","location":"later"},
+                                {"id":"art_3","url":"https://read.io/a3","title":"Art 3","category":"article","location":"later"},
+                                {"id":"email_1","url":"https://read.io/m1","title":"Email 1","category":"email","location":"later"},
+                                {"id":"email_2","url":"https://read.io/m2","title":"Email 2","category":"email","location":"later"},
+                                {"id":"tweet_1","url":"https://read.io/t1","title":"Singleton Tweet","category":"tweet","location":"later"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.startsWith("/api/v3/list/") && path.contains("location=archive") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 1,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"arch_1","url":"https://read.io/ar1","title":"Archived","category":"article","location":"archive"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.startsWith("/api/v3/list/") && path.contains("location=later") && path.contains("category=article") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 3,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"art_1","url":"https://read.io/a1","category":"article","location":"later","html_content":"<p>A1</p>"},
+                                {"id":"art_2","url":"https://read.io/a2","category":"article","location":"later","html_content":"<p>A2</p>"},
+                                {"id":"art_3","url":"https://read.io/a3","category":"article","location":"later","html_content":"<p>A3</p>"},
+                                {"id":"arch_1","url":"https://read.io/ar1","category":"article","location":"archive","html_content":"<p>Ignored</p>"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.startsWith("/api/v3/list/") && path.contains("location=later") && path.contains("category=email") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 2,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"email_1","url":"https://read.io/m1","category":"email","location":"later","html_content":"<p>M1</p>"},
+                                {"id":"email_2","url":"https://read.io/m2","category":"email","location":"later","html_content":"<p>M2</p>"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val result = backend.syncLaterAndArchive(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            includeHtmlContent = true,
+        )
+
+        assertEquals(4, recordedPaths.size)
+        assertTrue(recordedPaths[0].contains("location=later") && !recordedPaths[0].contains("withHtmlContent") && !recordedPaths[0].contains("category="))
+        assertTrue(recordedPaths[1].contains("location=archive") && !recordedPaths[1].contains("withHtmlContent"))
+        assertTrue(recordedPaths[2].contains("location=later") && recordedPaths[2].contains("category=article") && recordedPaths[2].contains("withHtmlContent=true"))
+        assertTrue(recordedPaths[3].contains("location=later") && recordedPaths[3].contains("category=email") && recordedPaths[3].contains("withHtmlContent=true"))
+        assertTrue(recordedPaths.none { it.contains("category=epub") || it.contains("category=pdf") || it.contains("category=tweet") })
+
+        val byId = result.items.associateBy { it.remoteId }
+        assertFalse("epub_1" in byId)
+        assertEquals(setOf("pdf_1", "art_1", "art_2", "art_3", "email_1", "email_2", "tweet_1", "arch_1"), byId.keys)
+
+        for (preloadedId in listOf("art_1", "art_2", "art_3", "email_1", "email_2")) {
+            val doc = byId.getValue(preloadedId)
+            assertNotNull("Expected htmlContent for $preloadedId", doc.htmlContent)
+            assertTrue(doc.isFullTextContent)
+        }
+        for (metadataOnlyId in listOf("pdf_1", "tweet_1", "arch_1")) {
+            val doc = byId.getValue(metadataOnlyId)
+            assertNull("Expected null htmlContent for $metadataOnlyId", doc.htmlContent)
+            assertFalse(doc.isFullTextContent)
+        }
+    }
+
+
+    @Test
+    fun `later sync recovers from 413 oversized category preload and still completes catalog and remaining categories`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl, maxJsonResponseBytes = 2_048)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp)
+        val account = testAccount()
+
+        val hugeHtml = "x".repeat(3_000)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("location=later") && !path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 4,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"art_1","url":"https://read.io/a1","category":"article","location":"later"},
+                                {"id":"art_2","url":"https://read.io/a2","category":"article","location":"later"},
+                                {"id":"email_1","url":"https://read.io/m1","category":"email","location":"later"},
+                                {"id":"email_2","url":"https://read.io/m2","category":"email","location":"later"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("location=archive") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"count":1,"nextPageCursor":null,"results":[{"id":"arch_1","url":"https://read.io/ar1","category":"article","location":"archive"}]}""",
+                        )
+                    path.contains("category=article") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"count":2,"nextPageCursor":null,"results":[{"id":"art_1","url":"https://read.io/a1","category":"article","location":"later","html_content":"$hugeHtml"}]}""",
+                        )
+                    path.contains("category=email") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 2,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"email_1","url":"https://read.io/m1","category":"email","location":"later","html_content":"<p>E1</p>"},
+                                {"id":"email_2","url":"https://read.io/m2","category":"email","location":"later","html_content":"<p>E2</p>"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val result = backend.syncLaterAndArchive(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            includeHtmlContent = true,
+        )
+
+        val byId = result.items.associateBy { it.remoteId }
+        assertEquals(setOf("art_1", "art_2", "email_1", "email_2", "arch_1"), byId.keys)
+        assertNull(byId.getValue("art_1").htmlContent)
+        assertNull(byId.getValue("art_2").htmlContent)
+        assertNull(byId.getValue("arch_1").htmlContent)
+        assertEquals("<p>E1</p>", byId.getValue("email_1").htmlContent)
+        assertEquals("<p>E2</p>", byId.getValue("email_2").htmlContent)
+    }
+
+
+    @Test
+    fun `later html preload stops cleanly on 429, enforces char budget, and still propagates 401`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val sharedExecutor = RateLimitExecutor(
+            clockMs = { 1_000_000L },
+            sleepFn = { },
+            maxRateLimitRetries = 0,
+            maxAutoWaitMs = 2_000L,
+        )
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl, rateLimitExecutor = sharedExecutor)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp", rateLimitExecutor = sharedExecutor)
+        val account429 = testAccount(id = "rw_429", token = "tok_429")
+
+        // 1. 429 during bulk HTML preload preserves Later+Archive catalog and halts further preloading
+        val backend = ReadwiseBackend(api, mcp)
+        val paths429 = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                paths429.add(path)
+                return when {
+                    path.contains("location=later") && !path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 4,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"art_1","url":"https://read.io/a1","category":"article","location":"later"},
+                                {"id":"art_2","url":"https://read.io/a2","category":"article","location":"later"},
+                                {"id":"email_1","url":"https://read.io/m1","category":"email","location":"later"},
+                                {"id":"email_2","url":"https://read.io/m2","category":"email","location":"later"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("location=archive") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"count":1,"nextPageCursor":null,"results":[{"id":"arch_1","url":"https://read.io/ar1","category":"article","location":"archive"}]}""",
+                        )
+                    path.contains("category=article") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(429).addHeader("Retry-After", "60")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val res429 = backend.syncLaterAndArchive(
+            account = account429,
+            syncState = null,
+            forceFullSync = true,
+            includeHtmlContent = true,
+        )
+        assertEquals(3, paths429.size)
+        assertEquals(setOf("art_1", "art_2", "email_1", "email_2", "arch_1"), res429.items.map { it.remoteId }.toSet())
+        assertTrue(res429.items.all { it.htmlContent == null })
+
+        // 2. Char budget caps preloaded HTML across articles/pages/categories while returning all metadata
+        val accountBudget = testAccount(id = "rw_budget", token = "tok_budget")
+        val budgetedBackend = ReadwiseBackend(api, mcp, maxPreloadedHtmlChars = 100)
+        val pathsBudget = CopyOnWriteArrayList<String>()
+        val html60 = "a".repeat(60)
+        val html30 = "b".repeat(30)
+        val html40 = "c".repeat(40)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                pathsBudget.add(path)
+                return when {
+                    path.contains("location=later") && !path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 5,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"art_1","url":"https://read.io/a1","category":"article","location":"later"},
+                                {"id":"art_2","url":"https://read.io/a2","category":"article","location":"later"},
+                                {"id":"art_3","url":"https://read.io/a3","category":"article","location":"later"},
+                                {"id":"email_1","url":"https://read.io/m1","category":"email","location":"later"},
+                                {"id":"email_2","url":"https://read.io/m2","category":"email","location":"later"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("location=archive") ->
+                        MockResponse().setResponseCode(200).setBody("""{"count":0,"nextPageCursor":null,"results":[]}""")
+                    path.contains("category=article") && path.contains("withHtmlContent=true") && !path.contains("pageCursor=") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 3,
+                              "nextPageCursor": "p2",
+                              "results": [
+                                {"id":"art_1","url":"https://read.io/a1","category":"article","location":"later","html_content":"$html60"},
+                                {"id":"art_2","url":"https://read.io/a2","category":"article","location":"later","html_content":"$html60"},
+                                {"id":"art_3","url":"https://read.io/a3","category":"article","location":"later","html_content":"$html40"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("category=article") && path.contains("pageCursor=p2") ->
+                        MockResponse().setResponseCode(200).setBody("""{"count":3,"nextPageCursor":null,"results":[]}""")
+                    path.contains("category=email") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"count":2,"nextPageCursor":null,"results":[{"id":"email_1","url":"https://read.io/m1","category":"email","location":"later","html_content":"$html30"}]}""",
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val resBudget = budgetedBackend.syncLaterAndArchive(
+            account = accountBudget,
+            syncState = null,
+            forceFullSync = true,
+            includeHtmlContent = true,
+        )
+        val byIdBudget = resBudget.items.associateBy { it.remoteId }
+        assertEquals(setOf("art_1", "art_2", "art_3", "email_1", "email_2"), byIdBudget.keys)
+        assertEquals(html60, byIdBudget.getValue("art_1").htmlContent)
+        assertNull(byIdBudget.getValue("art_2").htmlContent)
+        assertEquals(html40, byIdBudget.getValue("art_3").htmlContent)
+        assertNull(byIdBudget.getValue("email_1").htmlContent)
+        assertTrue(pathsBudget.none { it.contains("pageCursor=p2") || it.contains("category=email") })
+
+        // 3. 401 Unauthorized during bulk preload still propagates BackendException.Unauthorized
+        val account401 = testAccount(id = "rw_401", token = "tok_401")
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("location=later") && !path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 2,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"art_1","url":"https://read.io/a1","category":"article","location":"later"},
+                                {"id":"art_2","url":"https://read.io/a2","category":"article","location":"later"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("location=archive") ->
+                        MockResponse().setResponseCode(200).setBody("""{"count":0,"nextPageCursor":null,"results":[]}""")
+                    path.contains("category=article") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(401)
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val err401 = runCatching {
+            backend.syncLaterAndArchive(
+                account = account401,
+                syncState = null,
+                forceFullSync = true,
+                includeHtmlContent = true,
+            )
+        }.exceptionOrNull()
+        assertTrue(err401 is BackendException.Unauthorized)
+    }
+
+
+    @Test
+    fun `toNormalizedArticle maps firstOpenedAt to seenAtMs and FeedBackend fetchArticlesHtmlByIds is a zero-HTTP empty list`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp)
+        val account = testAccount()
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "count": 2,
+                  "nextPageCursor": null,
+                  "results": [
+                    {
+                      "id": "feed_seen",
+                      "url": "https://read.io/s1",
+                      "category": "rss",
+                      "location": "feed",
+                      "title": "Seen",
+                      "first_opened_at": "2024-06-15T12:30:00Z"
+                    },
+                    {
+                      "id": "feed_unseen",
+                      "url": "https://read.io/s2",
+                      "category": "rss",
+                      "location": "feed",
+                      "title": "Unseen"
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val res = backend.asFeedBackend().syncFeed(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            feedWindowCutoffMs = 1_700_000_000_000L,
+            knownLocalFeedRemoteIds = setOf("feed_unseen"),
+            onHtmlChunk = { error("Readwise must not stream HTML chunks") },
+        )
+        val seenDoc = res.items.single { it.remoteId == "feed_seen" }
+        val unseenDoc = res.items.single { it.remoteId == "feed_unseen" }
+        assertTrue(seenDoc.isSeen)
+        assertEquals(com.epod.reader.backends.common.IsoTimestamps.parseEpochMs("2024-06-15T12:30:00Z"), seenDoc.seenAtMs)
+        assertFalse(unseenDoc.isSeen)
+        assertEquals(0L, unseenDoc.seenAtMs)
+
+        val beforeReqs = server.requestCount
+        assertTrue(backend.asFeedBackend().fetchArticlesHtmlByIds(account, listOf("feed_unseen")).isEmpty())
+        assertEquals(beforeReqs, server.requestCount)
+    }
+
+}
